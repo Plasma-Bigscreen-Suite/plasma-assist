@@ -567,3 +567,14 @@ async def test_a_poke_before_the_pause_is_not_lost():
     await until(lambda: len(sleeps) == 1)  # the first pause returned at once, without sleeping
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_check_logs_in_once_and_disconnects(fake):
+    client = Client(lambda: None)
+    assert await client.check(credentials.target(fake.url), TOKEN) == "2026.12.0"
+    assert not client.connected
+    assert fake.received.auths == 1
+    with pytest.raises(HomeAssistantError) as refused:
+        await client.check(credentials.target(fake.url), "x" * 40)
+    assert refused.value.code == "auth-invalid"
+    assert fake.received.auths == 2

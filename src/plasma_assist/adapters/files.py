@@ -23,6 +23,11 @@ def config_dir() -> Path:
     return Path(base) / "plasma-assist"
 
 
+def data_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "plasma-assist"
+
+
 def _write(path: Path, text: str, mode: int) -> None:
     """Write `text` to `path` at once: a reader sees the old file or the new one, never half."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

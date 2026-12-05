@@ -23,6 +23,10 @@ def test_config_dir_follows_xdg(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_CONFIG_HOME")
     monkeypatch.setenv("HOME", str(tmp_path))
     assert files.config_dir() == tmp_path / ".config" / "plasma-assist"
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    assert files.data_dir() == tmp_path / ".local" / "share" / "plasma-assist"
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    assert files.data_dir() == tmp_path / "data" / "plasma-assist"
     assert SettingsFile().path.name == "settings.json"
     assert CredentialsFile().path.name == "credentials.json"
     assert ExtrasFile().path.name == "extras"

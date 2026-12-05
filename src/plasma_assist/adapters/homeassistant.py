@@ -266,6 +266,15 @@ class Client:
             await self._session.close()
             self._session = None
 
+    async def check(self, target: Target, token: str) -> str | None:
+        """Log in once with these credentials, then disconnect (for setup). Home Assistant's version,
+        or HomeAssistantError. Not to be called while `serve` runs."""
+        try:
+            await self._connect(target, token)
+        finally:
+            await self.close()
+        return self.version
+
     async def _await_new_credentials(self) -> None:
         stamp = self._stamp()
         log.warning("The access token was rejected; run plasma-assist setup to enter a new one")

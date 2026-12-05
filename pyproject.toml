@@ -50,3 +50,5 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/plasma_assist/adapters/dbus_api.py" = ["F821", "UP037"] # D-Bus signature annotations
+# Tests poll for conditions and read small fixture files.
+"tests/**" = ["ASYNC110", "ASYNC240"]

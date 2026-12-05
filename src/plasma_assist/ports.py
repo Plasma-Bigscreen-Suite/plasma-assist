@@ -1,0 +1,82 @@
+"""What the service needs from the world, as Protocols. The adapters implement them; the tests
+use fakes (tests/fakes.py) or the real adapters against fake peers."""
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any, Protocol
+
+
+class PipelineRun(Protocol):
+    """One `assist_pipeline/run` of Home Assistant."""
+
+    async def events(self) -> AsyncIterator[tuple[str, Any]]:
+        """The run's events, `(type, data)`, until `run-end`, an error or the end of the connection
+        (then a final `("error", {"code": "connection-lost", ...})`)."""
+
+    async def send_audio(self, pcm: bytes) -> None: ...
+
+    async def end_audio(self) -> None: ...
+
+    async def cancel(self) -> None: ...
+
+
+class HomeAssistant(Protocol):
+    @property
+    def configured(self) -> bool: ...
+
+    @property
+    def connected(self) -> bool: ...
+
+    async def run(
+        self, start_stage: str, end_stage: str, *, pipeline: str | None, conversation_id: str | None
+    ) -> PipelineRun:
+        """Start a run; raises `HomeAssistantError` when Home Assistant refuses it or is not there."""
+
+    async def fetch(self, path: str) -> bytes:
+        """GET a path of Home Assistant (the spoken answer)."""
+
+
+class Capture(Protocol):
+    """The microphone: raw 16 kHz mono s16 audio while running."""
+
+    @property
+    def running(self) -> bool: ...
+
+    async def start(self, on_audio: Callable[[bytes], None], on_stop: Callable[[str], None]) -> None: ...
+
+    async def stop(self) -> None: ...
+
+
+class Player(Protocol):
+    async def play(self, audio: bytes) -> None:
+        """Play the audio and return when it is done or stopped."""
+
+    async def stop(self) -> None: ...
+
+
+class Ducker(Protocol):
+    async def duck(self, level: float) -> None: ...
+
+    async def restore(self) -> None: ...
+
+
+class WakeWord(Protocol):
+    """A local wake word detector. `feed` is called from a worker thread."""
+
+    phrase: str
+
+    def feed(self, pcm: bytes) -> bool: ...
+
+    def reset(self) -> None: ...
+
+
+class Partials(Protocol):
+    """A local streaming recogniser, for captions only. `feed` is called from a worker thread."""
+
+    def feed(self, pcm: bytes) -> str: ...
+
+    def reset(self) -> None: ...
+
+
+class Lock(Protocol):
+    async def watch(self, on_change: Callable[[bool], Awaitable[None] | None]) -> bool:
+        """Start watching; returns whether the session is locked now."""

@@ -1,0 +1,381 @@
+"""A fake Home Assistant: the WebSocket API of `websocket_api` and `assist_pipeline`, written from
+Home Assistant's source (websocket_api/http.py, connection.py, messages.py, auth.py;
+assist_pipeline/websocket_api.py, run.py, default_pipeline.py, pipeline.py), and the TTS proxy.
+
+What it checks like Home Assistant does: the auth handshake, increasing message ids, the schema of
+`assist_pipeline/run` (unknown keys refused, `input.sample_rate` required for audio stages),
+binary frames addressed to a registered handler (handler id = index + 1), the empty frame that
+ends the audio, `unsubscribe_events`. What it simplifies: voice activity detection is "N bytes of
+audio heard", speech to text returns a scripted text, the conversation agent a scripted answer.
+
+Run as a program for the integration tests: `python -m tests.fake_ha SCENARIO.json` prints
+`PORT <n>` and serves until killed; it writes what it received to `<SCENARIO>.log.json` on
+every change."""
+
+import asyncio
+import json
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aiohttp import WSMsgType, web
+
+STAGES = ("wake_word", "stt", "intent", "tts")
+RUN_KEYS = {
+    "id",
+    "type",
+    "start_stage",
+    "end_stage",
+    "input",
+    "pipeline",
+    "conversation_id",
+    "device_id",
+    "timeout",
+}
+STT_INPUT = {"sample_rate", "wake_word_phrase"}
+WAKE_INPUT = {
+    "sample_rate",
+    "timeout",
+    "audio_seconds_to_buffer",
+    "noise_suppression_level",
+    "auto_gain_dbfs",
+    "volume_multiplier",
+    "no_vad",
+}
+TTS_BODY = b"ID3fake-mp3-answer"
+
+
+@dataclass
+class Behaviour:
+    token: str = "t" * 40
+    pipelines: list[dict[str, Any]] = field(
+        default_factory=lambda: [{"id": "01kitchen", "name": "Kitchen"}, {"id": "01default", "name": "Home"}]
+    )
+    preferred: str = "01default"
+    # Speech: Home Assistant's VAD hears the end of speech after this much audio.
+    vad_bytes: int = 32000
+    transcript: str = "turn on the lights"
+    answer: str = "Turned on the lights"
+    deltas: list[str] = field(default_factory=list)
+    action: bool = True
+    continue_conversation: bool = False
+    tts: bool = True
+    # Failures.
+    refuse: str | None = None  # error code of the result
+    error: str | None = None  # error event code after run-start
+    drop_after_bytes: int | None = None  # close the connection after this much audio
+    hold: bool = False  # never answer after the audio: for cancellation
+    wake_after_bytes: int = 16000  # wake_word stage: detect after this much audio
+    ha_version: str = "2026.12.0"
+
+
+@dataclass
+class Received:
+    runs: list[dict[str, Any]] = field(default_factory=list)
+    audio: dict[int, bytearray] = field(default_factory=dict)  # run id -> bytes
+    ended: dict[int, int] = field(default_factory=dict)  # run id -> end frames
+    unsubscribed: list[int] = field(default_factory=list)
+    stray_frames: int = 0
+    tts_fetches: int = 0
+    auths: int = 0
+
+
+class FakeHomeAssistant:
+    def __init__(self, behaviour: Behaviour | None = None, log: Path | None = None) -> None:
+        self.behaviour = behaviour or Behaviour()
+        self.received = Received()
+        self.connections: list[web.WebSocketResponse] = []
+        self._log = log
+        self._runner: web.AppRunner | None = None
+        self.port = 0
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    async def start(self) -> None:
+        app = web.Application()
+        app.router.add_get("/api/websocket", self._websocket)
+        app.router.add_get("/api/tts_proxy/{name}", self._tts)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        await site.start()
+        self.port = site._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        for ws in list(self.connections):
+            await ws.close()
+        if self._runner:
+            await self._runner.cleanup()
+
+    async def drop(self) -> None:
+        """Close every connection, as a restart of Home Assistant would."""
+        for ws in list(self.connections):
+            await ws.close()
+
+    def _write_log(self) -> None:
+        if self._log is None:
+            return
+        data = {
+            "runs": self.received.runs,
+            "audio": {str(key): len(value) for key, value in self.received.audio.items()},
+            "ended": {str(key): value for key, value in self.received.ended.items()},
+            "unsubscribed": self.received.unsubscribed,
+            "stray_frames": self.received.stray_frames,
+            "tts_fetches": self.received.tts_fetches,
+            "auths": self.received.auths,
+        }
+        self._log.write_text(json.dumps(data))
+
+    async def _tts(self, request: web.Request) -> web.Response:
+        self.received.tts_fetches += 1
+        self._write_log()
+        if not request.match_info["name"].endswith(".mp3"):
+            raise web.HTTPNotFound()
+        return web.Response(body=TTS_BODY, content_type="audio/mpeg")
+
+    async def _websocket(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self.connections.append(ws)
+        try:
+            await self._session(ws)
+        finally:
+            self.connections.remove(ws)
+        return ws
+
+    async def _session(self, ws: web.WebSocketResponse) -> None:
+        behaviour = self.behaviour
+        await ws.send_json({"type": "auth_required", "ha_version": behaviour.ha_version})
+        message = await ws.receive()
+        if message.type != WSMsgType.TEXT:
+            return
+        auth = json.loads(message.data)
+        self.received.auths += 1
+        if auth.get("type") != "auth" or auth.get("access_token") != behaviour.token:
+            await ws.send_json({"type": "auth_invalid", "message": "Invalid access token or password"})
+            await ws.close()
+            return
+        await ws.send_json({"type": "auth_ok", "ha_version": behaviour.ha_version})
+        connection = _Connection(self, ws)
+        async for message in ws:
+            if message.type == WSMsgType.BINARY:
+                if len(message.data) < 1:
+                    break  # Home Assistant disconnects on an empty binary message
+                connection.binary(message.data[0], message.data[1:])
+            elif message.type == WSMsgType.TEXT:
+                await connection.text(json.loads(message.data))
+        for task in connection.tasks.values():
+            task.cancel()
+
+
+class _Connection:
+    def __init__(self, fake: FakeHomeAssistant, ws: web.WebSocketResponse) -> None:
+        self.fake = fake
+        self.ws = ws
+        self.last_id = 0
+        self.handlers: list[tuple[int, asyncio.Queue[bytes]] | None] = []
+        self.tasks: dict[int, asyncio.Task[None]] = {}
+
+    async def send(self, message: dict[str, Any]) -> None:
+        if not self.ws.closed:
+            await self.ws.send_json(message)
+
+    async def event(self, run_id: int, kind: str, data: dict[str, Any] | None = None) -> None:
+        await self.send(
+            {
+                "id": run_id,
+                "type": "event",
+                "event": {"type": kind, "data": data, "timestamp": "2026-12-05T00:00:00"},
+            }
+        )
+
+    async def error(self, message_id: int, code: str, text: str) -> None:
+        await self.send(
+            {"id": message_id, "type": "result", "success": False, "error": {"code": code, "message": text}}
+        )
+
+    def binary(self, handler_id: int, payload: bytes) -> None:
+        index = handler_id - 1
+        entry = self.handlers[index] if 0 <= index < len(self.handlers) else None
+        if entry is None:
+            self.fake.received.stray_frames += 1  # Home Assistant logs and drops these
+            self.fake._write_log()
+            return
+        run_id, queue = entry
+        if payload:
+            self.fake.received.audio.setdefault(run_id, bytearray()).extend(payload)
+        else:
+            self.fake.received.ended[run_id] = self.fake.received.ended.get(run_id, 0) + 1
+        self.fake._write_log()
+        queue.put_nowait(payload)
+
+    async def text(self, message: dict[str, Any]) -> None:
+        message_id = message.get("id")
+        if type(message_id) is not int or message_id <= self.last_id:
+            await self.error(message_id or 0, "id_reuse", "Identifier values have to increase.")
+            return
+        self.last_id = message_id
+        kind = message.get("type")
+        if kind == "assist_pipeline/pipeline/list":
+            behaviour = self.fake.behaviour
+            result = {"pipelines": behaviour.pipelines, "preferred_pipeline": behaviour.preferred}
+            await self.send({"id": message_id, "type": "result", "success": True, "result": result})
+        elif kind == "unsubscribe_events":
+            subscription = message.get("subscription")
+            task = self.tasks.pop(subscription, None)
+            self.fake.received.unsubscribed.append(subscription)
+            self.fake._write_log()
+            if task is None:
+                await self.error(message_id, "not_found", "Subscription not found.")
+                return
+            task.cancel()
+            await self.send({"id": message_id, "type": "result", "success": True, "result": None})
+        elif kind == "assist_pipeline/run":
+            await self.run(message)
+        else:
+            await self.error(message_id, "unknown_command", "Unknown command.")
+
+    async def run(self, message: dict[str, Any]) -> None:
+        message_id = message["id"]
+        problem = self.check(message)
+        if problem:
+            await self.error(message_id, "invalid_format", problem)
+            return
+        behaviour = self.fake.behaviour
+        pipeline = message.get("pipeline")
+        if pipeline is not None and pipeline not in [item["id"] for item in behaviour.pipelines]:
+            await self.error(message_id, "pipeline-not-found", f"Pipeline not found: id={pipeline}")
+            return
+        if behaviour.refuse:
+            await self.error(message_id, behaviour.refuse, "refused")
+            return
+        self.fake.received.runs.append({key: value for key, value in message.items() if key != "id"})
+        self.fake._write_log()
+        queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self.handlers.append((message_id, queue))
+        handler_id = len(self.handlers)
+        await self.send({"id": message_id, "type": "result", "success": True, "result": None})
+        self.tasks[message_id] = asyncio.create_task(self.pipeline(message, handler_id, queue))
+
+    def check(self, message: dict[str, Any]) -> str | None:
+        if set(message) - RUN_KEYS:
+            return f"extra keys not allowed: {sorted(set(message) - RUN_KEYS)}"
+        if message.get("start_stage") not in STAGES or message.get("end_stage") not in STAGES:
+            return "invalid stage"
+        audio_input = message.get("input")
+        if message["start_stage"] in ("wake_word", "stt"):
+            allowed = WAKE_INPUT if message["start_stage"] == "wake_word" else STT_INPUT
+            if not isinstance(audio_input, dict) or type(audio_input.get("sample_rate")) is not int:
+                return "required key not provided @ data['input']['sample_rate']"
+            if set(audio_input) - allowed:
+                return "extra keys not allowed in input"
+        conversation = message.get("conversation_id")
+        if conversation is not None and not isinstance(conversation, str):
+            return "conversation_id must be a string"
+        return None
+
+    async def pipeline(self, message: dict[str, Any], handler_id: int, queue: asyncio.Queue[bytes]) -> None:
+        behaviour = self.fake.behaviour
+        run_id = message["id"]
+        conversation = message.get("conversation_id") or f"01conversation{run_id}"
+        try:
+            await self.event(
+                run_id,
+                "run-start",
+                {
+                    "pipeline": message.get("pipeline", behaviour.preferred),
+                    "language": "en",
+                    "conversation_id": conversation,
+                    "runner_data": {
+                        "stt_binary_handler_id": handler_id,
+                        "timeout": message.get("timeout", 300),
+                    },
+                    "tts_output": {
+                        "token": "abcdefghijklmnopqrstuv.mp3",
+                        "url": "/api/tts_proxy/abcdefghijklmnopqrstuv.mp3",
+                        "mime_type": "audio/mpeg",
+                        "stream_response": False,
+                    },
+                },
+            )
+            if behaviour.error:
+                await self.event(run_id, "error", {"code": behaviour.error, "message": "scripted failure"})
+                await self.event(run_id, "run-end", None)
+                return
+            heard = 0
+            if message["start_stage"] == "wake_word":
+                await self.event(run_id, "wake_word-start", {"entity_id": "wake_word.fake", "metadata": {}})
+                while heard < behaviour.wake_after_bytes:
+                    chunk = await queue.get()
+                    if not chunk:
+                        return
+                    heard += len(chunk)
+                output = {"wake_word_id": "okay_nabu", "wake_word_phrase": "Okay Nabu", "timestamp": 500}
+                await self.event(run_id, "wake_word-end", {"wake_word_output": output})
+                heard = 0
+            await self.event(run_id, "stt-start", {"engine": "stt.fake", "metadata": {}})
+            ended = False
+            while heard < behaviour.vad_bytes:
+                chunk = await queue.get()
+                if not chunk:
+                    ended = True
+                    break
+                if heard == 0:
+                    await self.event(run_id, "stt-vad-start", {"timestamp": 0})
+                heard += len(chunk)
+                if behaviour.drop_after_bytes is not None and heard >= behaviour.drop_after_bytes:
+                    await self.ws.close()
+                    return
+            if not ended:
+                await self.event(run_id, "stt-vad-end", {"timestamp": heard // 32})
+            if behaviour.hold:
+                await asyncio.Event().wait()
+            await self.event(run_id, "stt-end", {"stt_output": {"text": behaviour.transcript}})
+            await self.event(
+                run_id, "intent-start", {"engine": "conversation.home_assistant", "intent_input": ""}
+            )
+            if behaviour.deltas:
+                await self.event(run_id, "intent-progress", {"chat_log_delta": {"role": "assistant"}})
+                for delta in behaviour.deltas:
+                    await self.event(run_id, "intent-progress", {"chat_log_delta": {"content": delta}})
+            response = {
+                "speech": {"plain": {"speech": behaviour.answer, "extra_data": None}},
+                "card": {},
+                "language": "en",
+                "response_type": "action_done" if behaviour.action else "query_answer",
+                "data": {"targets": [], "success": [], "failed": []},
+            }
+            output = {
+                "response": response,
+                "conversation_id": conversation,
+                "continue_conversation": behaviour.continue_conversation,
+            }
+            await self.event(run_id, "intent-end", {"processed_locally": True, "intent_output": output})
+            if behaviour.tts and message["end_stage"] == "tts":
+                await self.event(run_id, "tts-start", {"engine": "tts.fake", "tts_input": behaviour.answer})
+                tts_output = {
+                    "media_id": "media-source://tts/fake",
+                    "token": "abcdefghijklmnopqrstuv.mp3",
+                    "url": "/api/tts_proxy/abcdefghijklmnopqrstuv.mp3",
+                    "mime_type": "audio/mpeg",
+                }
+                await self.event(run_id, "tts-end", {"tts_output": tts_output})
+            await self.event(run_id, "run-end", None)
+        finally:
+            self.handlers[handler_id - 1] = None
+            self.tasks.pop(run_id, None)
+
+
+async def main(path: str) -> None:  # pragma: no cover - the integration tests run it as a program
+    scenario = Path(path)
+    fake = FakeHomeAssistant(Behaviour(**json.loads(scenario.read_text())), Path(f"{path}.log.json"))
+    await fake.start()
+    print(f"PORT {fake.port}", flush=True)
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    asyncio.run(main(sys.argv[1]))

@@ -235,6 +235,7 @@ jobs:
       - name: Build
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          CMAKE_GENERATOR: Ninja
         run: sh packaging/ci/build-release.sh "$VERSION" out
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

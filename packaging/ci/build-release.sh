@@ -8,7 +8,7 @@
 #   plasma-assist-VERSION-source.tar.gz       the tree, for install.sh and a build of the overlay
 #   get.sh, SHA256SUMS
 #
-# Needs git, python3 with venv, cmake, ninja, Qt 6 and LayerShellQt (packaging/ci/setup.sh installs
+# Needs git, python3 with venv, cmake (CMAKE_GENERATOR picks the generator), Qt 6 and LayerShellQt (packaging/ci/setup.sh installs
 # them in CI). IMAGE_DIGEST, when set, is written into BUILD-INFO. Writes nothing outside OUT and
 # a temporary folder.
 set -eu
@@ -38,7 +38,7 @@ python3 -m venv "$work/b"
 "$work/b/bin/pip" install --quiet build
 "$work/b/bin/python" -m build --wheel --outdir "$out" "$tree"
 
-cmake -S "$tree/overlay" -B "$work/bo" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+cmake -S "$tree/overlay" -B "$work/bo" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
     -DASSIST_VERSION="$version" -DCMAKE_CXX_FLAGS=-DQT_NO_VERSION_TAGGING
 cmake --build "$work/bo"
 DESTDIR= cmake --install "$work/bo" --prefix "$work/pkg"

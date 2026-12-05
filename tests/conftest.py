@@ -1,5 +1,6 @@
 """Every test runs away from the live session: a private D-Bus session bus, private HOME and
-XDG directories, and the stub audio tools (tests/fixtures/bin) first in PATH."""
+XDG directories (config, data, cache, state, runtime), and the stub audio tools
+(tests/fixtures/bin) first in PATH."""
 
 import os
 import subprocess
@@ -30,6 +31,8 @@ def private_session(tmp_path_factory):
         XDG_RUNTIME_DIR=str(runtime),
         XDG_CONFIG_HOME=str(home / ".config"),
         XDG_DATA_HOME=str(home / ".local" / "share"),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        XDG_STATE_HOME=str(home / ".local" / "state"),
         PATH=f"{STUBS}{os.pathsep}{os.environ.get('PATH', '')}",
         QT_QPA_PLATFORM="offscreen",
     )

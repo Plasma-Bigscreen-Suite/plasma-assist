@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Stub of wpctl over a JSON state file $STUB_PW_STATE: {"volumes": {"<id>": v}, "sources": [...]}.
+Supports inspect, get-volume and set-volume, and logs every call to $STUB_LOG."""
+
+import json
+import os
+import sys
+
+path = os.environ["STUB_PW_STATE"]
+with open(path, encoding="utf-8") as file:
+    state = json.load(file)
+log = os.environ.get("STUB_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as file:
+        file.write(json.dumps({"tool": "wpctl", "argv": sys.argv[1:]}) + "\n")
+command, target = sys.argv[1], sys.argv[2]
+if command == "inspect":
+    sys.exit(0 if target in state.get("sources", []) else 1)
+volumes = state.setdefault("volumes", {})
+if target not in volumes:
+    print(f"Translate ID error: {target}", file=sys.stderr)
+    sys.exit(1)
+if command == "get-volume":
+    print(f"Volume: {volumes[target]:.2f}")
+elif command == "set-volume":
+    volumes[target] = float(sys.argv[3])
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(state, file)

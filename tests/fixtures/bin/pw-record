@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Stub of pw-record: writes the PCM of $STUB_AUDIO (a 16 kHz mono s16 WAV or raw file) to stdout,
+then silence until killed ($STUB_RECORD_EXIT=1: exit instead). Logs its argv to $STUB_LOG."""
+
+import json
+import os
+import sys
+import time
+import wave
+
+log = os.environ.get("STUB_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as file:
+        file.write(json.dumps({"tool": "pw-record", "argv": sys.argv[1:], "pid": os.getpid()}) + "\n")
+audio = b""
+source = os.environ.get("STUB_AUDIO")
+if source:
+    if source.endswith(".wav"):
+        with wave.open(source, "rb") as wav:
+            audio = wav.readframes(wav.getnframes())
+    else:
+        with open(source, "rb") as file:
+            audio = file.read()
+speed = float(os.environ.get("STUB_SPEED", "4"))  # times real time
+chunk = 1601  # odd on purpose: the reader must keep samples whole
+out = sys.stdout.buffer
+try:
+    for start in range(0, len(audio), chunk):
+        out.write(audio[start : start + chunk])
+        out.flush()
+        time.sleep(chunk / 32000 / speed)
+    if os.environ.get("STUB_RECORD_EXIT") == "1":
+        sys.exit(3)
+    while True:
+        out.write(bytes(3200))
+        out.flush()
+        time.sleep(0.1 / speed)
+except BrokenPipeError:
+    pass

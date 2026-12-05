@@ -1,0 +1,200 @@
+"""The PipeWire adapters against stub pw-record, pw-play, pw-dump and wpctl (tests/fixtures/bin)."""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from plasma_assist.adapters import pipewire
+from plasma_assist.adapters.pipewire import Capture, Ducker, Player, microphone_present, tool
+from tests.helpers import until
+
+BIN = Path(__file__).parent.parent / "fixtures" / "bin"
+
+
+@pytest.fixture
+def stubs(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"{BIN}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STUB_LOG", str(tmp_path / "log.jsonl"))
+    monkeypatch.setenv("STUB_PW_STATE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"volumes": {}, "nodes": [], "sources": ["@DEFAULT_AUDIO_SOURCE@"]}))
+
+    class Stubs:
+        def calls(self, name=None):
+            log = tmp_path / "log.jsonl"
+            lines = log.read_text().splitlines() if log.exists() else []
+            return [json.loads(line) for line in lines if name is None or json.loads(line)["tool"] == name]
+
+        def state(self, **changes):
+            data = json.loads(state.read_text())
+            data.update(changes)
+            state.write_text(json.dumps(data))
+            return data
+
+    return Stubs()
+
+
+async def test_capture_streams_whole_samples_and_stops(stubs, tmp_path, monkeypatch):
+    audio = bytes(range(256)) * 50  # 12800 bytes
+    (tmp_path / "in.raw").write_bytes(audio)
+    monkeypatch.setenv("STUB_AUDIO", str(tmp_path / "in.raw"))
+    monkeypatch.setenv("STUB_SPEED", "50")
+    capture = Capture(target="alsa_input.usb")
+    got, stops = [], []
+    await capture.start(got.append, stops.append)
+    await capture.start(got.append, stops.append)  # already running: nothing more
+    assert capture.running
+    await until(lambda: sum(map(len, got)) >= len(audio) + 3200)
+    assert all(len(chunk) % 2 == 0 for chunk in got)
+    assert b"".join(got)[: len(audio)] == audio
+    await capture.stop()
+    await capture.stop()
+    assert not capture.running
+    assert stops == []
+    (call,) = stubs.calls("pw-record")
+    assert call["argv"][:5] == [
+        "--raw",
+        "--rate=16000",
+        "--channels=1",
+        "--format=s16",
+        "--media-category=Capture",
+    ]
+    assert call["argv"][-2:] == ["--target=alsa_input.usb", "-"]
+
+
+async def test_capture_reports_when_the_recorder_ends(stubs, tmp_path, monkeypatch):
+    (tmp_path / "in.raw").write_bytes(b"\x01")
+    monkeypatch.setenv("STUB_AUDIO", str(tmp_path / "in.raw"))
+    monkeypatch.setenv("STUB_RECORD_EXIT", "1")
+    capture = Capture()
+    got, stops = [], []
+    await capture.start(got.append, stops.append)
+    await until(lambda: stops)
+    assert stops == ["pw-record stopped (exit code 3)"]
+    assert got == []  # the odd byte never made a whole sample
+    assert not capture.running
+    assert "--target" not in " ".join(stubs.calls("pw-record")[0]["argv"])
+
+
+async def test_capture_without_the_tool(stubs):
+    stops = []
+    await Capture(program="/nonexistent/pw-record").start(print, stops.append)
+    assert stops and "cannot be started" in stops[0]
+
+
+async def test_a_recorder_that_ignores_terminate_is_killed(stubs, tmp_path, monkeypatch):
+    stubborn = tmp_path / "stubborn"
+    stubborn.write_text("#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.05; done\n")
+    stubborn.chmod(0o755)
+    monkeypatch.setattr(pipewire, "STOP_GRACE", 0.2)
+    capture = Capture(program=str(stubborn))
+    await capture.start(print, print)
+    await asyncio.sleep(0.1)
+    await capture.stop()
+    assert not capture.running
+
+
+async def test_microphone_present(stubs):
+    assert await microphone_present(None)
+    assert not await microphone_present("alsa_input.missing")
+
+
+async def test_tool_missing_or_hanging(stubs, tmp_path):
+    assert await tool("/nonexistent/tool") == (127, "")
+    assert await tool("sleep", "5", limit=0.1) == (124, "")
+
+
+async def test_player_plays_from_a_private_file_and_cleans_up(stubs, tmp_path):
+    player = Player()
+    await player.play(b"ID3 answer")
+    (call,) = stubs.calls("pw-play")
+    assert call["size"] == len(b"ID3 answer")
+    assert call["argv"][0] == "--media-role=Assistant"
+    directory = tmp_path / "plasma-assist"
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert list(directory.iterdir()) == []
+
+
+async def test_player_stop_ends_playback(stubs, monkeypatch):
+    monkeypatch.setenv("STUB_PLAY_SECONDS", "30")
+    player = Player()
+    playing = asyncio.create_task(player.play(b"x"))
+    await until(lambda: player._process is not None)
+    await player.stop()
+    await asyncio.wait_for(playing, 5)
+    await player.stop()
+
+
+async def test_player_without_the_tool(stubs, tmp_path, caplog):
+    await Player(program="/nonexistent/pw-play", directory=tmp_path / "p").play(b"x")
+    assert "cannot be started" in caplog.text
+
+
+def node(node_id, name, media_class="Stream/Output/Audio"):
+    return {"id": node_id, "props": {"media.class": media_class, "node.name": name}}
+
+
+async def test_ducking_and_restoring(stubs):
+    stubs.state(
+        nodes=[
+            node(41, "Firefox"),
+            node(42, "mpv"),
+            node(43, "plasma-assist-speech"),
+            node(44, "alsa_input", "Audio/Source"),
+            node(45, "silent"),
+            node(46, "gone"),
+        ],
+        volumes={"41": 0.8, "42": 1.0, "43": 1.0, "45": 0.0},
+    )
+    ducker = Ducker()
+    assert await ducker.streams() == [41, 42, 45, 46]
+    await ducker.duck(0.3)
+    await ducker.duck(0.3)  # already ducked: not lowered twice
+    assert stubs.state()["volumes"] == {"41": 0.24, "42": 0.3, "43": 1.0, "45": 0.0}
+    # The person turns mpv up meanwhile: that stays.
+    stubs.state(volumes={"41": 0.24, "42": 0.9, "43": 1.0, "45": 0.0})
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"41": 0.8, "42": 0.9, "43": 1.0, "45": 0.0}
+    await ducker.restore()
+    assert [call["argv"][0] for call in stubs.calls("wpctl")].count("set-volume") == 3
+
+
+async def test_ducking_when_the_stream_list_is_unreadable(stubs, monkeypatch):
+    ducker = Ducker()
+    stubs.state(dump="not json")
+    assert await ducker.streams() == []
+    stubs.state(dump=json.dumps({"not": "a list"}))
+    assert await ducker.streams() == []
+    stubs.state(
+        dump=json.dumps(
+            ["x", {"type": "PipeWire:Interface:Node", "id": "7", "info": {"props": node(7, "a")["props"]}}]
+        )
+    )
+    assert await ducker.streams() == []
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert await ducker.streams() == []
+    assert await ducker.volume(1) is None
+
+
+async def test_ducking_skips_streams_it_cannot_set(stubs, tmp_path):
+    stubs.state(nodes=[node(41, "a")], volumes={"41": 0.5})
+    failing = tmp_path / "bin"
+    failing.mkdir()
+    ducker = Ducker()
+    original = pipewire.tool
+
+    async def refusing(*argv, **kwargs):
+        if argv[:2] == ("wpctl", "set-volume"):
+            return 1, ""
+        return await original(*argv, **kwargs)
+
+    pipewire.tool = refusing
+    try:
+        await ducker.duck(0.5)
+    finally:
+        pipewire.tool = original
+    assert ducker._ducked == []

@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -91,3 +92,50 @@ def test_reply_cache_remembers_the_last_replies():
     cache.put("c", "3")
     assert cache.get("b") is None
     assert (cache.get("a"), cache.get("c")) == ("1", "3")
+
+
+def test_wake_word_change():
+    from plasma_assist.core.protocol import wake_word_change
+
+    assert wake_word_change({"enabled": True}) == (True, None)
+    assert wake_word_change({"enabled": True, "mode": "home_assistant"}) == (True, "home_assistant")
+    assert wake_word_change({"enabled": False, "mode": "off"}) == (False, None)
+    with pytest.raises(Refusal) as caught:
+        wake_word_change({"enabled": True, "mode": "off"})
+    assert caught.value.code == "invalid_request"
+
+
+def test_state_result():
+    from plasma_assist.core.protocol import Status, state_result
+
+    status = Status(
+        version="0.1.0",
+        state="idle",
+        ready=True,
+        wake_word={"enabled": False, "mode": "off", "phrases": []},
+        microphone_available=True,
+        muted=False,
+        configured=True,
+        connected=True,
+        pipeline="Home",
+        conversation=False,
+        partial_transcription=False,
+    )
+    result = state_result(status)
+    assert result == {
+        "protocol": 1,
+        "component": "assist",
+        "version": "0.1.0",
+        "ready": True,
+        "state": "idle",
+        "capabilities": ["activate", "cancel", "get_state", "set_muted", "set_wake_word"],
+        "wake_word": {"enabled": False, "mode": "off", "phrases": []},
+        "microphone": {"available": True, "muted": False},
+        "home_assistant": {"configured": True, "connected": True},
+        "pipeline": "Home",
+        "conversation": False,
+        "partial_transcription": False,
+    }
+    assert "token" not in json.dumps(result)
+    unconfigured = state_result(replace(status, configured=False))
+    assert "activate" not in unconfigured["capabilities"]

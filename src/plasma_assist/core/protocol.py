@@ -146,3 +146,59 @@ class ReplyCache:
         self._replies.move_to_end(request_id)
         while len(self._replies) > self._size:
             self._replies.popitem(last=False)
+
+
+def wake_word_change(arguments: dict[str, Any]) -> tuple[bool, str | None]:
+    """What `set_wake_word` asks for: on or off, and the mode (`local` or `home_assistant`) or None
+    to keep the current one. `mode: "off"` (the value `get_state` reports) turns it off, so a
+    client may send back what it read; turning it on with `mode: "off"` is a contradiction."""
+    enabled = arguments["enabled"]
+    mode = arguments.get("mode")
+    if mode == "off":
+        if enabled:
+            raise Refusal("invalid_request", 'enabled: true cannot go with mode: "off"')
+        return False, None
+    return enabled, mode
+
+
+@dataclass(frozen=True)
+class Status:
+    """Everything `get_state` reports, gathered by the service. Nothing private is in here."""
+
+    version: str
+    state: str
+    ready: bool
+    wake_word: dict[str, Any]
+    microphone_available: bool
+    muted: bool
+    configured: bool
+    connected: bool
+    pipeline: str | None
+    conversation: bool
+    partial_transcription: bool
+
+
+def capabilities(status: Status) -> list[str]:
+    """The commands this build accepts right now. `activate` only when a turn could start."""
+    names = ["cancel", "get_state", "set_muted", "set_wake_word"]
+    if status.configured and status.microphone_available:
+        names.insert(0, "activate")
+    return names
+
+
+def state_result(status: Status) -> dict[str, Any]:
+    """The result of `get_state` (contracts.md, sections 1 and 4)."""
+    return {
+        "protocol": PROTOCOL,
+        "component": COMPONENT,
+        "version": status.version,
+        "ready": status.ready,
+        "state": status.state,
+        "capabilities": capabilities(status),
+        "wake_word": dict(status.wake_word),
+        "microphone": {"available": status.microphone_available, "muted": status.muted},
+        "home_assistant": {"configured": status.configured, "connected": status.connected},
+        "pipeline": status.pipeline,
+        "conversation": status.conversation,
+        "partial_transcription": status.partial_transcription,
+    }

@@ -1,0 +1,47 @@
+# CI on every push and pull request; every push to main that passes CI is released as vX.Y.Z.
+# Keep the job id `report`: the required status check is `report / CI passed`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Pushes to the default branch share one group and never cancel each other, so releases are made
+# in order; pull requests get a group per ref and cancel older runs.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'release' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions: {}
+
+jobs:
+  python:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    with:
+      name: python
+      # The television runs Python 3.12.
+      python-version: "3.12"
+      # tests/conftest.py starts a private session bus with dbus-daemon.
+      apt-packages: dbus dbus-daemon
+      install: pip install -e ".[test,wakeword]"
+      source: src/plasma_assist
+      unit: tests/unit
+      component: tests/component
+      lint: |
+        ruff check: ruff check .
+        ruff format: ruff format --check .
+
+  report:
+    needs: [python]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    with:
+      needs: ${{ toJSON(needs) }}
+      gates: combined=100

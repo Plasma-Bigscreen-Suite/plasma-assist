@@ -78,3 +78,14 @@ def test_with_wake_word_and_appearance():
         "motion": "full",
         "overscan": 0.05,
     }
+
+
+def test_the_first_release_file_still_loads():
+    """Settings files outlive releases: never rename a key, only add new ones with defaults."""
+    import json
+    from pathlib import Path
+
+    frozen = Path(__file__).parent.parent / "fixtures" / "settings-0.1.0.json"
+    loaded = from_mapping(json.loads(frozen.read_text()))
+    assert loaded.problems == ()
+    assert loaded == Settings()

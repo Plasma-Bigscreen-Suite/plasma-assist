@@ -252,6 +252,9 @@ def test_voice_refuses_loose_credentials(home):
 
 
 def test_overlay_program(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLASMA_ASSIST_OVERLAY", "/opt/overlay")
+    assert cli.overlay_program() == "/opt/overlay"
+    monkeypatch.delenv("PLASMA_ASSIST_OVERLAY")
     monkeypatch.setattr("sys.prefix", str(tmp_path / "venv"))
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert cli.overlay_program() == "plasma-assist-overlay"

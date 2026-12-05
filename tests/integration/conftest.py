@@ -87,7 +87,9 @@ class Harness:
         """SIGTERM, as systemd does; the service stops cleanly (and so writes its coverage data)."""
         assert self.service is not None
         self.service.send_signal(signal.SIGTERM)
-        return await asyncio.wait_for(self.service.wait(), 15)
+        code = await asyncio.wait_for(self.service.wait(), 15)
+        assert code == 0, f"the service exited with {code}\n{self.service_log()}"
+        return code
 
     async def close(self) -> None:
         for process in self.processes:

@@ -11,6 +11,7 @@ import contextlib
 import getpass
 import json
 import logging
+import os
 import shutil
 import signal
 import subprocess
@@ -166,7 +167,11 @@ def install_captions() -> int:
 
 
 def overlay_program() -> str:
-    """The overlay installed beside this release's environment, else the one on PATH."""
+    """$PLASMA_ASSIST_OVERLAY (set by the systemd unit), else the overlay installed beside this
+    release's environment, else the one on PATH."""
+    named = os.environ.get("PLASMA_ASSIST_OVERLAY")
+    if named:
+        return named
     beside = Path(sys.prefix).parent / "bin" / "plasma-assist-overlay"
     if beside.is_file():
         return str(beside)

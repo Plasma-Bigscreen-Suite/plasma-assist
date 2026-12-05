@@ -4,6 +4,8 @@ use fakes (tests/fakes.py) or the real adapters against fake peers."""
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
+from .core.settings import Settings
+
 
 class PipelineRun(Protocol):
     """One `assist_pipeline/run` of Home Assistant."""
@@ -67,6 +69,8 @@ class Ducker(Protocol):
 
     async def restore(self) -> None: ...
 
+    async def recover(self) -> None: ...
+
 
 class WakeWord(Protocol):
     """A local wake word detector. `feed` is called from a worker thread."""
@@ -89,3 +93,33 @@ class Partials(Protocol):
 class Lock(Protocol):
     async def watch(self, on_change: Callable[[bool], Awaitable[None] | None]) -> bool:
         """Start watching; returns whether the session is locked now."""
+
+
+class Publisher(Protocol):
+    """What the overlay and the bridge see: the D-Bus object's properties and signals."""
+
+    def state(self, state: str) -> None:
+        """The State property changed (and so did get_state)."""
+
+    def changed(self) -> None:
+        """get_state changed without a change of state."""
+
+    def streaming(self, on: bool) -> None: ...
+
+    def level(self, value: float) -> None: ...
+
+    def transcript(self, text: str, final: bool) -> None: ...
+
+    def response(self, text: str) -> None: ...
+
+
+class Overlay(Protocol):
+    async def start(self, appearance: dict[str, Any]) -> None: ...
+
+    async def stop(self) -> None: ...
+
+
+class SettingsStore(Protocol):
+    def load(self) -> Settings: ...
+
+    def save(self, settings: Settings) -> None: ...

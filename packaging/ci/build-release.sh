@@ -8,8 +8,8 @@
 #   plasma-assist-VERSION-source.tar.gz       the tree, for install.sh and a build of the overlay
 #   get.sh, SHA256SUMS
 #
-# Needs git, python3 with venv, cmake (CMAKE_GENERATOR picks the generator), Qt 6 and LayerShellQt (packaging/ci/setup.sh installs
-# them in CI). IMAGE_DIGEST, when set, is written into BUILD-INFO. Writes nothing outside OUT and
+# Needs git, python3 with venv, cmake (CMAKE_GENERATOR picks the generator), Qt 6 and
+# LayerShellQt (packaging/ci/setup.sh installs them in CI). IMAGE_DIGEST, when set, is written into BUILD-INFO. Writes nothing outside OUT and
 # a temporary folder.
 set -eu
 

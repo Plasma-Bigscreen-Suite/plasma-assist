@@ -12,7 +12,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick DBus)
+find_package(LayerShellQt REQUIRED)
 
 function(assist_flags target)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
@@ -34,6 +35,15 @@ add_library(assistcore STATIC
 target_include_directories(assistcore PUBLIC src)
 target_link_libraries(assistcore PUBLIC Qt6::Core Qt6::Gui)
 assist_flags(assistcore)
+
+# The D-Bus client, the layer surface and the program around the views.
+add_library(assistservice STATIC
+    src/service/assistclient.cpp
+    src/service/layerwindow.cpp
+)
+target_link_libraries(assistservice PUBLIC assistcore Qt6::Quick Qt6::DBus LayerShellQt::Interface)
+target_compile_definitions(assistservice PUBLIC ASSIST_VERSION="${PROJECT_VERSION}")
+assist_flags(assistservice)
 
 if(BUILD_TESTING)
     enable_testing()

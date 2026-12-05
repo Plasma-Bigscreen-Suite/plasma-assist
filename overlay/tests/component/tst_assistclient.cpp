@@ -1,0 +1,150 @@
+// The D-Bus client against a fake org.bigscreen.Assist on the test's own session bus (the tests
+// run under dbus-run-session). The fake has its own connection, so it can come and go.
+#include "core/assistmodel.h"
+#include "service/assistclient.h"
+
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusVariant>
+#include <QSignalSpy>
+#include <QTest>
+
+class FakeAssist : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.bigscreen.Assist")
+    Q_PROPERTY(uint Protocol READ protocol)
+    Q_PROPERTY(QString Version READ version)
+    Q_PROPERTY(QString State READ state)
+    Q_PROPERTY(bool Streaming READ streaming)
+
+public:
+    QString m_state = QStringLiteral("listening");
+    bool m_streaming = true;
+
+    uint protocol() const { return 1; }
+    QString version() const { return QStringLiteral("1.2.3"); }
+    QString state() const { return m_state; }
+    bool streaming() const { return m_streaming; }
+
+Q_SIGNALS:
+    void Level(double value);
+    void Transcript(const QString &text, bool final);
+    void Response(const QString &text);
+};
+
+class TestAssistClient : public QObject
+{
+    Q_OBJECT
+
+    QDBusConnection m_fakeBus = QDBusConnection(QString());
+    FakeAssist *m_fake = nullptr;
+
+    void appear()
+    {
+        m_fakeBus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, QStringLiteral("fake-assist"));
+        QVERIFY(m_fakeBus.isConnected());
+        m_fake = new FakeAssist;
+        QVERIFY(m_fakeBus.registerObject(QLatin1String(AssistClient::Path), m_fake,
+                                         QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSignals));
+        QVERIFY(m_fakeBus.registerService(QLatin1String(AssistClient::Service)));
+    }
+
+    void vanish()
+    {
+        m_fakeBus.unregisterService(QLatin1String(AssistClient::Service));
+        m_fakeBus.unregisterObject(QLatin1String(AssistClient::Path));
+        QDBusConnection::disconnectFromBus(QStringLiteral("fake-assist"));
+        delete m_fake;
+        m_fake = nullptr;
+    }
+
+    void propertiesChanged(const QVariantMap &changed, const QString &interface = QStringLiteral("org.bigscreen.Assist"))
+    {
+        QDBusMessage signal = QDBusMessage::createSignal(QLatin1String(AssistClient::Path), QStringLiteral("org.freedesktop.DBus.Properties"),
+                                                         QStringLiteral("PropertiesChanged"));
+        signal << interface << changed << QStringList();
+        QVERIFY(m_fakeBus.send(signal));
+    }
+
+private Q_SLOTS:
+    void cleanup()
+    {
+        if (m_fake) {
+            vanish();
+        }
+    }
+
+    void initialPropertiesFillTheModel()
+    {
+        appear();
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QTRY_VERIFY(model.connected());
+        QCOMPARE(model.state(), QStringLiteral("listening"));
+        QVERIFY(model.streaming());
+    }
+
+    void serviceAppearsAfterTheClientAndGoesAway()
+    {
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QTest::qWait(50);
+        QVERIFY(!model.connected());
+        appear();
+        QTRY_VERIFY(model.connected());
+        QCOMPARE(model.state(), QStringLiteral("listening"));
+        vanish();
+        QTRY_VERIFY(!model.connected());
+        QCOMPARE(model.state(), QStringLiteral("idle"));
+        QVERIFY(!model.streaming());
+    }
+
+    void changesAndSignals()
+    {
+        appear();
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QTRY_VERIFY(model.connected());
+        Q_EMIT m_fake->Level(0.75);
+        QTRY_COMPARE(model.level(), 0.75);
+        Q_EMIT m_fake->Transcript(QStringLiteral("turn on"), false);
+        QTRY_COMPARE(model.transcript(), QStringLiteral("turn on"));
+        QVERIFY(!model.transcriptFinal());
+        Q_EMIT m_fake->Transcript(QStringLiteral("turn on the lights"), true);
+        QTRY_VERIFY(model.transcriptFinal());
+        propertiesChanged({{QStringLiteral("State"), QStringLiteral("responding")}, {QStringLiteral("Streaming"), false}});
+        QTRY_COMPARE(model.state(), QStringLiteral("responding"));
+        QVERIFY(!model.streaming());
+        Q_EMIT m_fake->Response(QStringLiteral("Turned on the lights"));
+        QTRY_COMPARE(model.response(), QStringLiteral("Turned on the lights"));
+    }
+
+    void wrongTypesAndOtherInterfacesAreIgnored()
+    {
+        appear();
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QTRY_VERIFY(model.connected());
+        QSignalSpy spy(&model, &AssistModel::stateChanged);
+        propertiesChanged({{QStringLiteral("State"), 7}, {QStringLiteral("Streaming"), QStringLiteral("yes")}});
+        propertiesChanged({{QStringLiteral("State"), QStringLiteral("error")}}, QStringLiteral("org.example.Other"));
+        propertiesChanged({{QStringLiteral("State"), QStringLiteral("processing")}});
+        QTRY_COMPARE(model.state(), QStringLiteral("processing"));
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(model.streaming());
+    }
+
+    void serviceThatLeavesBeforeAnswering()
+    {
+        // GetAll fails when the name has no owner by the time it arrives: the model stays idle.
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QMetaObject::invokeMethod(&client, "onRegistered");
+        QTest::qWait(200);
+        QVERIFY(!model.connected());
+    }
+};
+
+QTEST_GUILESS_MAIN(TestAssistClient)
+#include "tst_assistclient.moc"

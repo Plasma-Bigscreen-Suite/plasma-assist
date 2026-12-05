@@ -12,3 +12,6 @@ endfunction()
 assist_test(tst_assistmodel unit assistcore)
 assist_test(tst_appearance unit assistcore)
 assist_test(tst_demo unit assistcore)
+
+assist_test(tst_assistclient component assistservice)
+assist_test(tst_layerwindow component assistservice)

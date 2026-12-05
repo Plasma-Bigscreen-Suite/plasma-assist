@@ -10,7 +10,7 @@ audio heard", speech to text returns a scripted text, the conversation agent a s
 
 Run as a program for the integration tests: `python -m tests.fake_ha SCENARIO.json` prints
 `PORT <n>` and serves until killed; it writes what it received to `<SCENARIO>.log.json` on
-every change."""
+every change, and the audio of each run to `<SCENARIO>.log.json.audio-<run id>.raw`."""
 
 import asyncio
 import json
@@ -76,10 +76,12 @@ class Behaviour:
 @dataclass
 class Received:
     runs: list[dict[str, Any]] = field(default_factory=list)
+    run_ids: list[int] = field(default_factory=list)  # the message id of each run, in order
     audio: dict[int, bytearray] = field(default_factory=dict)  # run id -> bytes
     ended: dict[int, int] = field(default_factory=dict)  # run id -> end frames
     unsubscribed: list[int] = field(default_factory=list)
     stray_frames: int = 0
+    stray_ends: int = 0  # end frames among the stray frames (the run had already finished)
     tts_fetches: int = 0
     auths: int = 0
 
@@ -122,15 +124,23 @@ class FakeHomeAssistant:
         if self._log is None:
             return
         data = {
-            "runs": self.received.runs,
+            "runs": [
+                {**run, "id": run_id}
+                for run, run_id in zip(self.received.runs, self.received.run_ids, strict=True)
+            ],
             "audio": {str(key): len(value) for key, value in self.received.audio.items()},
             "ended": {str(key): value for key, value in self.received.ended.items()},
             "unsubscribed": self.received.unsubscribed,
             "stray_frames": self.received.stray_frames,
+            "stray_ends": self.received.stray_ends,
             "tts_fetches": self.received.tts_fetches,
             "auths": self.received.auths,
         }
-        self._log.write_text(json.dumps(data))
+        for run, audio in self.received.audio.items():
+            Path(f"{self._log}.audio-{run}.raw").write_bytes(audio)
+        temporary = Path(f"{self._log}.tmp")
+        temporary.write_text(json.dumps(data))
+        temporary.replace(self._log)  # a reader never sees half a log
 
     async def _tts(self, request: web.Request) -> web.Response:
         self.received.tts_fetches += 1
@@ -157,6 +167,7 @@ class FakeHomeAssistant:
             return
         auth = json.loads(message.data)
         self.received.auths += 1
+        self._write_log()
         if auth.get("type") != "auth" or auth.get("access_token") != behaviour.token:
             await ws.send_json({"type": "auth_invalid", "message": "Invalid access token or password"})
             await ws.close()
@@ -205,6 +216,7 @@ class _Connection:
         entry = self.handlers[index] if 0 <= index < len(self.handlers) else None
         if entry is None:
             self.fake.received.stray_frames += 1  # Home Assistant logs and drops these
+            self.fake.received.stray_ends += not payload
             self.fake._write_log()
             return
         run_id, queue = entry
@@ -256,6 +268,7 @@ class _Connection:
             await self.error(message_id, behaviour.refuse, "refused")
             return
         self.fake.received.runs.append({key: value for key, value in message.items() if key != "id"})
+        self.fake.received.run_ids.append(message_id)
         self.fake._write_log()
         queue: asyncio.Queue[bytes] = asyncio.Queue()
         self.handlers.append((message_id, queue))

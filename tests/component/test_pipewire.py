@@ -227,3 +227,11 @@ async def test_a_damaged_record_is_ignored(stubs, tmp_path):
     record.write_text('[{"node": "x"}]')
     await Ducker().recover()
     assert not record.exists()
+
+
+async def test_recover_in_the_same_run_restores_what_it_ducked(stubs):
+    stubs.state(nodes=[node(41, "a")], volumes={"41": 0.5})
+    ducker = Ducker()
+    await ducker.duck(0.5)
+    await ducker.recover()
+    assert stubs.state()["volumes"] == {"41": 0.5}

@@ -31,6 +31,8 @@ jobs:
       source: src/plasma_assist
       unit: tests/unit
       component: tests/component
+      # The real service and command as programs, with a fake Home Assistant and stub audio tools.
+      integration: tests/integration
       lint: |
         ruff check: ruff check .
         ruff format: ruff format --check .

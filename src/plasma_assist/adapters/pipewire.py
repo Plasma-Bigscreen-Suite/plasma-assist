@@ -132,9 +132,9 @@ class Capture:
         if process is None:
             return
         await _end(process)
-        if reader is not None:
-            reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+        assert reader is not None  # set together with the process
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
 
 
 async def microphone_present(target: str | None) -> bool:

@@ -578,3 +578,12 @@ async def test_check_logs_in_once_and_disconnects(fake):
         await client.check(credentials.target(fake.url), "x" * 40)
     assert refused.value.code == "auth-invalid"
     assert fake.received.auths == 2
+
+
+async def test_messages_of_other_types_and_bad_handler_ids_are_ignored():
+    connection = _Connection(BrokenSocket())
+    connection.dispatch({"id": 7, "type": "pong"})
+    for handler in (0, 256, "1", True, None):
+        run = Run(None, connection, 5)
+        run._deliver("run-start", {"runner_data": {"stt_binary_handler_id": handler}})
+        assert run.handler_id is None

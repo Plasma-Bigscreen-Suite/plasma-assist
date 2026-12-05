@@ -1,0 +1,148 @@
+"""The component control contract: requests, replies, error codes and the reply cache.
+
+Version 1 of the suite's shared contract (plasma-bigscreen-suite, docs/contracts.md, sections 1
+and 4). Nothing here does I/O: `parse` turns the text of an `Execute` call into a `Request` or
+raises a `Refusal`, and the service answers with `ok` or `error`."""
+
+import json
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any
+
+PROTOCOL = 1
+COMPONENT = "assist"
+MAX_REQUEST_BYTES = 16 * 1024
+MAX_ID_LENGTH = 128
+REMEMBERED_REPLIES = 128
+
+ERROR_CODES = (
+    "invalid_request",
+    "unsupported",
+    "not_ready",
+    "not_found",
+    "busy",
+    "unavailable",
+    "locked",
+    "untrusted",
+    "timeout",
+    "internal",
+)
+
+SOURCES = ("remote", "wake_word", "home_assistant", "cli")
+WAKE_WORD_MODES = ("local", "home_assistant", "off")
+
+
+@dataclass(frozen=True)
+class Argument:
+    """One argument of a command: its type, whether it must be given, and its allowed values."""
+
+    kind: type
+    required: bool = False
+    choices: tuple[str, ...] = ()
+
+
+COMMANDS: dict[str, dict[str, Argument]] = {
+    "activate": {"source": Argument(str, choices=SOURCES)},
+    "cancel": {},
+    "set_wake_word": {
+        "enabled": Argument(bool, required=True),
+        "mode": Argument(str, choices=WAKE_WORD_MODES),
+    },
+    "set_muted": {"muted": Argument(bool, required=True)},
+    "get_state": {},
+}
+
+
+class Refusal(Exception):
+    """A request that is answered with an error. `code` is one of ERROR_CODES."""
+
+    def __init__(self, code: str, message: str, request_id: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.request_id = request_id
+
+
+@dataclass(frozen=True)
+class Request:
+    id: str
+    command: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+def usable_id(value: object) -> str:
+    """The request id if it can be echoed in a reply, else ""."""
+    return value if isinstance(value, str) and 1 <= len(value) <= MAX_ID_LENGTH else ""
+
+
+def check_arguments(command: str, arguments: dict[str, Any]) -> None:
+    """Raise Refusal unless `arguments` are exactly what `command` accepts. Nothing is coerced."""
+    if command not in COMMANDS:
+        raise Refusal("unsupported", f"unknown command: {command[:64]}")
+    accepted = COMMANDS[command]
+    for name in arguments:
+        if name not in accepted:
+            raise Refusal("invalid_request", f"{command} has no argument {name[:64]!r}")
+    for name, argument in accepted.items():
+        if name not in arguments:
+            if argument.required:
+                raise Refusal("invalid_request", f"{command} needs the argument {name!r}")
+            continue
+        value = arguments[name]
+        # bool is a subclass of int in Python, so compare the exact type.
+        if type(value) is not argument.kind:
+            raise Refusal("invalid_request", f"{name} must be a {argument.kind.__name__}")
+        if argument.choices and value not in argument.choices:
+            raise Refusal("invalid_request", f"{name} must be one of: {', '.join(argument.choices)}")
+
+
+def parse(raw: str) -> Request:
+    """The request in `raw`, or a Refusal that carries the id to answer with."""
+    if len(raw.encode("utf-8", errors="replace")) > MAX_REQUEST_BYTES:
+        raise Refusal("invalid_request", "the request is larger than 16 KiB")
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        raise Refusal("invalid_request", "the request is not JSON") from None
+    if not isinstance(decoded, dict):
+        raise Refusal("invalid_request", "the request is not a JSON object")
+    request_id = usable_id(decoded.get("id"))
+    if not request_id:
+        raise Refusal("invalid_request", "id must be a string of 1 to 128 characters")
+    command = decoded.get("command")
+    if not isinstance(command, str):
+        raise Refusal("invalid_request", "command must be a string", request_id)
+    arguments = {name: value for name, value in decoded.items() if name not in ("id", "command")}
+    try:
+        check_arguments(command, arguments)
+    except Refusal as refusal:
+        raise Refusal(refusal.code, refusal.message, request_id) from None
+    return Request(request_id, command, arguments)
+
+
+def ok(request_id: str, result: dict[str, Any]) -> str:
+    return json.dumps({"id": request_id, "ok": True, "result": result}, ensure_ascii=False)
+
+
+def error(request_id: str, code: str, message: str) -> str:
+    if code not in ERROR_CODES:
+        code, message = "internal", f"unknown error code {code!r}"
+    reply = {"id": request_id, "ok": False, "error": {"code": code, "message": message}}
+    return json.dumps(reply, ensure_ascii=False)
+
+
+class ReplyCache:
+    """The last replies by request id: a repeated id gets the first reply and does nothing again."""
+
+    def __init__(self, size: int = REMEMBERED_REPLIES) -> None:
+        self._size = size
+        self._replies: OrderedDict[str, str] = OrderedDict()
+
+    def get(self, request_id: str) -> str | None:
+        return self._replies.get(request_id)
+
+    def put(self, request_id: str, reply: str) -> None:
+        self._replies[request_id] = reply
+        self._replies.move_to_end(request_id)
+        while len(self._replies) > self._size:
+            self._replies.popitem(last=False)

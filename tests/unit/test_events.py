@@ -1,0 +1,106 @@
+"""Event payloads as Home Assistant's assist_pipeline sends them (run.py, default_pipeline.py)."""
+
+import pytest
+
+from plasma_assist.core import events
+from plasma_assist.core.events import (
+    Failed,
+    IntentDone,
+    ResponseDelta,
+    RunEnded,
+    RunStarted,
+    SpeechEnded,
+    SpeechReady,
+    Transcript,
+    WakeWordDetected,
+    interpret,
+    message_for,
+)
+
+
+def test_run_start():
+    data = {
+        "pipeline": "01h",
+        "language": "en",
+        "conversation_id": "01JC",
+        "runner_data": {"stt_binary_handler_id": 1, "timeout": 300},
+        "tts_output": {"token": "t.mp3", "url": "/api/tts_proxy/t.mp3", "mime_type": "audio/mpeg"},
+    }
+    assert interpret("run-start", data) == RunStarted(1, "01JC")
+    assert interpret("run-start", {"runner_data": {"stt_binary_handler_id": None}}) == RunStarted(None, None)
+    assert interpret("run-start", {"runner_data": {"stt_binary_handler_id": 256}}).handler_id is None
+    assert interpret("run-start", {"runner_data": {"stt_binary_handler_id": True}}).handler_id is None
+    assert interpret("run-start", None) == RunStarted(None, None)
+
+
+def test_wake_word_end():
+    output = {"wake_word_id": "okay_nabu", "wake_word_phrase": "Okay Nabu", "timestamp": 1200}
+    assert interpret("wake_word-end", {"wake_word_output": output}) == WakeWordDetected("Okay Nabu")
+    assert interpret("wake_word-end", {"wake_word_output": {"wake_word_id": "x"}}) == WakeWordDetected("x")
+    assert interpret("wake_word-end", {"wake_word_output": {}}) is None
+    assert interpret("wake_word-end", {}) is None
+
+
+def test_speech_to_text():
+    assert interpret("stt-vad-end", {"timestamp": 1500}) == SpeechEnded()
+    assert interpret("stt-end", {"stt_output": {"text": "turn on the lights"}}) == Transcript(
+        "turn on the lights"
+    )
+    assert interpret("stt-end", {"stt_output": {"text": 5}}) == Transcript("")
+    assert interpret("stt-end", {"stt_output": {"text": "x" * 5000}}).text == "x" * 4000
+
+
+def test_intent_progress():
+    assert interpret("intent-progress", {"chat_log_delta": {"role": "assistant"}}) is None
+    assert interpret("intent-progress", {"chat_log_delta": {"content": "Turning"}}) == ResponseDelta(
+        "Turning"
+    )
+    assert interpret(
+        "intent-progress", {"chat_log_delta": {"role": "assistant", "content": "On"}}
+    ) == ResponseDelta("On")
+    assert interpret("intent-progress", {"chat_log_delta": {"role": "tool_result", "content": "{}"}}) is None
+    assert interpret("intent-progress", {"tts_start_streaming": True}) is None
+
+
+def test_intent_end():
+    output = {
+        "response": {
+            "speech": {"plain": {"speech": "Turned on the lights", "extra_data": None}},
+            "card": {},
+            "language": "en",
+            "response_type": "action_done",
+            "data": {"targets": [], "success": [], "failed": []},
+        },
+        "conversation_id": "01JC",
+        "continue_conversation": False,
+    }
+    assert interpret("intent-end", {"processed_locally": True, "intent_output": output}) == IntentDone(
+        "Turned on the lights", True, "01JC", False
+    )
+    output["response"]["response_type"] = "query_answer"
+    output["continue_conversation"] = True
+    done = interpret("intent-end", {"intent_output": output})
+    assert (done.action, done.continue_conversation) == (False, True)
+    assert interpret("intent-end", {}) == IntentDone("", False, None, False)
+
+
+def test_tts_end_run_end_error_and_others():
+    assert interpret("tts-end", {"tts_output": {"url": "/api/tts_proxy/abc.mp3"}}) == SpeechReady(
+        "/api/tts_proxy/abc.mp3"
+    )
+    assert interpret("tts-end", {"tts_output": {"url": ""}}) is None
+    assert interpret("run-end", None) == RunEnded()
+    assert interpret("error", {"code": "stt-no-text-recognized", "message": "No text recognized"}) == Failed(
+        "stt-no-text-recognized", "No text recognized"
+    )
+    assert interpret("error", {}) == Failed("unknown", "")
+    for kind in ("stt-start", "stt-vad-start", "intent-start", "tts-start", "wake_word-start", 5):
+        assert interpret(kind, {}) is None
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [("stt-no-text-recognized", "I didn't catch that."), ("whatever", events.DEFAULT_MESSAGE)],
+)
+def test_messages(code, text):
+    assert message_for(code) == text

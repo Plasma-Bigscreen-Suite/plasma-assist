@@ -1,0 +1,80 @@
+from plasma_assist.core.settings import DEFAULT_COLORS, RULES, Settings, from_mapping
+
+
+def test_defaults_without_a_file():
+    settings = from_mapping({})
+    assert settings == Settings()
+    assert settings.problems == ()
+    assert settings.colors == DEFAULT_COLORS
+    assert settings.preroll_ms == 1500
+    assert settings.wake_word_enabled is False
+    assert settings.wake_word == {"enabled": False, "mode": "off", "phrases": []}
+
+
+def test_every_setting_has_a_rule_and_round_trips():
+    mapping = Settings().to_mapping()
+    assert set(mapping) == set(RULES)
+    assert mapping["colors"] == list(DEFAULT_COLORS)
+    assert from_mapping(mapping) == Settings()
+
+
+def test_good_values_are_taken():
+    settings = from_mapping(
+        {
+            "colors": ["#000000", "#FFFFFF"],
+            "intensity": 0,
+            "motion": "reduced",
+            "pipeline": "Kitchen",
+            "microphone": None,
+            "preroll_ms": 2000,
+            "wake_word_enabled": True,
+            "wake_word_model": "hey_jarvis",
+        }
+    )
+    assert settings.problems == ()
+    assert settings.colors == ("#000000", "#FFFFFF")
+    assert settings.intensity == 0
+    assert settings.pipeline == "Kitchen"
+    assert settings.wake_word == {"enabled": True, "mode": "local", "phrases": ["Hey Jarvis"]}
+
+
+def test_bad_values_become_defaults_and_are_reported():
+    settings = from_mapping(
+        {
+            "colors": ["#12345"],
+            "intensity": True,
+            "text_scale": 3,
+            "motion": "fast",
+            "pipeline": "",
+            "preroll_ms": 1500.0,
+            "tts": "yes",
+            "surprise": 1,
+            1: 2,
+        }
+    )
+    assert settings == Settings()
+    assert len(settings.problems) == 9
+    assert "surprise: unknown setting, ignored" in settings.problems
+    assert "1: unknown setting, ignored" in settings.problems
+    assert any(problem.startswith("colors: must be a list of 2 to 6") for problem in settings.problems)
+    assert "preroll_ms: must be a whole number from 200 to 5000; using the default" in settings.problems
+    assert "pipeline: must be text of 1 to 128 characters, or null; using the default" in settings.problems
+
+
+def test_not_an_object():
+    settings = from_mapping([1, 2])
+    assert settings == Settings()
+    assert settings.problems == ("the settings are not a JSON object; using the defaults",)
+
+
+def test_with_wake_word_and_appearance():
+    settings = Settings().with_wake_word(True, "home_assistant")
+    assert settings.wake_word["mode"] == "home_assistant"
+    assert settings.with_wake_word(False, None).wake_word_mode == "home_assistant"
+    assert Settings().appearance() == {
+        "colors": list(DEFAULT_COLORS),
+        "intensity": 0.8,
+        "text_scale": 1.0,
+        "motion": "full",
+        "overscan": 0.05,
+    }

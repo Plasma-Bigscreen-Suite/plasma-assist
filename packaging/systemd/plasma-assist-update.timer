@@ -1,0 +1,11 @@
+[Unit]
+Description=Plasma Assist: look for a newer release once a day
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+RandomizedDelaySec=30min
+# A computer that was off or asleep at that hour looks when it is next on.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

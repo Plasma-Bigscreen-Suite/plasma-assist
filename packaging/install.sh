@@ -1,0 +1,145 @@
+#!/bin/sh
+# Install or upgrade Plasma Assist for the current user, from a release (get.sh passes its files)
+# or from a checkout:
+#
+#   sh packaging/install.sh                   install this checkout, enable and (re)start it
+#   sh packaging/install.sh --wheel FILE      install this wheel instead of the checkout
+#   sh packaging/install.sh --overlay FILE    unpack the overlay from this tarball
+#   sh packaging/install.sh --stage-only      prepare the release beside the running one, switch nothing
+#   sh packaging/install.sh --no-start        install, but start nothing
+#   sh packaging/install.sh --no-auto-update  do not look for a newer release once a day
+#   sh packaging/install.sh --uninstall       remove it again (the settings are kept)
+#
+# Nothing here needs root. Each release goes into its own folder; the switch to it is one symlink.
+# Re-running never touches settings.json or credentials.json.
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+source_dir=$(dirname -- "$here")
+wheel=
+overlay=
+stage_only=0
+start=1
+auto_update=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --wheel) [ $# -ge 2 ] || { echo "--wheel needs a file" >&2; exit 2; }; wheel=$2; shift ;;
+        --overlay) [ $# -ge 2 ] || { echo "--overlay needs a file" >&2; exit 2; }; overlay=$2; shift ;;
+        --stage-only) stage_only=1 ;;
+        --no-start) start=0 ;;
+        --no-auto-update) auto_update=0 ;;
+        --uninstall) exec sh "$here/uninstall.sh" ;;
+        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}/plasma-assist
+config=${XDG_CONFIG_HOME:-$HOME/.config}/plasma-assist
+releases=$data/releases
+
+command -v python3 >/dev/null 2>&1 || { echo "install.sh needs python3" >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
+    echo "Plasma Assist needs Python 3.12 or newer" >&2; exit 1; }
+
+if [ -n "$wheel" ]; then
+    name=$(basename -- "$wheel")
+    version=${name#plasma_assist-}
+    version=${version%%-*}
+    package=$wheel
+else
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$source_dir/pyproject.toml" | head -n 1)
+    package=$source_dir
+fi
+case "$version" in
+    ''|*[!0-9A-Za-z.+-]*) echo "Cannot tell the version of the package to install" >&2; exit 1 ;;
+esac
+release=$releases/$version
+current=$(readlink "$data/current" 2>/dev/null || true)
+
+if [ "$current" = "$release" ] && [ -d "$release" ]; then
+    echo "Plasma Assist $version is already installed."
+else
+    echo "Installing Plasma Assist $version into $release"
+    staging=$release.new
+    rm -rf "$staging"
+    mkdir -p "$staging" "$config"
+
+    # The optional parts this computer had, kept across releases; the wake word always.
+    extras=wakeword
+    if [ -f "$config/extras" ]; then
+        for extra in $(grep -E '^[a-z_]+$' "$config/extras" || true); do
+            case ",$extras," in *",$extra,"*) ;; *) extras="$extras,$extra" ;; esac
+        done
+    fi
+
+    uv=$(command -v uv 2>/dev/null || true)
+    [ -n "$uv" ] || { [ -x "$HOME/.local/bin/uv" ] && uv=$HOME/.local/bin/uv; } || true
+    if [ -n "$uv" ]; then
+        "$uv" venv --quiet --python python3 "$staging/venv"
+        pip_install() { "$uv" pip install --quiet --python "$staging/venv/bin/python" "$@"; }
+    else
+        python3 -m venv "$staging/venv"
+        pip_install() { "$staging/venv/bin/pip" install --quiet "$@"; }
+    fi
+    if ! pip_install "$package[$extras]"; then
+        echo "Warning: the optional parts ($extras) could not be installed; the button still works." >&2
+        pip_install "$package" || { rm -rf "$staging"; echo "The package could not be installed." >&2; exit 1; }
+    fi
+
+    # The overlay: the release's build when it runs here, else a build from the source, else none.
+    self_test() { QT_QPA_PLATFORM=offscreen "$staging/bin/plasma-assist-overlay" --self-test >/dev/null 2>&1; }
+    reason=
+    if [ -n "$overlay" ]; then
+        tar -xzf "$overlay" -C "$staging"
+        self_test || reason="the release's overlay does not run with this computer's Qt"
+    else
+        reason="no overlay in this install"
+    fi
+    if [ -n "$reason" ]; then
+        build=$(mktemp -d "${TMPDIR:-/tmp}/plasma-assist-build.XXXXXX")
+        if command -v cmake >/dev/null 2>&1 &&
+            cmake -S "$source_dir/overlay" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+                -DASSIST_VERSION="$version" >"$build.log" 2>&1 &&
+            cmake --build "$build" >>"$build.log" 2>&1 &&
+            cmake --install "$build" --prefix "$staging" >>"$build.log" 2>&1 &&
+            self_test; then
+            echo "Built the overlay for this computer ($reason)."
+            reason=
+        fi
+        rm -rf "$build" "$build.log"
+    fi
+    if [ -n "$reason" ]; then
+        rm -rf "$staging/bin"
+        echo "The overlay could not be installed ($reason, and it cannot be built here)."
+        echo "The assistant works by voice without visuals."
+    fi
+
+    mkdir -p "$staging/share/plasma-assist"
+    cp -R "$source_dir/packaging" "$staging/share/plasma-assist/packaging"
+    cp "$source_dir/get.sh" "$staging/share/plasma-assist/get.sh"
+    rm -rf "$release"
+    mv "$staging" "$release"
+fi
+
+if [ "$stage_only" -eq 1 ]; then
+    echo "Staged $release; nothing was switched."
+    exit 0
+fi
+sh "$release/share/plasma-assist/packaging/activate.sh" "$release"
+
+if [ "$start" -eq 1 ]; then
+    if [ "$auto_update" -eq 1 ]; then
+        systemctl --user enable --now plasma-assist-update.timer
+        echo "Plasma Assist installs new versions by itself, at night, when it is idle. Turn that off with:"
+        echo "    systemctl --user disable --now plasma-assist-update.timer"
+    else
+        systemctl --user disable --now plasma-assist-update.timer 2>/dev/null || true
+    fi
+    systemctl --user enable plasma-assist.service
+    systemctl --user restart plasma-assist.service
+    echo "Started. Next: plasma-assist setup"
+else
+    echo "Installed. Start it with: systemctl --user enable --now plasma-assist"
+fi

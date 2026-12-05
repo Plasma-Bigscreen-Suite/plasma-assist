@@ -1,0 +1,25 @@
+#!/bin/sh
+# Remove Plasma Assist for the current user: stop it, and remove its units, its D-Bus activation
+# file, its link handler, its launcher and every release. The settings and the Home Assistant
+# credentials in ~/.config/plasma-assist are kept.
+set -eu
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}/plasma-assist
+config=${XDG_CONFIG_HOME:-$HOME/.config}/plasma-assist
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+services=${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services
+applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+
+systemctl --user disable --now plasma-assist-update.timer plasma-assist.service 2>/dev/null || true
+rm -f "$units/plasma-assist.service" "$units/plasma-assist-update.service" "$units/plasma-assist-update.timer"
+systemctl --user daemon-reload 2>/dev/null || true
+rm -f "$services/org.bigscreen.Assist.service" "$applications/plasma-assist.desktop" "$HOME/.local/bin/plasma-assist"
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$applications" || true
+fi
+rm -rf "$data"
+
+echo "Plasma Assist is removed."
+if [ -d "$config" ]; then
+    echo "Your settings and Home Assistant credentials are kept in $config; remove that folder to forget them."
+fi

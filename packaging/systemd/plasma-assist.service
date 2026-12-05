@@ -1,0 +1,22 @@
+[Unit]
+Description=Plasma Assist: talk to Home Assistant from the TV
+# Never after a target that wants this unit: that is a loop, which systemd breaks by not starting
+# the unit. plasma-core.target is KWin and the shell.
+After=graphical-session-pre.target plasma-core.target
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.bigscreen.Assist
+ExecStart=%h/.local/share/plasma-assist/current/venv/bin/plasma-assist-voice
+Environment=PLASMA_ASSIST_OVERLAY=%h/.local/share/plasma-assist/current/bin/plasma-assist-overlay
+Restart=on-failure
+RestartSec=2
+# 78: the credentials file can be read by other users. Restarting would not change that.
+RestartPreventExitStatus=78
+NoNewPrivileges=true
+
+[Install]
+# Plasma does not always stop graphical-session.target at logout, and a target that never stopped
+# starts nothing at the next login. plasma-workspace.target does stop and start.
+WantedBy=graphical-session.target plasma-workspace.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Plasma Assist: install a newer release when the assistant is idle
+# The timer catches up right after the computer starts or wakes, when the network may not be up
+# yet: a failed try is made again, up to four times in the hour.
+StartLimitIntervalSec=1h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/plasma-assist/current/venv/bin/plasma-assist update
+Restart=on-failure
+RestartSec=5min

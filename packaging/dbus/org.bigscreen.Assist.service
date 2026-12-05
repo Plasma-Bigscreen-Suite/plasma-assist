@@ -1,0 +1,5 @@
+# Starting the assistant by its bus name goes through systemd, never through a second copy.
+[D-BUS Service]
+Name=org.bigscreen.Assist
+Exec=/bin/false
+SystemdService=plasma-assist.service

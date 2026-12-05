@@ -140,6 +140,27 @@ private Q_SLOTS:
         QCOMPARE(dotSpy.count(), 2);
     }
 
+    void glowLevelFollowsTheState()
+    {
+        AssistModel model;
+        QSignalSpy spy(&model, &AssistModel::glowLevelChanged);
+        QCOMPARE(model.glowLevel(), 0.0);
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(model.glowLevel(), 0.2);
+        model.setState(QStringLiteral("listening"));
+        model.setLevel(0.9);
+        QCOMPARE(model.glowLevel(), 0.9);
+        model.setState(QStringLiteral("processing"));
+        QCOMPARE(model.glowLevel(), 0.35);
+        model.setState(QStringLiteral("responding"));
+        QCOMPARE(model.glowLevel(), 0.6);
+        model.setState(QStringLiteral("executing"));
+        QCOMPARE(model.glowLevel(), 0.6);
+        model.setState(QStringLiteral("error"));
+        QCOMPARE(model.glowLevel(), 1.0);
+        QVERIFY(spy.count() >= 7);
+    }
+
     void disconnectingResetsEverything()
     {
         AssistModel model;

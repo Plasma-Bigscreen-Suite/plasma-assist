@@ -11,6 +11,7 @@ class AssistModel : public QObject
     Q_PROPERTY(bool visible READ visible NOTIFY visibleChanged)
     Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
+    Q_PROPERTY(qreal glowLevel READ glowLevel NOTIFY glowLevelChanged)
     Q_PROPERTY(QString transcript READ transcript NOTIFY transcriptChanged)
     Q_PROPERTY(bool transcriptFinal READ transcriptFinal NOTIFY transcriptChanged)
     Q_PROPERTY(QString response READ response NOTIFY responseChanged)
@@ -25,6 +26,8 @@ public:
     bool visible() const { return m_state != QLatin1String("idle"); }
     bool listening() const { return m_state == QLatin1String("listening"); }
     qreal level() const { return m_level; }
+    // How strongly the edge glows: with the voice while listening, steady while answering.
+    qreal glowLevel() const;
     QString transcript() const { return m_transcript; }
     bool transcriptFinal() const { return m_transcriptFinal; }
     QString response() const { return m_response; }
@@ -46,6 +49,7 @@ Q_SIGNALS:
     void visibleChanged();
     void listeningChanged();
     void levelChanged();
+    void glowLevelChanged();
     void transcriptChanged();
     void responseChanged();
     void streamingChanged();

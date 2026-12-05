@@ -37,6 +37,7 @@ void AssistModel::setState(const QString &state)
         setResponse(QString());
     }
     Q_EMIT stateChanged();
+    Q_EMIT glowLevelChanged();
     if (wasVisible != visible()) {
         Q_EMIT visibleChanged();
     }
@@ -51,6 +52,23 @@ void AssistModel::setState(const QString &state)
     }
 }
 
+qreal AssistModel::glowLevel() const
+{
+    if (m_state == QLatin1String("listening")) {
+        return m_level;
+    }
+    if (m_state == QLatin1String("responding") || m_state == QLatin1String("executing")) {
+        return 0.6;
+    }
+    if (m_state == QLatin1String("error")) {
+        return 1.0;
+    }
+    if (m_state == QLatin1String("processing")) {
+        return 0.35;
+    }
+    return m_state == QLatin1String("wake") ? 0.2 : 0.0;
+}
+
 void AssistModel::setLevel(qreal level)
 {
     const qreal next = listening() ? std::clamp(level, qreal(0), qreal(1)) : qreal(0);
@@ -59,6 +77,7 @@ void AssistModel::setLevel(qreal level)
     }
     m_level = next;
     Q_EMIT levelChanged();
+    Q_EMIT glowLevelChanged();
 }
 
 void AssistModel::setTranscript(const QString &text, bool final)

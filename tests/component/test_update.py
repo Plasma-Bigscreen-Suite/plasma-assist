@@ -1,0 +1,318 @@
+"""The updater's steps against a made-up world: a release page, downloads served from a folder, an
+installer and activate.sh that act on a real data folder, systemctl, and a service that answers
+get_state with the version of the release `current` pointed at when it was last restarted."""
+
+import hashlib
+import io
+import os
+import re
+import tarfile
+from pathlib import Path
+from subprocess import CompletedProcess
+
+import pytest
+
+from plasma_assist import update
+from plasma_assist.update import UpdateError
+
+PAGE = "https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/tag/"
+DOWNLOAD = "https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/download/"
+
+
+class World:
+    def __init__(self, tmp_path: Path, installed: str = "0.1.0", latest: str = "v0.2.0") -> None:
+        self.tmp = tmp_path
+        self.data = tmp_path / "data"
+        self.installed = installed
+        self.page = PAGE + latest
+        self.served = tmp_path / "served"
+        self.served.mkdir()
+        self.calls: list[list[str]] = []
+        self.said: list[str] = []
+        self.slept = 0.0
+        self.states: list[str] = []  # what get_state reports before falling back to "idle"
+        self.running: str | None = installed  # the version the service runs, None: stopped
+        self.unhealthy: set[str] = set()  # versions that never answer after a restart
+        self.restarts = 0
+        self.reports: dict[str, str] = {}  # version -> the version it claims to be
+        self.unit = True
+        self.stage_fails = False
+        self.make_release(installed)
+        (self.data / "current").symlink_to(self.data / "releases" / installed)
+        self.publish(latest.removeprefix("v"), latest)
+
+    def make_release(self, version: str) -> Path:
+        release = self.data / "releases" / version
+        (release / "share" / "plasma-assist" / "packaging").mkdir(parents=True)
+        (release / "share" / "plasma-assist" / "packaging" / "activate.sh").write_text("activate")
+        return release
+
+    def publish(self, version: str, tag: str, *, sums: tuple[str, ...] | None = None) -> None:
+        wheel, overlay, source = update.assets(version)
+        (self.served / wheel).write_bytes(b"wheel")
+        (self.served / overlay).write_bytes(b"overlay")
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            data = b"installer"
+            info = tarfile.TarInfo(f"plasma-assist-{version}/packaging/install.sh")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        (self.served / source).write_bytes(buffer.getvalue())
+        names = sums if sums is not None else (wheel, overlay, source, "get.sh")
+        (self.served / "get.sh").write_bytes(b"get")
+        lines = [f"{hashlib.sha256((self.served / name).read_bytes()).hexdigest()}  {name}" for name in names]
+        (self.served / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+        self.tag = tag
+
+    # The injected side effects.
+
+    def latest(self) -> str:
+        if self.page is None:
+            raise OSError("offline")
+        return self.page
+
+    def fetch(self, url: str, path: Path) -> None:
+        assert url.startswith(DOWNLOAD + self.tag + "/")
+        name = url.rsplit("/", 1)[1]
+        if not (self.served / name).exists():
+            raise OSError(f"404 {name}")
+        path.write_bytes((self.served / name).read_bytes())
+
+    def runner(self, argv: list[str], **options) -> CompletedProcess:
+        self.calls.append(argv)
+        code = 0
+        if argv[0] == "sh" and argv[1].endswith("install.sh"):
+            assert Path(argv[1]).read_text() == "installer"
+            assert argv[2] == "--wheel" and Path(argv[3]).exists()
+            assert argv[4] == "--overlay" and Path(argv[5]).exists()
+            assert argv[6] == "--stage-only"
+            version = Path(argv[1]).parents[1].name.removeprefix("plasma-assist-")
+            if self.stage_fails:
+                (self.data / "releases" / f"{version}.new").mkdir(parents=True)
+                code = 1
+            else:
+                self.make_release(version)
+        elif argv[0] == "sh" and argv[1].endswith("activate.sh"):
+            assert Path(argv[1]).is_relative_to(Path(argv[2]))
+            current = self.data / "current"
+            current.unlink()
+            current.symlink_to(argv[2])
+        elif argv[:3] == ["systemctl", "--user", "cat"]:
+            code = 0 if self.unit else 1
+        elif argv[:3] == ["systemctl", "--user", "restart"]:
+            self.running = Path(os.readlink(self.data / "current")).name
+            self.restarts += 1
+        return CompletedProcess(argv, code)
+
+    def call(self, request: dict) -> dict | None:
+        assert request == {"command": "get_state"}
+        if self.running is None or (self.restarts and self.running in self.unhealthy):
+            return None
+        state = self.states.pop(0) if self.states else "idle"
+        version = self.reports.get(self.running, self.running)
+        return {"ok": True, "result": {"state": state, "version": version}}
+
+    def sleep(self, seconds: float) -> None:
+        self.slept += seconds
+
+    def run(self, **options) -> str:
+        return update.run(
+            installed=self.installed,
+            latest=self.latest,
+            fetch=self.fetch,
+            runner=self.runner,
+            call=self.call,
+            data=self.data,
+            sleep=self.sleep,
+            say=self.said.append,
+            **options,
+        )
+
+    # Looking.
+
+    def current(self) -> str:
+        return Path(os.readlink(self.data / "current")).name
+
+    def releases(self) -> list[str]:
+        return sorted(path.name for path in (self.data / "releases").iterdir())
+
+    def bad(self) -> str:
+        path = self.data / "state" / "bad-versions"
+        return path.read_text() if path.exists() else ""
+
+    def leftovers(self) -> list[str]:
+        return [path.name for path in self.data.iterdir() if path.name.startswith("update.")]
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def test_a_newer_release_is_staged_switched_to_and_checked(world):
+    assert world.run() == "updated"
+    assert world.current() == "0.2.0"
+    assert world.running == "0.2.0"
+    assert world.releases() == ["0.1.0", "0.2.0"]
+    assert world.calls[1] == ["systemctl", "--user", "cat", "plasma-assist.service"]
+    assert world.calls[2][1] == str(world.data / "releases/0.2.0/share/plasma-assist/packaging/activate.sh")
+    assert world.calls[3] == ["systemctl", "--user", "restart", "plasma-assist.service"]
+    assert "Updated Plasma Assist from 0.1.0 to 0.2.0." in world.said
+    assert not world.leftovers()
+
+
+def test_offline(world):
+    world.page = None
+    with pytest.raises(UpdateError, match="cannot reach the release page"):
+        world.run()
+    assert world.current() == "0.1.0" and not world.calls
+
+
+def test_a_redirect_that_is_not_a_tag(world):
+    world.page = "https://github.com/login"
+    with pytest.raises(UpdateError, match="did not lead to a release"):
+        world.run()
+    assert not world.calls
+
+
+@pytest.mark.parametrize("latest", ["v0.1.0", "v0.0.9", "0.1.0-rc.1"])
+def test_the_same_or_an_older_version_is_never_installed(tmp_path, latest):
+    world = World(tmp_path, latest=latest)
+    assert world.run() == "current"
+    assert not world.calls and world.current() == "0.1.0"
+    assert world.said == ["Plasma Assist 0.1.0 is the latest release."]
+
+
+def test_a_checksum_mismatch_stages_nothing(world):
+    (world.served / update.assets("0.2.0")[0]).write_bytes(b"tampered")
+    with pytest.raises(UpdateError, match="does not match"):
+        world.run()
+    assert not world.calls and world.releases() == ["0.1.0"] and not world.leftovers()
+
+
+def test_every_file_must_be_in_the_checksums(world):
+    wheel, overlay, _ = update.assets("0.2.0")
+    world.publish("0.2.0", "v0.2.0", sums=(wheel, overlay))
+    with pytest.raises(UpdateError, match=re.escape("does not list plasma-assist-0.2.0-source.tar.gz")):
+        world.run()
+    assert not world.calls
+
+
+@pytest.mark.parametrize("missing", ["SHA256SUMS", 0, 1, 2])
+def test_a_missing_asset(world, missing):
+    name = missing if isinstance(missing, str) else update.assets("0.2.0")[missing]
+    (world.served / name).unlink()
+    with pytest.raises(UpdateError, match=f"cannot download {name}"):
+        world.run()
+    assert not world.calls and not world.leftovers()
+
+
+def test_a_source_without_an_installer(world):
+    _, _, source = update.assets("0.2.0")
+    with tarfile.open(world.served / source, "w:gz") as archive:
+        info = tarfile.TarInfo("plasma-assist-0.2.0/README.md")
+        archive.addfile(info, io.BytesIO(b""))
+    lines = (world.served / "SHA256SUMS").read_text().splitlines()
+    digest = hashlib.sha256((world.served / source).read_bytes()).hexdigest()
+    lines = [f"{digest}  {source}" if line.endswith(source) else line for line in lines]
+    (world.served / "SHA256SUMS").write_text("\n".join(lines))
+    with pytest.raises(UpdateError, match=re.escape("has no packaging/install.sh")):
+        world.run()
+    assert not world.calls
+
+
+def test_a_failed_stage_leaves_current_alone(world):
+    world.stage_fails = True
+    with pytest.raises(UpdateError, match=re.escape("installer of 0.2.0 failed")):
+        world.run()
+    assert world.current() == "0.1.0" and world.releases() == ["0.1.0"]
+    assert len(world.calls) == 1 and not world.leftovers()
+
+
+def test_never_idle_defers_and_the_next_run_reuses_the_staged_release(world):
+    world.states = ["listening"] * 1000
+    assert world.run(idle_wait=60) == "deferred"
+    assert world.current() == "0.1.0" and world.releases() == ["0.1.0", "0.2.0"]
+    assert world.slept == 60
+    assert any("busy" in line for line in world.said)
+    world.states = ["responding"]
+    world.calls.clear()
+    assert world.run() == "updated"
+    assert not any(call[1].endswith("install.sh") for call in world.calls if call[0] == "sh")
+    assert "Plasma Assist 0.2.0 is already staged." in world.said
+    assert world.current() == "0.2.0"
+
+
+def test_a_busy_service_is_waited_for(world):
+    world.states = ["listening", "listening", "processing"]
+    assert world.run() == "updated"
+    assert world.slept == 2 * update.POLL
+
+
+def test_unhealthy_after_the_switch_rolls_back_and_is_remembered(world):
+    world.unhealthy = {"0.2.0"}
+    with pytest.raises(UpdateError, match=re.escape("v0.2.0 was unhealthy; switched back to 0.1.0") + "$"):
+        world.run(health_wait=5)
+    assert world.current() == "0.1.0" and world.running == "0.1.0"
+    assert world.releases() == ["0.1.0"]
+    assert world.bad() == "v0.2.0\n"
+    rollback = [call for call in world.calls if call[0] == "sh"][-1]
+    assert rollback == ["sh", str(world.data / "releases/0.1.0/share/plasma-assist/packaging/activate.sh"),
+                        str(world.data / "releases/0.1.0")]  # fmt: skip
+    world.calls.clear()
+    assert world.run() == "skipped-bad"
+    assert not world.calls
+    assert "Plasma Assist v0.2.0 failed here before; staying on 0.1.0." in world.said
+
+
+def test_the_wrong_version_after_the_restart_rolls_back(world):
+    world.reports = {"0.2.0": "0.1.0"}
+    with pytest.raises(UpdateError, match="unhealthy"):
+        world.run(health_wait=3)
+    assert world.current() == "0.1.0" and world.bad() == "v0.2.0\n"
+    assert world.slept == 3
+
+
+def test_a_failing_rollback_says_so_and_leaves_the_old_release_active(world):
+    world.unhealthy = {"0.2.0", "0.1.0"}
+    with pytest.raises(UpdateError, match="which did not report healthy either"):
+        world.run(health_wait=2)
+    assert world.current() == "0.1.0" and world.bad() == "v0.2.0\n"
+
+
+def test_a_failed_activation_rolls_back(world):
+    original = world.runner
+
+    def runner(argv, **options):
+        if argv[0] == "sh" and "0.2.0" in argv[1] and argv[1].endswith("activate.sh"):
+            world.calls.append(argv)
+            return CompletedProcess(argv, 1)
+        return original(argv, **options)
+
+    world.runner = runner
+    with pytest.raises(UpdateError, match="unhealthy"):
+        world.run()
+    assert world.current() == "0.1.0"
+
+
+def test_a_stopped_service_counts_as_idle_and_is_not_started(world):
+    world.running = None
+    assert world.run() == "updated"
+    assert world.current() == "0.2.0" and world.running is None
+    assert not any(call[:3] == ["systemctl", "--user", "restart"] for call in world.calls)
+    assert world.slept == 0
+
+
+def test_no_unit_is_an_error_before_switching(world):
+    world.unit = False
+    with pytest.raises(UpdateError, match="not installed as a user unit"):
+        world.run()
+    assert world.current() == "0.1.0"
+    assert not any(call[0] == "sh" and call[1].endswith("activate.sh") for call in world.calls)
+
+
+def test_the_bad_list_is_kept_with_other_versions(world):
+    (world.data / "state").mkdir()
+    (world.data / "state" / "bad-versions").write_text("v0.1.5\n")
+    assert world.run() == "updated"
+    assert world.bad() == "v0.1.5\n"

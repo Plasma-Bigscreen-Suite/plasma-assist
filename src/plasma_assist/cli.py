@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any, TextIO
@@ -49,6 +50,7 @@ def parser() -> argparse.ArgumentParser:
     link = commands.add_parser("open-url", help="carry out a plasma-assist:// link")
     link.add_argument("url")
     commands.add_parser("version", help="print the version")
+    commands.add_parser("update", help="install a newer release when there is one (the timer runs it)")
     return top
 
 
@@ -91,12 +93,46 @@ def main(argv: list[str] | None = None) -> int:
         return OK
     if arguments.command == "setup":
         return setup(arguments.url, arguments.captions, sys.stdin)
+    if arguments.command == "update":
+        return update()
     try:
         request = request_for(arguments)
     except Refusal as refusal:
         print(f"plasma-assist: {refusal.message}", file=sys.stderr)
         return USAGE
     return send(request, pretty=arguments.command == "state")
+
+
+# Update.
+
+
+def ask(request: dict[str, Any]) -> dict[str, Any] | None:
+    """The service's reply, or None when it is not running."""
+    try:
+        return asyncio.run(client.call({"id": uuid.uuid4().hex, **request}))
+    except client.Unreachable:
+        return None
+
+
+def update() -> int:
+    from . import update as updater
+    from .adapters import github
+
+    try:
+        updater.run(
+            installed=__version__,
+            latest=lambda: github.latest(updater.LATEST),
+            fetch=github.fetch,
+            runner=lambda argv, **options: subprocess.run(argv, check=False, **options),
+            call=ask,
+            data=files.data_dir(),
+            sleep=time.sleep,
+            say=print,
+        )
+    except updater.UpdateError as error:
+        print(f"plasma-assist update: {error}", file=sys.stderr)
+        return REFUSED
+    return OK
 
 
 # Setup.

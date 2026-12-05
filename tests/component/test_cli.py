@@ -10,8 +10,8 @@ import threading
 import pytest
 from dbus_next.aio import MessageBus
 
-from plasma_assist import __version__, cli
-from plasma_assist.adapters import files, recognisers
+from plasma_assist import __version__, cli, update
+from plasma_assist.adapters import files, github, recognisers
 from plasma_assist.adapters.dbus_api import AssistObject, serve
 from tests.fake_ha import Behaviour, FakeHomeAssistant
 
@@ -261,3 +261,49 @@ def test_overlay_program(tmp_path, monkeypatch):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "plasma-assist-overlay").write_text("")
     assert cli.overlay_program() == str(tmp_path / "bin" / "plasma-assist-overlay")
+
+
+# Update.
+
+
+def test_ask(service):
+    reply = cli.ask({"command": "get_state"})
+    assert reply is not None and reply.pop("id")
+    assert reply == {"ok": True, "result": {"state": "idle"}}
+    assert service.requests[0]["command"] == "get_state"
+
+
+def test_ask_without_the_service():
+    assert cli.ask({"command": "get_state"}) is None
+
+
+def test_update_when_offline(home, monkeypatch, capsys):
+    def offline(url):
+        assert url == "https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/latest"
+        raise OSError("offline")
+
+    monkeypatch.setattr(github, "latest", offline)
+    assert cli.main(["update"]) == 1
+    assert "cannot reach the release page" in capsys.readouterr().err
+
+
+def test_update_when_current(home, monkeypatch, capsys):
+    page = f"https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/tag/v{__version__}"
+    monkeypatch.setattr(github, "latest", lambda url: page)
+    assert cli.main(["update"]) == 0
+    assert "is the latest release" in capsys.readouterr().out
+
+
+def test_update_runs_tools_through_subprocess(home, monkeypatch):
+    """The command hands the updater subprocess.run (without check) and the data folder."""
+    seen = {}
+
+    def run(**options):
+        seen["result"] = options["runner"](["true"], capture_output=True)
+        seen["data"] = options["data"]
+        return "current"
+
+    monkeypatch.setattr(update, "run", run)
+    assert cli.main(["update"]) == 0
+    assert seen["result"].returncode == 0
+    assert seen["data"] == home / "data" / "plasma-assist"

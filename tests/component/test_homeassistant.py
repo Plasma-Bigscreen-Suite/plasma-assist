@@ -147,7 +147,7 @@ async def test_an_error_event_ends_the_run(fake, connected):
 async def test_wake_word_run(fake, connected):
     fake.behaviour.wake_after_bytes = 4
     fake.behaviour.vad_bytes = 4
-    run = await connected.run("wake_word", "tts", preroll_seconds=1.5)
+    run = await connected.run("wake_word", "tts", buffer_seconds=0.2)
     events = run.events()
     assert (await anext(events))[0] == "run-start"
     assert (await anext(events))[0] == "wake_word-start"
@@ -165,7 +165,7 @@ async def test_wake_word_run(fake, connected):
     await run.send_audio(b"\x00" * 4)
     assert [kind async for kind, _ in events][-1] == "run-end"
     sent = fake.received.runs[-1]
-    assert sent["input"] == {"sample_rate": 16000, "timeout": 0, "audio_seconds_to_buffer": 1.5}
+    assert sent["input"] == {"sample_rate": 16000, "timeout": 0, "audio_seconds_to_buffer": 0.2}
     assert sent["timeout"] == homeassistant.WAKE_RUN_TIMEOUT
 
 
@@ -223,15 +223,46 @@ async def test_home_assistant_restarts(fake, connected):
     await until(lambda: fake.received.auths == 2 and connected.connected)
 
 
-async def test_rejected_token(fake, caplog):
-    client = client_for(fake.url, token="x" * 40)
+async def test_auth_invalid_is_not_retried(fake, caplog):
+    sleeps = []
+
+    async def counting(seconds):
+        sleeps.append(seconds)
+        await asyncio.sleep(0.005)
+
+    stamp = ["mtime 1"]
+    target = credentials.target(fake.url)
+    client = Client(lambda: (target, "x" * 40), sleep=counting, stamp=lambda: stamp[0])
     task = asyncio.create_task(client.serve())
-    await until(lambda: fake.received.auths >= 2)
+    await until(lambda: len(sleeps) >= 10)
+    assert fake.received.auths == 1
     assert client.last_error == "auth-invalid"
     assert not client.connected
     assert "x" * 40 not in caplog.text
+    client.poke()
+    await until(lambda: fake.received.auths == 2)
+    await asyncio.sleep(0.1)
+    assert fake.received.auths == 2
+    stamp[0] = "mtime 2"  # the credentials file was written again
+    await until(lambda: fake.received.auths == 3)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_run_sends_the_wake_word_phrase(fake, connected):
+    await connected.run("stt", "tts", wake_word_phrase="Okay Nabu")
+    assert fake.received.runs[0]["input"] == {"sample_rate": 16000, "wake_word_phrase": "Okay Nabu"}
+
+
+async def test_pipeline_timeout_order(fake, connected):
+    fake.behaviour.timeout_after = True
+    fake.behaviour.vad_bytes = 2
+    run = await connected.run("stt", "tts")
+    await anext(run.events())
+    await run.send_audio(b"\x00\x00")
+    kinds = [kind for kind, _ in await collect(run)]
+    assert kinds[-1] == "run-end"
+    assert "error" not in kinds
 
 
 async def test_not_configured_then_configured(fake):
@@ -506,3 +537,33 @@ async def test_a_binary_message_from_the_server_drops_the_connection():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         await runner.cleanup()
+
+
+async def test_unreachable_backs_off_step_by_step():
+    sleeps = []
+
+    async def counting(seconds):
+        sleeps.append(seconds)
+        await asyncio.sleep(0.001)
+
+    client = Client(lambda: (credentials.target("http://127.0.0.1:9"), TOKEN), sleep=counting)
+    task = asyncio.create_task(client.serve())
+    await until(lambda: len(sleeps) >= 8)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert sleeps[:8] == [1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 60.0, 60.0]
+
+
+async def test_a_poke_before_the_pause_is_not_lost():
+    sleeps = []
+
+    async def counting(seconds):
+        sleeps.append(seconds)
+        await asyncio.sleep(10)
+
+    client = Client(lambda: None, sleep=counting)
+    client.poke()
+    task = asyncio.create_task(client.serve())
+    await until(lambda: len(sleeps) == 1)  # the first pause returned at once, without sleeping
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)

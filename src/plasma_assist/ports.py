@@ -27,12 +27,21 @@ class HomeAssistant(Protocol):
     def connected(self) -> bool: ...
 
     async def run(
-        self, start_stage: str, end_stage: str, *, pipeline: str | None, conversation_id: str | None
+        self,
+        start_stage: str,
+        end_stage: str,
+        *,
+        pipeline: str | None,
+        conversation_id: str | None,
+        wake_word_phrase: str | None = None,
+        buffer_seconds: float = 0,
     ) -> PipelineRun:
         """Start a run; raises `HomeAssistantError` when Home Assistant refuses it or is not there."""
 
     async def fetch(self, path: str) -> bytes:
         """GET a path of Home Assistant (the spoken answer)."""
+
+    def poke(self) -> None: ...
 
 
 class Capture(Protocol):

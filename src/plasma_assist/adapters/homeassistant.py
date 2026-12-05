@@ -7,6 +7,14 @@ Shapes follow Home Assistant's `websocket_api` and `assist_pipeline` components:
 (from `run-start`'s `runner_data.stt_binary_handler_id`) and raw PCM; a frame of the handler byte
 alone ends the audio; `unsubscribe_events` with the run's id cancels it.
 
+Order of the end of a run: an `error` event is always followed by `run-end`, except for Home
+Assistant's own pipeline timeout, where the cancelled run sends `run-end` and the WebSocket layer
+then sends `error{"code": "timeout"}`. A run's events stop at the first `run-end` or `error`, so
+the late one is dropped.
+
+A rejected token is not tried again until the credentials change or `poke()` is called: Home
+Assistant counts failed logins and can ban the address.
+
 The token is read from the credentials file on every connection attempt (so `plasma-assist setup`
 takes effect without a restart) and never logged. TLS certificates are always verified."""
 
@@ -188,8 +196,10 @@ class Client:
         resolver: Callable[[str], Awaitable[list[str]]] = resolve,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_change: Callable[[], None] = lambda: None,
+        stamp: Callable[[], object] = lambda: None,
     ) -> None:
         self._load = load
+        self._stamp = stamp
         self._session_factory = session
         self._resolver = resolver
         self._sleep = sleep
@@ -231,6 +241,12 @@ class Client:
                 except HomeAssistantError as error:
                     self.last_error = error.code
                     log.warning("Home Assistant at %s: %s", redact.url(found[0].base), error.code)
+                    if error.code == "auth-invalid":
+                        # Home Assistant counts every rejected login and may ban this address:
+                        # wait for new credentials (setup pokes, or the file changes) instead.
+                        await self._await_new_credentials()
+                        failures = 0
+                        continue
                     failures += 1
                     await self._pause(BACKOFF[min(failures, len(BACKOFF)) - 1])
                     continue
@@ -250,8 +266,17 @@ class Client:
             await self._session.close()
             self._session = None
 
-    async def _pause(self, seconds: float) -> None:
-        self._wake.clear()
+    async def _await_new_credentials(self) -> None:
+        stamp = self._stamp()
+        log.warning("The access token was rejected; run plasma-assist setup to enter a new one")
+        while not await self._pause(UNCONFIGURED_POLL) and self._stamp() == stamp:
+            pass
+
+    async def _pause(self, seconds: float) -> bool:
+        """Wait `seconds`, or less if poked. Whether it was poked."""
+        if self._wake.is_set():
+            self._wake.clear()
+            return True
         sleeper = asyncio.ensure_future(self._sleep(seconds))
         waker = asyncio.ensure_future(self._wake.wait())
         try:
@@ -259,6 +284,9 @@ class Client:
         finally:
             sleeper.cancel()
             waker.cancel()
+        poked = self._wake.is_set()
+        self._wake.clear()
+        return poked
 
     async def _connect(self, target: Target, token: str) -> None:
         if target.plain:
@@ -365,7 +393,8 @@ class Client:
         *,
         pipeline: str | None = None,
         conversation_id: str | None = None,
-        preroll_seconds: float = 0,
+        wake_word_phrase: str | None = None,
+        buffer_seconds: float = 0,
     ) -> Run:
         connection = self._require()
         audio_input: dict[str, Any] = {"sample_rate": SAMPLE_RATE}
@@ -378,8 +407,11 @@ class Client:
         if start_stage == "wake_word":
             # Listen until the wake word, however long the room stays quiet; Home Assistant keeps
             # this much audio from before the detection for speech to text.
-            audio_input.update(timeout=0, audio_seconds_to_buffer=preroll_seconds)
+            audio_input.update(timeout=0, audio_seconds_to_buffer=buffer_seconds)
             message["timeout"] = WAKE_RUN_TIMEOUT
+        elif start_stage == "stt" and wake_word_phrase:
+            # Lets Home Assistant drop a wake-up that another satellite already took.
+            audio_input["wake_word_phrase"] = wake_word_phrase
         pipeline_id = await self.pipeline_id(pipeline)
         if pipeline_id is not None:
             message["pipeline"] = pipeline_id

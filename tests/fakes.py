@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from plasma_assist.core.settings import Settings
 from plasma_assist.service import Service
@@ -284,6 +284,8 @@ class FakePartials:
 class World:
     """A service wired to fakes, plus handles on each fake."""
 
+    started: ClassVar[list["World"]] = []
+
     def __init__(
         self, settings: Settings | None = None, *, detector=True, partials=False, microphone=True
     ) -> None:
@@ -327,6 +329,7 @@ class World:
         )
 
     async def start(self) -> None:
+        World.started.append(self)
         await self.service.start()
         await settle()
 

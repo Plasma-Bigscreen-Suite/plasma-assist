@@ -280,8 +280,13 @@ class Service:
             return
         # A button press while Home Assistant listens for the wake word: that run gives way first,
         # so the two never take audio at the same time.
-        if self._wake_run is not None or self._wake_task is not None:
-            self._spawn(self._close_wake_run())
+        wake_task, self._wake_task = self._wake_task, None
+        wake_run, self._wake_run = self._wake_run, None
+        self._wake_ready = False
+        if wake_task is not None:
+            wake_task.cancel()
+        if wake_run is not None:
+            self._spawn(self._quietly(wake_run.cancel()))
         self._phrase = self._detector.phrase if source == "wake_word" and self._detector else None
         self._turn_audio = bytearray()
         self._apply(self.session.activate(source, self.clock()))
@@ -291,8 +296,9 @@ class Service:
             if isinstance(effect, session.StartRun):
                 self._spawn(self._start_run(effect.turn, effect.conversation_id))
             elif isinstance(effect, session.EndAudio):
-                if self._run is not None and self._run_turn == effect.turn:
-                    self._spawn(self._quietly(self._run.end_audio()))
+                # Audio ends only after listening, which only the turn's own run can start.
+                assert self._run is not None and self._run_turn == effect.turn
+                self._spawn(self._quietly(self._run.end_audio()))
             elif isinstance(effect, session.CancelRun):
                 if self._run is not None and self._run_turn == effect.turn:
                     run, self._run, self._run_turn = self._run, None, None
@@ -439,10 +445,8 @@ class Service:
             self._turn_audio.extend(chunk)
         elif state == session.LISTENING and self.session.streaming:
             run = self._run
-            if run is None:
-                # Home Assistant's own wake run turned into this turn's run (see _follow_wake).
-                self._turn_audio.extend(chunk)
-                return
+            # Streaming means the run started, and only the turn's own run can start it.
+            assert run is not None
             if self._turn_audio:
                 waiting, self._turn_audio = bytes(self._turn_audio), bytearray()
                 await self._send(run, waiting)

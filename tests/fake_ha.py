@@ -66,6 +66,9 @@ class Behaviour:
     error: str | None = None  # error event code after run-start
     drop_after_bytes: int | None = None  # close the connection after this much audio
     hold: bool = False  # never answer after the audio: for cancellation
+    # Home Assistant's own pipeline timeout: the cancelled run sends run-end, then the WebSocket
+    # layer sends error{timeout} after it.
+    timeout_after: bool = False
     wake_after_bytes: int = 16000  # wake_word stage: detect after this much audio
     ha_version: str = "2026.12.0"
 
@@ -333,6 +336,10 @@ class _Connection:
                 await self.event(run_id, "stt-vad-end", {"timestamp": heard // 32})
             if behaviour.hold:
                 await asyncio.Event().wait()
+            if behaviour.timeout_after:
+                await self.event(run_id, "run-end", None)
+                await self.event(run_id, "error", {"code": "timeout", "message": "Timeout running pipeline"})
+                return
             await self.event(run_id, "stt-end", {"stt_output": {"text": behaviour.transcript}})
             await self.event(
                 run_id, "intent-start", {"engine": "conversation.home_assistant", "intent_input": ""}

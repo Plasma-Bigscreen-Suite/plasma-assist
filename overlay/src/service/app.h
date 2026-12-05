@@ -27,8 +27,7 @@ class OverlayViews
 {
 public:
     // `root` is where Overlay.qml and MicDot.qml are (the views built into the program by default).
-    OverlayViews(AssistModel *model, AppearanceObject *appearance, bool shaderAvailable,
-                 const QString &root = QStringLiteral("qrc:/plasma-assist/qml/"));
+    OverlayViews(AssistModel *model, AppearanceObject *appearance, bool shaderAvailable, const QString &root = QStringLiteral("qrc:/plasma-assist/qml/"));
 
     // Load both views. False, with the QML errors in `errors`, when either cannot be used.
     bool load(QString *errors);

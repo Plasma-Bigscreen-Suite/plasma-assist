@@ -45,8 +45,7 @@ class TestAssistClient : public QObject
         m_fakeBus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, QStringLiteral("fake-assist"));
         QVERIFY(m_fakeBus.isConnected());
         m_fake = new FakeAssist;
-        QVERIFY(m_fakeBus.registerObject(QLatin1String(AssistClient::Path), m_fake,
-                                         QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSignals));
+        QVERIFY(m_fakeBus.registerObject(QLatin1String(AssistClient::Path), m_fake, QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSignals));
         QVERIFY(m_fakeBus.registerService(QLatin1String(AssistClient::Service)));
     }
 

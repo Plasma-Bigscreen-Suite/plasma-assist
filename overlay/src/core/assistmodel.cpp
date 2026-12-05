@@ -6,13 +6,8 @@
 namespace
 {
 const QStringList States = {
-    QStringLiteral("idle"),
-    QStringLiteral("wake"),
-    QStringLiteral("listening"),
-    QStringLiteral("processing"),
-    QStringLiteral("responding"),
-    QStringLiteral("executing"),
-    QStringLiteral("error"),
+    QStringLiteral("idle"),       QStringLiteral("wake"),      QStringLiteral("listening"), QStringLiteral("processing"),
+    QStringLiteral("responding"), QStringLiteral("executing"), QStringLiteral("error"),
 };
 }
 

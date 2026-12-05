@@ -31,8 +31,7 @@ private Q_SLOTS:
         QWindow window;
         configureLayer(&window, LayerRole::Fullscreen);
         checkNoInput(window);
-        QCOMPARE(Window::get(&window)->anchors(),
-                 Window::Anchors(Window::AnchorTop | Window::AnchorBottom | Window::AnchorLeft | Window::AnchorRight));
+        QCOMPARE(Window::get(&window)->anchors(), Window::Anchors(Window::AnchorTop | Window::AnchorBottom | Window::AnchorLeft | Window::AnchorRight));
     }
 
     void dot()

@@ -45,10 +45,7 @@ private Q_SLOTS:
         QVERIFY(out.contains("the views load"));
     }
 
-    void demo()
-    {
-        QCOMPARE(run({QStringLiteral("--demo"), QStringLiteral("--exit-after-ms"), QStringLiteral("1500"), QStringLiteral("--motion=reduced")}), 0);
-    }
+    void demo() { QCOMPARE(run({QStringLiteral("--demo"), QStringLiteral("--exit-after-ms"), QStringLiteral("1500"), QStringLiteral("--motion=reduced")}), 0); }
 
     void demoLongerThanTheScript()
     {

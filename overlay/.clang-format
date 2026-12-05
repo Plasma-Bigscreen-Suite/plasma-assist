@@ -1,0 +1,29 @@
+# KDE's style in short (as in KDE Frameworks' .clang-format), checked in CI with clang-format 18.
+BasedOnStyle: WebKit
+Standard: Latest
+ColumnLimit: 160
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+PointerAlignment: Right
+AlignAfterOpenBracket: Align
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLambdasOnASingleLine: Empty
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterStruct: false
+  AfterEnum: false
+  SplitEmptyFunction: true
+BreakConstructorInitializers: BeforeComma
+BreakInheritanceList: BeforeComma
+Cpp11BracedListStyle: true
+FixNamespaceComments: false
+IncludeBlocks: Preserve
+KeepEmptyLinesAtTheStartOfBlocks: false
+NamespaceIndentation: None
+SpaceBeforeCpp11BracedList: false
+SpacesInContainerLiterals: false

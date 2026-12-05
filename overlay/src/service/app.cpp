@@ -129,8 +129,12 @@ void OverlayViews::follow(QSize screen)
     configureLayer(m_main.get(), LayerRole::Fullscreen);
     m_main->resize(screen);
     configureLayer(m_dot.get(), LayerRole::Dot, m_appearance->scale(), m_appearance->margin());
-    const auto showMain = [this] { m_main->setVisible(m_model->visible()); };
-    const auto showDot = [this] { m_dot->setVisible(m_model->dotVisible()); };
+    const auto showMain = [this] {
+        m_main->setVisible(m_model->visible());
+    };
+    const auto showDot = [this] {
+        m_dot->setVisible(m_model->dotVisible());
+    };
     QObject::connect(m_model, &AssistModel::visibleChanged, m_main.get(), showMain);
     QObject::connect(m_model, &AssistModel::dotVisibleChanged, m_dot.get(), showDot);
     showMain();

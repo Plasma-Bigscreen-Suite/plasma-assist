@@ -1,7 +1,6 @@
 // The overlay's client against the real Python service, which talks to the fake Home Assistant and
 // records from the stub pw-record. Needs $ASSIST_PYTHON: a Python with the plasma_assist package
-// and its test dependencies (skipped without it; CI lists this test as expected, so a skip there
-// fails the build). Everything runs with a private HOME on the test's own session bus.
+// and its test dependencies (skipped without it, except in CI, where that fails). Everything runs with a private HOME on the test's own session bus.
 #include "core/assistmodel.h"
 #include "service/assistclient.h"
 
@@ -49,6 +48,9 @@ private Q_SLOTS:
     void initTestCase()
     {
         const QString python = qEnvironmentVariable("ASSIST_PYTHON");
+        if (python.isEmpty() && qEnvironmentVariableIsSet("CI")) {
+            QFAIL("ASSIST_PYTHON is not set: in CI this test must run");
+        }
         if (python.isEmpty()) {
             QSKIP("ASSIST_PYTHON is not set");
         }
@@ -75,8 +77,7 @@ private Q_SLOTS:
         // The fake Home Assistant, as a program.
         QFile scenario(home + QStringLiteral("/scenario.json"));
         QVERIFY(scenario.open(QIODevice::WriteOnly));
-        scenario.write(QJsonDocument(QJsonObject{{QStringLiteral("token"), QString::fromLatin1(Token)}, {QStringLiteral("vad_bytes"), 16000}})
-                           .toJson());
+        scenario.write(QJsonDocument(QJsonObject{{QStringLiteral("token"), QString::fromLatin1(Token)}, {QStringLiteral("vad_bytes"), 16000}}).toJson());
         scenario.close();
         m_fake = std::make_unique<QProcess>();
         m_fake->setWorkingDirectory(Source);
@@ -118,7 +119,9 @@ private Q_SLOTS:
 
         // Home Assistant connects in the background: activate until it is accepted.
         QStringList states;
-        connect(&model, &AssistModel::stateChanged, this, [&] { states.append(model.state()); });
+        connect(&model, &AssistModel::stateChanged, this, [&] {
+            states.append(model.state());
+        });
         QString reply;
         for (int attempt = 0; attempt < 100; ++attempt) {
             QDBusMessage call = QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),

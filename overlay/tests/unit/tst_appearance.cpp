@@ -74,8 +74,7 @@ private Q_SLOTS:
         QTest::addColumn<QStringList>("arguments");
         QTest::addColumn<QString>("message");
         QTest::newRow("one colour") << QStringList{QStringLiteral("--colors"), QStringLiteral("red")} << "2 to 6";
-        QTest::newRow("seven colours") << QStringList{QStringLiteral("--colors=#000000,#000000,#000000,#000000,#000000,#000000,#000000")}
-                                       << "2 to 6";
+        QTest::newRow("seven colours") << QStringList{QStringLiteral("--colors=#000000,#000000,#000000,#000000,#000000,#000000,#000000")} << "2 to 6";
         QTest::newRow("a name") << QStringList{QStringLiteral("--colors=red,#000000")} << "not a colour";
         QTest::newRow("not a number") << QStringList{QStringLiteral("--intensity=loud")} << "number";
         QTest::newRow("infinite") << QStringList{QStringLiteral("--text-scale=inf")} << "number";

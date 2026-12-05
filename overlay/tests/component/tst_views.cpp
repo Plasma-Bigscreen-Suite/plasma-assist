@@ -50,20 +50,11 @@ class TestViews : public QObject
     };
 
 private Q_SLOTS:
-    void initTestCase()
-    {
-        qInstallMessageHandler(collect);
-    }
+    void initTestCase() { qInstallMessageHandler(collect); }
 
-    void init()
-    {
-        warnings.clear();
-    }
+    void init() { warnings.clear(); }
 
-    void cleanup()
-    {
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
-    }
+    void cleanup() { QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n')))); }
 
     void itemsPerState()
     {

@@ -21,7 +21,7 @@ from ..core.audio import SAMPLE_RATE, SAMPLE_WIDTH
 log = logging.getLogger(__name__)
 
 NODE_PREFIX = "plasma-assist"
-CHUNK = 3200  # 100 ms
+CHUNK = 640  # 20 ms, one PipeWire period at the latency asked for
 STOP_GRACE = 2.0
 TOOL_TIMEOUT = 5.0
 VOLUME = re.compile(r"Volume:\s*([0-9]*\.?[0-9]+)")
@@ -82,6 +82,8 @@ class Capture:
             "--format=s16",
             "--media-category=Capture",
             "--media-role=Communication",
+            # The default 100 ms would hold the level meter to 10 readings a second.
+            "--latency=20ms",
             f'--properties={{ node.name = {NODE_PREFIX}-capture node.description = "Plasma Assist" }}',
         ]
         if self.target:
@@ -200,8 +202,34 @@ class _Ducked:
 class Ducker:
     """Turns other programs' playback streams down, and back up only where nothing changed."""
 
-    def __init__(self) -> None:
+    def __init__(self, record: Path | None = None) -> None:
         self._ducked: list[_Ducked] = []
+        # What is ducked is also written down, so a service that dies mid-turn can put the
+        # volumes back when it starts again (`recover`).
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+        self.record = record or Path(runtime) / "plasma-assist" / "ducked.json"
+
+    def _write(self) -> None:
+        self.record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.record.write_text(json.dumps([vars(item) for item in self._ducked]))
+
+    def _forget(self) -> None:
+        self.record.unlink(missing_ok=True)
+
+    def _read(self) -> list[_Ducked]:
+        try:
+            items = json.loads(self.record.read_text())
+            return [
+                _Ducked(int(item["node"]), float(item["before"]), float(item["set_to"])) for item in items
+            ]
+        except (OSError, ValueError, TypeError, KeyError):
+            return []
+
+    async def recover(self) -> None:
+        """Restore what an earlier run of the service ducked and never restored."""
+        if not self._ducked:
+            self._ducked = await asyncio.to_thread(self._read)
+        await self.restore()
 
     async def streams(self) -> list[int]:
         """Ids of the playback streams of other programs."""
@@ -241,9 +269,12 @@ class Ducker:
             code, _ = await tool("wpctl", "set-volume", str(node), f"{target:.2f}")
             if code == 0:
                 self._ducked.append(_Ducked(node, before, target))
+        if self._ducked:
+            await asyncio.to_thread(self._write)
 
     async def restore(self) -> None:
         ducked, self._ducked = self._ducked, []
+        await asyncio.to_thread(self._forget)
         for item in ducked:
             now = await self.volume(item.node)
             if now is None or abs(now - item.set_to) > SAME:

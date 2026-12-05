@@ -15,7 +15,7 @@ dependencies = ["aiohttp>=3.9,<4", "dbus-next==0.2.3"]
 # Local wake word detection (microWakeWord models, Apache-2.0). install.sh installs it.
 wakeword = ["pymicro-wakeword>=2.5,<3"]
 # Live captions from a local streaming recogniser. The model is downloaded by `plasma-assist setup`.
-partials = ["sherpa-onnx>=1.12"]
+partials = ["sherpa-onnx>=2.0,<3"]
 test = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=6", "ruff==0.17.6"]
 
 [project.scripts]
@@ -35,6 +35,12 @@ filterwarnings = ["ignore:.typing.no_type_check_decorator. is deprecated:Depreca
 
 [tool.coverage.run]
 source = ["src/plasma_assist"]
+branch = true
+# The integration tests run the real service and command as child processes: measure them too.
+parallel = true
+patch = ["subprocess"]
+sigterm = true
+relative_files = true
 
 [tool.coverage.report]
 show_missing = true

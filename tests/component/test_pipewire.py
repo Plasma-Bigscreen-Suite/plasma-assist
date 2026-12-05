@@ -198,3 +198,32 @@ async def test_ducking_skips_streams_it_cannot_set(stubs, tmp_path):
     finally:
         pipewire.tool = original
     assert ducker._ducked == []
+
+
+async def test_capture_asks_for_low_latency(stubs):
+    capture = Capture()
+    await capture.start(lambda chunk: None, print)
+    await until(lambda: stubs.calls("pw-record"))
+    await capture.stop()
+    assert "--latency=20ms" in stubs.calls("pw-record")[0]["argv"]
+
+
+async def test_ducked_streams_are_recovered_after_a_crash(stubs, tmp_path):
+    stubs.state(nodes=[node(41, "a"), node(42, "b")], volumes={"41": 0.5, "42": 1.0})
+    await Ducker().duck(0.5)  # this service "dies" here, before it restores
+    assert (tmp_path / "plasma-assist" / "ducked.json").exists()
+    stubs.state(volumes={"41": 0.25, "42": 0.8})  # b was turned up meanwhile
+    await Ducker().recover()
+    assert stubs.state()["volumes"] == {"41": 0.5, "42": 0.8}
+    sets = [call["argv"] for call in stubs.calls("wpctl") if call["argv"][0] == "set-volume"]
+    assert sets.count(["set-volume", "41", "0.50"]) == 1
+    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+    await Ducker().recover()  # nothing written down: nothing to do
+
+
+async def test_a_damaged_record_is_ignored(stubs, tmp_path):
+    record = tmp_path / "plasma-assist" / "ducked.json"
+    record.parent.mkdir(exist_ok=True)
+    record.write_text('[{"node": "x"}]')
+    await Ducker().recover()
+    assert not record.exists()

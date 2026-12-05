@@ -104,3 +104,11 @@ def test_tts_end_run_end_error_and_others():
 )
 def test_messages(code, text):
     assert message_for(code) == text
+
+
+def test_wake_word_rejected_is_ignored():
+    rejected = {
+        "wake_word_output": {"wake_word_phrase": "Okay Nabu", "wake_word_audio_ms": 900, "reason": "x"}
+    }
+    assert interpret("wake_word-rejected", rejected) is None
+    assert message_for("duplicate_wake_up_detected") == ""

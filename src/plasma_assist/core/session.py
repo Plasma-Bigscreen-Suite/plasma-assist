@@ -34,6 +34,10 @@ READ_BASE, READ_PER_CHAR, READ_MAX = 3.0, 0.05, 12.0
 # After the assistant stops speaking, the wake word is not listened for this long, so the end
 # of its own voice (and the room's echo of it) cannot wake it again.
 SPEECH_QUIET = 0.75
+# A spoken answer that has not ended after this long is stopped (a player that never returns).
+PLAYBACK_MAX = 120.0
+# Home Assistant's answer when another device already took this wake-up: not an error to show.
+DUPLICATE = "duplicate_wake_up_detected"
 
 
 # Effects: what the service does for the session.
@@ -166,6 +170,9 @@ class Session:
         if turn is None or self.state == ERROR:
             return []
         if isinstance(update, events.Failed):
+            if update.code == DUPLICATE:
+                # Another satellite heard the same wake word first and has the command.
+                return self._finish(now, follow_up=False)
             return self._fail(update.code, now)
         if isinstance(update, events.RunStarted):
             if self.state != WAKE or turn.run_started:
@@ -241,10 +248,7 @@ class Session:
         if self.state == ERROR:
             return self._finish(now, follow_up=False)
         if self.state in (RESPONDING, EXECUTING) and self._turn and self._turn.run_ended:
-            if self._turn.playing:
-                # The answer is still being spoken; it ends the turn when it is done.
-                self.deadline = None
-                return []
+            # Read long enough, or spoken for longer than any answer takes (then it is stopped).
             return self._finish(now, follow_up=self._turn.follow_up)
         # PROCESSING, or an answer whose run never ended.
         return self._fail("timeout", now)
@@ -277,7 +281,8 @@ class Session:
         turn = self._turn
         assert turn is not None
         if turn.playing:
-            self.deadline = None
+            # The end of the speech ends the turn; PLAYBACK_MAX if it never comes.
+            self.deadline = now + PLAYBACK_MAX
             return []
         reading = min(READ_MAX, READ_BASE + READ_PER_CHAR * len(turn.answer))
         self.deadline = now + reading
@@ -286,11 +291,11 @@ class Session:
     def _fail(self, code: str, now: float) -> list[Effect]:
         turn = self._turn
         assert turn is not None
-        effects = self._stop(turn)
+        effects = self._stop(turn, now)
         self._enter(ERROR, now + ERROR_HOLD)
         return [*effects, Say(events.message_for(code))]
 
-    def _stop(self, turn: _Turn) -> list[Effect]:
+    def _stop(self, turn: _Turn, now: float) -> list[Effect]:
         """Undo what the turn started that is still going."""
         effects: list[Effect] = []
         if turn.run_requested and not turn.run_ended:
@@ -298,6 +303,8 @@ class Session:
             effects.append(CancelRun(turn.number))
         if turn.playing:
             turn.playing = False
+            # The voice stops now; the room's echo of it must not wake the assistant either.
+            self._quiet_until = now + SPEECH_QUIET
             effects.append(StopPlayback())
         return effects
 
@@ -305,7 +312,7 @@ class Session:
         turn = self._turn
         if turn is None:
             return []
-        effects = self._stop(turn)
+        effects = self._stop(turn, now)
         self._turn = None
         self._enter(IDLE, None)
         if follow_up and self.conversation(now):

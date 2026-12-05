@@ -107,6 +107,9 @@ def interpret(kind: object, data: object) -> Update | None:
         handler = _dict(data.get("runner_data")).get("stt_binary_handler_id")
         handler_id = handler if type(handler) is int and 1 <= handler <= 255 else None
         return RunStarted(handler_id, _optional_text(data.get("conversation_id")))
+    if kind == "wake_word-rejected":
+        # Home Assistant's verification refused the detection; its run carries on listening.
+        return None
     if kind == "wake_word-end":
         output = data.get("wake_word_output")
         if not isinstance(output, dict) or not output:
@@ -153,6 +156,9 @@ MESSAGES = {
     "not-configured": "Home Assistant is not set up yet.",
     "microphone": "The microphone is not available.",
     "muted": "The microphone is muted.",
+    "wake-word-timeout": "I didn't hear the wake word.",
+    # Never shown: another device took this wake-up, so the turn ends without a word.
+    "duplicate_wake_up_detected": "",
 }
 DEFAULT_MESSAGE = "Something went wrong."
 

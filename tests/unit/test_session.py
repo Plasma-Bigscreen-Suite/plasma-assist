@@ -10,6 +10,7 @@ from plasma_assist.core.session import (
     EXECUTING,
     IDLE,
     LISTENING,
+    PLAYBACK_MAX,
     PROCESSING,
     READ_BASE,
     RESPONDING,
@@ -63,7 +64,7 @@ def test_a_whole_turn_with_speech():
     assert session.update(events.SpeechReady("/api/tts_proxy/x.mp3"), 2.1) == [Play("/api/tts_proxy/x.mp3")]
     assert session.update(events.SpeechReady("/again"), 2.1) == []
     assert session.update(events.RunEnded(), 2.2) == []
-    assert session.deadline is None  # speaking: the end of the speech ends the turn
+    assert session.deadline == 2.2 + PLAYBACK_MAX  # speaking: the end of the speech ends the turn
     assert session.tick(100) == []
     assert not session.accepts_wake_word(2.5)
     assert session.playback_finished(3.0) == []
@@ -252,14 +253,31 @@ def test_playback_finished_without_playback():
     assert Session().playback_finished(0) == []
 
 
-def test_settle_while_still_playing_keeps_waiting():
+def test_speech_that_never_finishes_is_stopped():
     session = listening()
     session.update(DONE, 1)
     session.update(events.SpeechReady("/x"), 1)
     session.update(events.RunEnded(), 1)
-    session.deadline = 1.0  # forced: a tick while the answer is still spoken waits for it
-    assert session.tick(2) == []
-    assert session.deadline is None
+    assert session.tick(1 + PLAYBACK_MAX - 0.1) == []
+    assert session.tick(1 + PLAYBACK_MAX) == [StopPlayback(), Unduck()]
+    assert session.state == IDLE
+
+
+def test_cancel_while_speaking_starts_the_quiet_window():
+    session = listening()
+    session.update(DONE, 1)
+    session.update(events.SpeechReady("/x"), 1)
+    session.cancel(10)
+    assert not session.accepts_wake_word(10.5)
+    assert session.accepts_wake_word(10.76)
+
+
+def test_duplicate_wake_up_ends_silently():
+    session = listening()
+    effects = session.update(events.Failed("duplicate_wake_up_detected", "Duplicate wake-up detected"), 1)
+    assert CancelRun(1) in effects
+    assert not any(isinstance(effect, Say) for effect in effects)
+    assert session.state == IDLE
 
 
 def test_tick_without_deadline():

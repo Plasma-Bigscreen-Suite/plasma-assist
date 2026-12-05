@@ -1,0 +1,46 @@
+# Settings
+
+The settings are in `~/.config/plasma-assist/settings.json`, a JSON object. Every setting has a
+default, so the file may be missing or hold only the settings you change:
+
+```json
+{"wake_word_enabled": true, "text_scale": 1.25}
+```
+
+A value of the wrong type or out of range is not an error: the assistant uses the default for
+that setting and writes one warning to its log (`journalctl --user -u plasma-assist`). An unknown
+name is ignored the same way. Restart the assistant after changing the file:
+
+```sh
+systemctl --user restart plasma-assist
+```
+
+`plasma-assist wake-word on|off` and `plasma-assist mute|unmute` change the file themselves; no
+restart is needed for those.
+
+A unit test compares this table with the code and fails when they differ.
+
+<!-- settings table -->
+| Setting | Default | Allowed values | What it does |
+| --- | --- | --- | --- |
+| `colors` | `["#3d7bff", "#8f5bff", "#ff5fa2", "#35d0ba"]` | a list of 2 to 6 colours such as #3d7bff | The colours of the glow along the screen edges. |
+| `intensity` | `0.8` | a number from 0 to 1 | How strong the glow is. |
+| `text_scale` | `1.0` | a number from 0.5 to 2 | The size of the captions and the answer, times the size for the screen. |
+| `motion` | `"full"` | one of: full, reduced, none | `reduced` halves the animations and stops the drifting colours; `none` switches without animation. |
+| `overscan` | `0.05` | a number from 0 to 0.15 | The part of the screen height kept clear at the edges, for televisions that crop the picture. |
+| `captions` | `true` | true or false | Show what you say while you say it, when live captions are installed (`plasma-assist setup --captions`). |
+| `listen_timeout` | `15.0` | a number from 3 to 60 | Seconds to wait for you to start and finish speaking. |
+| `response_timeout` | `30.0` | a number from 5 to 120 | Seconds to wait for each step of Home Assistant's answer. |
+| `conversation_window` | `300.0` | a number from 0 to 900 | Seconds after an answer during which the next question continues the same conversation; 0 starts a new one every time. |
+| `pipeline` | `null` | text of 1 to 128 characters, or null | The id of the Home Assistant voice assistant (pipeline) to use; null uses the preferred one. |
+| `tts` | `true` | true or false | Speak the answer. Off: the answer is only shown. |
+| `microphone` | `null` | text of 1 to 256 characters, or null | The PipeWire node name of the microphone; null uses the default input. |
+| `muted` | `false` | true or false | The microphone is closed: nothing is captured, not even for the wake word. |
+| `preroll_ms` | `1500` | a whole number from 200 to 5000 | How much audio the local wake word detector keeps while it listens, in milliseconds. |
+| `wake_word_enabled` | `false` | true or false | Listen for a wake word. Off: the assistant listens only after a button, a link or `plasma-assist activate`. |
+| `wake_word_mode` | `"local"` | one of: local, home_assistant | Where the wake word is detected; see [privacy.md](privacy.md). |
+| `wake_word_model` | `"okay_nabu"` | one of: okay_nabu, hey_jarvis, hey_mycroft, alexa | The wake word for `local` mode. |
+| `wake_word_lead_ms` | `200` | a whole number from 0 to 1000 | How much audio from just before the wake word is sent, so a command said in the same breath keeps its first sound. |
+| `ducking` | `true` | true or false | Turn other programs' sound down while the assistant listens and speaks. |
+| `ducking_level` | `0.3` | a number from 0 to 1 | The volume other programs are turned down to, as a share of their volume. |
+<!-- end of settings table -->

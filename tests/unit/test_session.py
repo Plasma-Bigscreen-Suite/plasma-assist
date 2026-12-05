@@ -280,6 +280,34 @@ def test_duplicate_wake_up_ends_silently():
     assert session.state == IDLE
 
 
+def test_last_outcome_is_set_before_the_state_returns_to_idle():
+    session = Session(Settings(tts=False))
+    assert session.last_outcome is None
+    session.activate("remote", 0)
+    assert session.last_outcome is None
+    session.cancel(1)
+    assert (session.state, session.last_outcome) == (IDLE, "cancelled")
+    session.activate("remote", 2)
+    session.update(STARTED, 2)
+    session.update(ANSWER, 3)
+    session.update(events.RunEnded(), 3)
+    assert session.last_outcome == "cancelled"  # still answering: the earlier outcome stands
+    session.tick(session.deadline)
+    assert (session.state, session.last_outcome) == (IDLE, "done")
+    session.activate("remote", 20)
+    session.tick(20 + START_TIMEOUT)
+    assert (session.state, session.last_outcome) == (ERROR, "error")
+    session.tick(20 + START_TIMEOUT + ERROR_HOLD)
+    assert (session.state, session.last_outcome) == (IDLE, "error")
+    session.activate("remote", 40)
+    session.update(events.Failed("timeout", ""), 41)
+    session.cancel(42)  # dismissing the error does not make it a cancel
+    assert session.last_outcome == "error"
+    session = listening()
+    session.update(events.Failed("duplicate_wake_up_detected", ""), 1)
+    assert session.last_outcome == "cancelled"
+
+
 def test_tick_without_deadline():
     assert Session().tick(5) == []
 
@@ -321,11 +349,14 @@ def test_a_turn_never_starts_two_runs_nor_ends_its_audio_twice(seed):
     now = 0.0
     for _ in range(300):
         now += rng.choice([0.01, 0.5, 3, 20])
+        before = session.state
         for effect in random_input(rng, session, now):
             if isinstance(effect, StartRun):
                 started[effect.turn] += 1
             if isinstance(effect, EndAudio):
                 ended[effect.turn] += 1
         assert session.state in (IDLE, WAKE, LISTENING, PROCESSING, RESPONDING, EXECUTING, ERROR)
+        if session.state == IDLE and before != IDLE:
+            assert session.last_outcome in ("done", "cancelled", "error")
     assert all(count == 1 for count in started.values())
     assert all(count == 1 for count in ended.values())

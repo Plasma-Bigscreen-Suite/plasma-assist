@@ -176,6 +176,7 @@ class Status:
     pipeline: str | None
     conversation: bool
     partial_transcription: bool
+    last_outcome: str | None = None
 
 
 def capabilities(status: Status) -> list[str]:
@@ -201,4 +202,5 @@ def state_result(status: Status) -> dict[str, Any]:
         "pipeline": status.pipeline,
         "conversation": status.conversation,
         "partial_transcription": status.partial_transcription,
+        "last_outcome": status.last_outcome,
     }

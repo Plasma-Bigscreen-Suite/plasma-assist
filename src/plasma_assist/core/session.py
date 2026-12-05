@@ -120,6 +120,9 @@ class Session:
     conversation_id: str | None = None
     conversation_until: float = 0.0
     turns: int = 0
+    # How the most recent activation ended: "done", "cancelled", "error", or None before the first.
+    # Set before the state goes back to idle, so a watcher of the state can read it then.
+    last_outcome: str | None = None
     _turn: _Turn | None = None
     _quiet_until: float = 0.0
 
@@ -172,7 +175,7 @@ class Session:
         if isinstance(update, events.Failed):
             if update.code == DUPLICATE:
                 # Another satellite heard the same wake word first and has the command.
-                return self._finish(now, follow_up=False)
+                return self._finish(now, follow_up=False, outcome="cancelled")
             return self._fail(update.code, now)
         if isinstance(update, events.RunStarted):
             if self.state != WAKE or turn.run_started:
@@ -233,7 +236,8 @@ class Session:
 
     def cancel(self, now: float) -> list[Effect]:
         """Stop everything; the state goes back to idle at once."""
-        return self._finish(now, follow_up=False)
+        # A cancel during the error hold does not change how that activation ended.
+        return self._finish(now, follow_up=False, outcome="error" if self.state == ERROR else "cancelled")
 
     def tick(self, now: float) -> list[Effect]:
         """Call when `deadline` has passed."""
@@ -246,10 +250,10 @@ class Session:
             effects = self._end_audio(now)
             return effects
         if self.state == ERROR:
-            return self._finish(now, follow_up=False)
+            return self._finish(now, follow_up=False, outcome="error")
         if self.state in (RESPONDING, EXECUTING) and self._turn and self._turn.run_ended:
             # Read long enough, or spoken for longer than any answer takes (then it is stopped).
-            return self._finish(now, follow_up=self._turn.follow_up)
+            return self._finish(now, follow_up=self._turn.follow_up, outcome="done")
         # PROCESSING, or an answer whose run never ended.
         return self._fail("timeout", now)
 
@@ -292,6 +296,7 @@ class Session:
         turn = self._turn
         assert turn is not None
         effects = self._stop(turn, now)
+        self.last_outcome = "error"
         self._enter(ERROR, now + ERROR_HOLD)
         return [*effects, Say(events.message_for(code))]
 
@@ -308,10 +313,11 @@ class Session:
             effects.append(StopPlayback())
         return effects
 
-    def _finish(self, now: float, follow_up: bool) -> list[Effect]:
+    def _finish(self, now: float, follow_up: bool, outcome: str) -> list[Effect]:
         turn = self._turn
         if turn is None:
             return []
+        self.last_outcome = outcome
         effects = self._stop(turn, now)
         self._turn = None
         self._enter(IDLE, None)

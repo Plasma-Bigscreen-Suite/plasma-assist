@@ -253,6 +253,7 @@ async def test_get_state_shape():
         "pipeline",
         "conversation",
         "partial_transcription",
+        "last_outcome",
     }
     assert state["state"] == "processing"
     assert state["ready"] is True
@@ -323,3 +324,13 @@ async def test_lock_and_home_assistant_changes_are_published():
     changes = w.publisher.changes
     w.service.on_home_assistant_changed()
     assert w.publisher.changes == changes + 1
+
+
+async def test_last_outcome_is_reported():
+    w = await world()
+    assert w.service.get_state()["last_outcome"] is None
+    await w.execute("activate")
+    seen = []
+    w.publisher.state = lambda state: seen.append((state, w.service.get_state()["last_outcome"]))
+    await w.execute("cancel")
+    assert seen == [("idle", "cancelled")]

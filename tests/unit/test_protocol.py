@@ -135,6 +135,7 @@ def test_state_result():
         "pipeline": "Home",
         "conversation": False,
         "partial_transcription": False,
+        "last_outcome": None,
     }
     assert "token" not in json.dumps(result)
     unconfigured = state_result(replace(status, configured=False))

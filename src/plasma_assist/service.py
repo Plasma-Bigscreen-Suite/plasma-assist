@@ -258,6 +258,7 @@ class Service:
             pipeline=self.settings.pipeline,
             conversation=self.session.conversation(now),
             partial_transcription=self._partials_engine() is not None,
+            last_outcome=self.session.last_outcome,
         )
         return protocol.state_result(status)
 

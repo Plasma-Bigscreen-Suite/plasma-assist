@@ -17,7 +17,7 @@ It implements `org.bigscreen.Assist` as described in that repository's `docs/con
 For the current user, without root:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Plasma-Bigscreen-Suite/plasma-assist/main/get.sh | sh
+curl -fsSL https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/latest/download/get.sh | sh
 plasma-assist setup
 ```
 

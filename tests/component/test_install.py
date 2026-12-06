@@ -49,18 +49,23 @@ class Home:
         self.launcher = self.home / ".local" / "bin" / "plasma-assist"
         self.dbus = self.home / ".local" / "share" / "dbus-1" / "services" / "org.bigscreen.Assist.service"
         self.desktop = self.home / ".local" / "share" / "applications" / "plasma-assist.desktop"
+        self.settings_desktop = self.desktop.with_name("plasma-assist-settings.desktop")
 
     def stub(self, tool: str) -> None:
         path = self.stubs / tool
         shutil.copy(STUB, path)
         path.chmod(0o755)
 
-    def overlay(self, name: str = "overlay.tar.gz") -> Path:
-        """An overlay tarball as the release builds it: bin/plasma-assist-overlay and BUILD-INFO."""
+    def overlay(self, name: str = "overlay.tar.gz", settings: bool = False) -> Path:
+        """An overlay tarball as the release builds it: bin/plasma-assist-overlay and BUILD-INFO
+        (and bin/plasma-assist-settings, the settings window, since it has one)."""
         tree = self.tmp / "overlay-tree"
         (tree / "bin").mkdir(parents=True, exist_ok=True)
-        shutil.copy(STUB, tree / "bin" / "plasma-assist-overlay")
-        (tree / "bin" / "plasma-assist-overlay").chmod(0o755)
+        for program in (
+            ("plasma-assist-overlay", "plasma-assist-settings") if settings else ("plasma-assist-overlay",)
+        ):
+            shutil.copy(STUB, tree / "bin" / program)
+            (tree / "bin" / program).chmod(0o755)
         (tree / "BUILD-INFO").write_text(f"version {VERSION}\n")
         archive = self.tmp / name
         with tarfile.open(archive, "w:gz") as tar:
@@ -387,6 +392,39 @@ def test_uninstall_removes_everything_but_the_settings(home):
     assert "systemctl --user daemon-reload" in calls
 
 
+def test_the_settings_window_gets_a_launcher_entry(home):
+    result = home.run("packaging/install.sh", "--overlay", str(home.overlay(settings=True)))
+    assert result.returncode == 0, result.stderr
+    assert "plasma-assist-settings --self-test" in home.calls()
+    entry = home.settings_desktop.read_text().splitlines()
+    assert {"Name=Assist Settings", f"Exec={home.launcher} settings", "Categories=Settings;"} <= set(entry)
+    assert any(line.startswith("Icon=") for line in entry)
+    home.log.unlink()
+    assert home.run("packaging/uninstall.sh").returncode == 0
+    assert not home.settings_desktop.exists()
+
+
+def test_a_settings_window_that_does_not_run_is_left_out(home):
+    result = home.run(
+        "packaging/install.sh",
+        "--overlay",
+        str(home.overlay(settings=True)),
+        STUB_SETTINGS_SELF_TEST_EXIT="1",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "The settings window does not run here" in result.stdout
+    assert (home.release() / "bin" / "plasma-assist-overlay").is_file()
+    assert not (home.release() / "bin" / "plasma-assist-settings").exists()
+    assert not home.settings_desktop.exists()
+
+
+def test_a_release_without_the_settings_window_removes_its_entry(home):
+    home.settings_desktop.parent.mkdir(parents=True, exist_ok=True)
+    home.settings_desktop.write_text("old")
+    home.install()
+    assert not home.settings_desktop.exists()
+
+
 def test_uninstall_of_nothing_says_so_quietly(home):
     result = home.run("packaging/uninstall.sh")
     assert result.returncode == 0
@@ -405,6 +443,7 @@ def test_units_use_current_and_never_a_version():
         "BusName=org.bigscreen.Assist",
         "ExecStart=%h/.local/share/plasma-assist/current/venv/bin/plasma-assist-voice",
         "Environment=PLASMA_ASSIST_OVERLAY=%h/.local/share/plasma-assist/current/bin/plasma-assist-overlay",
+        "Environment=PLASMA_ASSIST_SETTINGS=%h/.local/share/plasma-assist/current/bin/plasma-assist-settings",
         "Restart=on-failure",
         "RestartPreventExitStatus=78",
         "NoNewPrivileges=true",

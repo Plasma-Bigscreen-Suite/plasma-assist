@@ -13,7 +13,8 @@ applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 systemctl --user disable --now plasma-assist-update.timer plasma-assist.service 2>/dev/null || true
 rm -f "$units/plasma-assist.service" "$units/plasma-assist-update.service" "$units/plasma-assist-update.timer"
 systemctl --user daemon-reload 2>/dev/null || true
-rm -f "$services/org.bigscreen.Assist.service" "$applications/plasma-assist.desktop" "$HOME/.local/bin/plasma-assist"
+rm -f "$services/org.bigscreen.Assist.service" "$applications/plasma-assist.desktop" \
+    "$applications/plasma-assist-settings.desktop" "$HOME/.local/bin/plasma-assist"
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$applications" || true
 fi

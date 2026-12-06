@@ -8,6 +8,7 @@
 #   pip / uv pip install X    fails when X has extras and STUB_EXTRAS_FAIL is set, or always
 #                             when STUB_PIP_FAIL is set
 #   plasma-assist-overlay     --self-test exits STUB_SELF_TEST_EXIT
+#   plasma-assist-settings    --self-test exits STUB_SETTINGS_SELF_TEST_EXIT
 #   cmake                     configure exits STUB_CMAKE_EXIT; --install --prefix P puts a
 #                             working overlay into P/bin
 #   curl                      serves STUB_SERVED/<last part of the URL>; releases/latest
@@ -47,6 +48,8 @@ case "$tool" in
         shift; pip_install "$@" ;;
     plasma-assist-overlay)
         [ "${1:-}" = --self-test ] && exit "${STUB_SELF_TEST_EXIT:-0}" ;;
+    plasma-assist-settings)
+        [ "${1:-}" = --self-test ] && exit "${STUB_SETTINGS_SELF_TEST_EXIT:-0}" ;;
     cmake)
         case "${1:-}" in
             --build) exit 0 ;;

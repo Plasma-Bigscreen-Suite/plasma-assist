@@ -1,6 +1,6 @@
 #!/bin/sh
 # Make RELEASE the one that runs: point `current` at it in one step, write the launcher, and copy
-# the units, the D-Bus activation file and the link handler from it. It starts and stops nothing.
+# the units, the D-Bus activation file, the link handler and the settings launcher from it. It starts and stops nothing.
 #
 #   sh activate.sh ~/.local/share/plasma-assist/releases/1.2.3
 #
@@ -41,6 +41,13 @@ for unit in plasma-assist.service plasma-assist-update.service plasma-assist-upd
 done
 cp "$packaging/dbus/org.bigscreen.Assist.service" "$services/org.bigscreen.Assist.service"
 sed "s|@LAUNCHER@|$launcher|" "$packaging/plasma-assist.desktop" > "$applications/plasma-assist.desktop"
+# "Assist Settings" in the launcher, when this release has the settings window.
+if [ -x "$release/bin/plasma-assist-settings" ]; then
+    sed "s|@LAUNCHER@|$launcher|" "$packaging/plasma-assist-settings.desktop" \
+        > "$applications/plasma-assist-settings.desktop"
+else
+    rm -f "$applications/plasma-assist-settings.desktop"
+fi
 
 systemctl --user daemon-reload
 if command -v update-desktop-database >/dev/null 2>&1; then

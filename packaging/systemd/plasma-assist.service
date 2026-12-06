@@ -10,6 +10,7 @@ Type=dbus
 BusName=org.bigscreen.Assist
 ExecStart=%h/.local/share/plasma-assist/current/venv/bin/plasma-assist-voice
 Environment=PLASMA_ASSIST_OVERLAY=%h/.local/share/plasma-assist/current/bin/plasma-assist-overlay
+Environment=PLASMA_ASSIST_SETTINGS=%h/.local/share/plasma-assist/current/bin/plasma-assist-settings
 Restart=on-failure
 RestartSec=2
 # 78: the credentials file can be read by other users. Restarting would not change that.

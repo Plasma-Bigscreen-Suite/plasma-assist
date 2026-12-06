@@ -114,6 +114,10 @@ else
         rm -rf "$staging/bin"
         echo "The overlay could not be installed ($reason, and it cannot be built here)."
         echo "The assistant works by voice without visuals."
+    elif [ -x "$staging/bin/plasma-assist-settings" ] &&
+        ! QT_QPA_PLATFORM=offscreen "$staging/bin/plasma-assist-settings" --self-test >/dev/null 2>&1; then
+        rm -f "$staging/bin/plasma-assist-settings"
+        echo "The settings window does not run here; use plasma-assist setup and the settings file."
     fi
 
     mkdir -p "$staging/share/plasma-assist"

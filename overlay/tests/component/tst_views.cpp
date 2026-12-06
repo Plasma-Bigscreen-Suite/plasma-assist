@@ -79,6 +79,35 @@ private Q_SLOTS:
         QVERIFY(!f.views.main().isVisible());
     }
 
+    void aHeldTurnSaysSoUntilWordsCome()
+    {
+        Appearance still;
+        still.motion = QStringLiteral("none");
+        Fixture f(still);
+        f.model.setMode(QStringLiteral("hold"));
+        f.model.setState(QStringLiteral("wake"));
+        QQuickItem *prompt = f.item("holdPrompt");
+        QVERIFY(prompt->isVisible());
+        QCOMPARE(prompt->property("text").toString(), QStringLiteral("Listening while you hold\u2026"));
+        f.model.setTranscript(QStringLiteral("turn on"), false);
+        QVERIFY(!prompt->isVisible());
+        QVERIFY(f.item("captions")->isVisible());
+        f.model.setTranscript(QString(), false);
+        QVERIFY(prompt->isVisible());
+        f.model.setState(QStringLiteral("processing"));
+        QVERIFY(!prompt->isVisible());
+        // An ordinary turn shows no prompt.
+        f.model.setMode(QStringLiteral("listen"));
+        f.model.setState(QStringLiteral("listening"));
+        QVERIFY(!prompt->isVisible());
+        // With motion it fades in.
+        Fixture moving;
+        moving.model.setMode(QStringLiteral("hold"));
+        moving.model.setState(QStringLiteral("listening"));
+        QVERIFY(moving.item("holdPrompt")->opacity() < 1.0);
+        QTRY_COMPARE(moving.item("holdPrompt")->opacity(), 1.0);
+    }
+
     void provisionalCaptionsAreItalic()
     {
         Fixture f;

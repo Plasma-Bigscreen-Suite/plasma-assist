@@ -18,6 +18,9 @@ class AssistModel : public QObject
     Q_PROPERTY(bool streaming READ streaming NOTIFY streamingChanged)
     Q_PROPERTY(bool dotVisible READ dotVisible NOTIFY dotVisibleChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
+    Q_PROPERTY(QString mode READ mode NOTIFY modeChanged)
+    Q_PROPERTY(bool held READ held NOTIFY heldChanged)
+    Q_PROPERTY(QString prompt READ prompt NOTIFY heldChanged)
 
 public:
     explicit AssistModel(QObject *parent = nullptr);
@@ -35,6 +38,12 @@ public:
     // The small microphone dot: audio is leaving the device while the main surface is not shown.
     bool dotVisible() const { return m_streaming && !visible(); }
     bool connected() const { return m_connected; }
+    // How the turn listens: "listen", "hold" (push-to-talk) or "" when idle.
+    QString mode() const { return m_mode; }
+    // Push-to-talk, and still taking audio: the button is held.
+    bool held() const;
+    // What the screen says while the button is held, before any words are heard.
+    QString prompt() const;
 
 public Q_SLOTS:
     void setState(const QString &state);
@@ -43,6 +52,7 @@ public Q_SLOTS:
     void setResponse(const QString &text);
     void setStreaming(bool streaming);
     void setConnected(bool connected);
+    void setMode(const QString &mode);
 
 Q_SIGNALS:
     void stateChanged();
@@ -55,6 +65,8 @@ Q_SIGNALS:
     void streamingChanged();
     void dotVisibleChanged();
     void connectedChanged();
+    void modeChanged();
+    void heldChanged();
 
 private:
     QString m_state = QStringLiteral("idle");
@@ -64,4 +76,5 @@ private:
     QString m_response;
     bool m_streaming = false;
     bool m_connected = false;
+    QString m_mode;
 };

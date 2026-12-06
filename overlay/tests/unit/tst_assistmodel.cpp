@@ -52,6 +52,43 @@ private Q_SLOTS:
         QCOMPARE(visibleSpy.count(), visible ? 0 : 1);
     }
 
+    void aHeldTurnIsShownWhileItTakesAudio()
+    {
+        AssistModel model;
+        QSignalSpy held(&model, &AssistModel::heldChanged);
+        QSignalSpy mode(&model, &AssistModel::modeChanged);
+        QVERIFY(!model.held());
+        QCOMPARE(model.prompt(), QString());
+        model.setMode(QStringLiteral("hold"));
+        QCOMPARE(model.mode(), QStringLiteral("hold"));
+        QCOMPARE(mode.count(), 1);
+        QVERIFY(!model.held()); // idle: nothing to show yet
+        QCOMPARE(held.count(), 0);
+        model.setState(QStringLiteral("wake"));
+        QVERIFY(model.held());
+        QCOMPARE(model.prompt(), QStringLiteral("Listening while you hold\u2026"));
+        QCOMPARE(held.count(), 1);
+        model.setState(QStringLiteral("listening"));
+        QCOMPARE(held.count(), 1);
+        model.setMode(QStringLiteral("hold"));
+        QCOMPARE(mode.count(), 1);
+        model.setState(QStringLiteral("processing")); // let go
+        QVERIFY(!model.held());
+        QCOMPARE(model.prompt(), QString());
+        QCOMPARE(held.count(), 2);
+        model.setState(QStringLiteral("listening"));
+        model.setMode(QStringLiteral("listen"));
+        QVERIFY(!model.held());
+        QCOMPARE(held.count(), 4);
+        model.setMode(QStringLiteral("whatever"));
+        QCOMPARE(model.mode(), QString());
+        model.setMode(QStringLiteral("hold"));
+        model.setConnected(true);
+        model.setConnected(false);
+        QCOMPARE(model.mode(), QString());
+        QVERIFY(!model.held());
+    }
+
     void sameStateTwiceNotifiesOnce()
     {
         AssistModel model;

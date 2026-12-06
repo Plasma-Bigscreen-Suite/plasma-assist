@@ -491,6 +491,9 @@ def test_units_use_current_and_never_a_version():
         assert line in service.splitlines(), line
     timer = (ROOT / "packaging/systemd/plasma-assist-update.timer").read_text().splitlines()
     assert {"OnCalendar=*-*-* 04:40:00", "RandomizedDelaySec=30min", "Persistent=true"} <= set(timer)
+    # Every start of the session too: a release staged at night while the assistant was busy is
+    # switched to then.
+    assert "OnStartupSec=2min" in timer
     dbus = (ROOT / "packaging/dbus/org.bigscreen.Assist.service").read_text().splitlines()
     assert {"Name=org.bigscreen.Assist", "Exec=/bin/false", "SystemdService=plasma-assist.service"} <= set(
         dbus

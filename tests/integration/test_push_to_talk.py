@@ -1,0 +1,131 @@
+"""The remote's assistant button against the real service program (see conftest.py): each request
+goes over the private session bus from one connection that stays open, as the remote's program
+does, and the fake Home Assistant program records what reached it."""
+
+import asyncio
+import json
+import uuid
+import wave
+
+from dbus_next import Message
+from dbus_next.aio import MessageBus
+
+from tests.integration.conftest import AUDIO
+
+
+def pcm(name: str) -> bytes:
+    with wave.open(str(AUDIO / name), "rb") as wav:
+        return wav.readframes(wav.getnframes())
+
+
+class Remote:
+    """One bus connection that sends Execute requests, as bigscreen-remote's dbus action does."""
+
+    def __init__(self, bus: MessageBus) -> None:
+        self.bus = bus
+
+    @classmethod
+    async def connect(cls) -> "Remote":
+        return cls(await MessageBus().connect())
+
+    async def execute(self, command: str, **arguments) -> dict:
+        request = {"id": uuid.uuid4().hex, "command": command, **arguments}
+        reply = await self.bus.call(
+            Message(
+                destination="org.bigscreen.Assist",
+                path="/org/bigscreen/Assist",
+                interface="org.bigscreen.Assist",
+                member="Execute",
+                signature="s",
+                body=[json.dumps(request)],
+            )
+        )
+        return json.loads(reply.body[0])
+
+    def close(self) -> None:
+        self.bus.disconnect()
+
+
+async def test_hold_to_talk_keeps_the_first_word_and_sends_on_release(harness):
+    # Home Assistant's VAD would end the audio after 0.25 s: a held turn asks it not to.
+    url = await harness.home_assistant(vad_bytes=8000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    harness.env["STUB_SPEED"] = "1"
+    await harness.start()
+    remote = await Remote.connect()
+    try:
+        assert (await remote.execute("prepare"))["result"] == {"prepared": True}  # button down
+        await asyncio.sleep(0.6)  # the remote's hold time
+        assert (await remote.execute("activate", source="remote", mode="hold"))["ok"]
+        state = await harness.state()
+        assert (state["state"], state["mode"]) in (("wake", "hold"), ("listening", "hold"))
+        await asyncio.sleep(1.4)
+        assert harness.fake()["ended"] == {}  # still held: nothing has ended the audio
+        assert (await remote.execute("finish"))["result"] == {"finished": "sent"}  # button up
+        seen = await harness.states_until_idle()
+        assert "processing" in seen or "executing" in seen
+    finally:
+        remote.close()
+    state = await harness.state()
+    assert state["last_outcome"] == "done"
+    fake = harness.fake()
+    (run,) = fake["runs"]
+    assert run["input"] == {"sample_rate": 16000, "no_vad": True}
+    assert fake["ended"] == {str(run["id"]): 1}
+    sent = harness.run_audio(run["id"])
+    # About two seconds from the moment the button went down, from the start of the recording.
+    assert 1.5 * 32000 <= len(sent) <= 3.0 * 32000
+    assert pcm("command.wav").find(sent[:16000]) == 0
+    assert await harness.stop() == 0
+
+
+async def test_a_brush_of_the_button_sends_nothing(harness):
+    url = await harness.home_assistant()
+    harness.credentials(url)
+    await harness.start()
+    remote = await Remote.connect()
+    try:
+        await remote.execute("prepare")
+        await remote.execute("activate", source="remote", mode="hold")
+        assert (await remote.execute("finish"))["result"] == {"finished": "too_short"}
+    finally:
+        remote.close()
+    state = await harness.until(lambda state: state["state"] == "idle", what="idle")
+    assert state["last_outcome"] == "cancelled"
+    await asyncio.sleep(0.5)
+    assert harness.fake().get("runs", []) == []
+    assert await harness.stop() == 0
+
+
+async def test_the_holding_program_going_away_sends_what_was_heard(harness):
+    url = await harness.home_assistant(vad_bytes=8000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    harness.env["STUB_SPEED"] = "1"
+    await harness.start()
+    remote = await Remote.connect()
+    await remote.execute("activate", source="remote", mode="hold")
+    await asyncio.sleep(1.0)
+    remote.close()  # the remote's program stopped while the button was down
+    await harness.until(lambda state: state["last_outcome"] == "done", what="the answer")
+    fake = harness.fake()
+    (run,) = fake["runs"]
+    assert fake["ended"] == {str(run["id"]): 1}
+    assert await harness.stop() == 0
+
+
+async def test_a_press_toggles(harness):
+    url = await harness.home_assistant(hold=True)  # Home Assistant never answers: it listens on
+    harness.credentials(url)
+    await harness.start()
+    remote = await Remote.connect()
+    try:
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "activate"}
+        await harness.until(lambda state: state["state"] != "idle", what="a turn")
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "cancel"}
+    finally:
+        remote.close()
+    state = await harness.until(lambda state: state["state"] == "idle", what="idle")
+    assert state["last_outcome"] == "cancelled"
+    assert await harness.stop() == 0

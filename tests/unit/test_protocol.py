@@ -128,7 +128,16 @@ def test_state_result():
         "version": "0.1.0",
         "ready": True,
         "state": "idle",
-        "capabilities": ["activate", "cancel", "get_state", "set_muted", "set_wake_word"],
+        "capabilities": [
+            "activate",
+            "prepare",
+            "toggle",
+            "cancel",
+            "finish",
+            "get_state",
+            "set_muted",
+            "set_wake_word",
+        ],
         "wake_word": {"enabled": False, "mode": "off", "phrases": []},
         "microphone": {"available": True, "muted": False},
         "home_assistant": {"configured": True, "connected": True},
@@ -136,7 +145,8 @@ def test_state_result():
         "conversation": False,
         "partial_transcription": False,
         "last_outcome": None,
+        "mode": None,
     }
     assert "token" not in json.dumps(result)
     unconfigured = state_result(replace(status, configured=False))
-    assert "activate" not in unconfigured["capabilities"]
+    assert unconfigured["capabilities"] == ["cancel", "finish", "get_state", "set_muted", "set_wake_word"]

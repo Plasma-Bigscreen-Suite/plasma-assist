@@ -9,6 +9,7 @@ from dbus_next.errors import DBusError
 
 from plasma_assist.adapters import client
 from plasma_assist.adapters.dbus_api import (
+    CALLER,
     LOCAL,
     NAME,
     PATH,
@@ -210,3 +211,59 @@ async def test_open_settings_without_a_service():
 def test_error_names():
     assert error_name("locked") == "org.bigscreen.Assist.Error.Locked"
     assert error_name("not_ready") == "org.bigscreen.Assist.Error.NotReady"
+
+
+async def test_mode_property(service, watcher):
+    assist = watcher.get_interface(NAME)
+    properties = watcher.get_interface("org.freedesktop.DBus.Properties")
+    heard = []
+    properties.on_properties_changed(
+        lambda interface, changed, invalidated: heard.append({k: v.value for k, v in changed.items()})
+    )
+    assert await assist.get_mode() == ""
+    await asyncio.sleep(0.05)
+    service.mode("hold")
+    service.mode("hold")
+    service.mode("")
+    await until(lambda: len(heard) >= 2)
+    await asyncio.sleep(0.05)
+    assert heard == [{"Mode": "hold"}, {"Mode": ""}]
+
+
+async def test_each_call_knows_its_caller_and_closed_connections_are_reported():
+    bus = await MessageBus().connect()
+    seen: list[str | None] = []
+    gone: list[str] = []
+
+    async def execute(request: str) -> str:
+        await asyncio.sleep(0.01)  # another call may be read meanwhile
+        seen.append(CALLER.get())
+        return json.dumps({"id": json.loads(request)["id"], "ok": True, "result": {}})
+
+    await serve(bus, AssistObject("1", execute), gone=gone.append)
+    first, second = await MessageBus().connect(), await MessageBus().connect()
+    names = {first.unique_name, second.unique_name}
+
+    async def ask(caller: MessageBus, request_id: str) -> None:
+        from dbus_next import Message
+
+        await caller.call(
+            Message(
+                destination=NAME,
+                path=PATH,
+                interface=NAME,
+                member="Execute",
+                signature="s",
+                body=[json.dumps({"id": request_id, "command": "get_state"})],
+            )
+        )
+
+    await asyncio.gather(ask(first, "a"), ask(second, "b"), ask(first, "c"))
+    assert sorted(seen) == sorted([first.unique_name, second.unique_name, first.unique_name])
+    first.disconnect()
+    await until(lambda: first.unique_name in gone)
+    assert second.unique_name not in gone
+    assert names - set(gone) == {second.unique_name}
+    second.disconnect()
+    bus.disconnect()
+    await bus.wait_for_disconnect()

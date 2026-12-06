@@ -5,7 +5,10 @@ assist_pipeline/websocket_api.py, run.py, default_pipeline.py, pipeline.py), and
 What it checks like Home Assistant does: the auth handshake, increasing message ids, the schema of
 `assist_pipeline/run` (unknown keys refused, `input.sample_rate` required for audio stages),
 binary frames addressed to a registered handler (handler id = index + 1), the empty frame that
-ends the audio, `unsubscribe_events`. What it simplifies: voice activity detection is "N bytes of
+ends the audio, `unsubscribe_events`; `input.no_vad`, which Home Assistant reads for runs that
+start at `stt` too (the `AudioSettings` built for both audio stages) although its schema names it
+only for `wake_word`: then the audio ends only with the end frame (`Behaviour.stt_no_vad` False
+refuses it there, as a stricter schema would). What it simplifies: voice activity detection is "N bytes of
 audio heard", speech to text returns a scripted text, the conversation agent a scripted answer.
 
 Run as a program for the integration tests: `python -m tests.fake_ha SCENARIO.json` prints
@@ -71,6 +74,8 @@ class Behaviour:
     timeout_after: bool = False
     wake_after_bytes: int = 16000  # wake_word stage: detect after this much audio
     ha_version: str = "2026.12.0"
+    # Whether a run that starts at stt takes input.no_vad (push-to-talk) or is refused for it.
+    stt_no_vad: bool = True
 
 
 @dataclass
@@ -284,6 +289,8 @@ class _Connection:
         audio_input = message.get("input")
         if message["start_stage"] in ("wake_word", "stt"):
             allowed = WAKE_INPUT if message["start_stage"] == "wake_word" else STT_INPUT
+            if message["start_stage"] == "stt" and self.fake.behaviour.stt_no_vad:
+                allowed = STT_INPUT | {"no_vad"}
             if not isinstance(audio_input, dict) or type(audio_input.get("sample_rate")) is not int:
                 return "required key not provided @ data['input']['sample_rate']"
             if set(audio_input) - allowed:
@@ -334,7 +341,9 @@ class _Connection:
                 heard = 0
             await self.event(run_id, "stt-start", {"engine": "stt.fake", "metadata": {}})
             ended = False
-            while heard < behaviour.vad_bytes:
+            # Without VAD only the end frame ends the audio, however much of it comes.
+            vad = not message["input"].get("no_vad", False)
+            while not vad or heard < behaviour.vad_bytes:
                 chunk = await queue.get()
                 if not chunk:
                     ended = True

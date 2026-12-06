@@ -31,6 +31,8 @@ class Settings:
     captions: bool = True
     # A turn.
     listen_timeout: float = 15.0
+    # A turn that listens while the remote's button is held ends by itself after this long.
+    max_hold: float = 30.0
     response_timeout: float = 30.0
     conversation_window: float = 300.0
     pipeline: str | None = None
@@ -127,6 +129,7 @@ RULES = {
     "overscan": _number(0, 0.15),
     "captions": _flag(),
     "listen_timeout": _number(3, 60),
+    "max_hold": _number(5, 60),
     "response_timeout": _number(5, 120),
     "conversation_window": _number(0, 900),
     "pipeline": _name(128),

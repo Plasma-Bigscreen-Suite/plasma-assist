@@ -12,6 +12,14 @@ Assistant's own pipeline timeout, where the cancelled run sends `run-end` and th
 then sends `error{"code": "timeout"}`. A run's events stop at the first `run-end` or `error`, so
 the late one is dropped.
 
+Push-to-talk (`hold`): the documented way to end a run's audio is the frame of the handler byte
+alone, which is sent when the button is let go. So that Home Assistant does not end the audio
+itself at the first pause, the run also asks for `input.no_vad`: Home Assistant's
+`assist_pipeline/run` reads it for runs that start at `stt` as well as `wake_word`
+(`AudioSettings.is_vad_enabled`), but documents it nowhere and lists it only in the schema of the
+`wake_word` stage. If a Home Assistant refuses it (`invalid_format`), the run is asked for again
+without it: the turn still works, and Home Assistant may then end it at a long pause.
+
 A rejected token is not tried again until the credentials change or `poke()` is called: Home
 Assistant counts failed logins and can ban the address.
 
@@ -412,6 +420,7 @@ class Client:
         conversation_id: str | None = None,
         wake_word_phrase: str | None = None,
         buffer_seconds: float = 0,
+        hold: bool = False,
     ) -> Run:
         connection = self._require()
         audio_input: dict[str, Any] = {"sample_rate": SAMPLE_RATE}
@@ -434,6 +443,18 @@ class Client:
             message["pipeline"] = pipeline_id
         if conversation_id is not None:
             message["conversation_id"] = conversation_id
+        if hold and start_stage == "stt":
+            audio_input["no_vad"] = True
+            try:
+                return await self._start(connection, message)
+            except HomeAssistantError as error:
+                if error.code != "invalid_format":
+                    raise
+                log.info("Home Assistant does not take no_vad; it may end a held turn at a pause")
+                del audio_input["no_vad"]
+        return await self._start(connection, message)
+
+    async def _start(self, connection: _Connection, message: dict[str, Any]) -> Run:
         run = Run(self, connection, 0)
         try:
             await connection.command(message, register=run)

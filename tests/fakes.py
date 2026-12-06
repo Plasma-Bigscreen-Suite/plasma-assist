@@ -96,7 +96,15 @@ class FakeHomeAssistant:
         self.reloads = 0
 
     async def run(
-        self, start_stage, end_stage, *, pipeline, conversation_id, wake_word_phrase=None, buffer_seconds=0
+        self,
+        start_stage,
+        end_stage,
+        *,
+        pipeline,
+        conversation_id,
+        wake_word_phrase=None,
+        buffer_seconds=0,
+        hold=False,
     ):
         self.requests.append(
             {
@@ -108,6 +116,8 @@ class FakeHomeAssistant:
                 "buffer": buffer_seconds,
             }
         )
+        if hold:
+            self.requests[-1]["hold"] = True
         if self.refuse:
             raise Unreachable(self.refuse)
         run = FakeRun(len(self.runs) + 1)
@@ -278,6 +288,7 @@ class RecordingPublisher:
     levels: list[tuple[float, float]] = field(default_factory=list)
     transcripts: list[tuple[str, bool]] = field(default_factory=list)
     responses: list[str] = field(default_factory=list)
+    modes: list[str] = field(default_factory=list)
     clock: Any = None
 
     def state(self, state: str) -> None:
@@ -288,6 +299,9 @@ class RecordingPublisher:
 
     def streaming(self, on: bool) -> None:
         self.streams.append(on)
+
+    def mode(self, mode: str) -> None:
+        self.modes.append(mode)
 
     def level(self, value: float) -> None:
         self.levels.append((self.clock() if self.clock else 0.0, value))

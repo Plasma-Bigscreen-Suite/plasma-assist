@@ -254,8 +254,10 @@ async def test_get_state_shape():
         "conversation",
         "partial_transcription",
         "last_outcome",
+        "mode",
     }
     assert state["state"] == "processing"
+    assert state["mode"] == "listen"
     assert state["ready"] is True
     assert "secret" not in json.dumps(state)
     assert "http" not in json.dumps(state)

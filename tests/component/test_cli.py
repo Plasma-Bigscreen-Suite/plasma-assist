@@ -76,6 +76,7 @@ def service(loop):
     ("argv", "expected"),
     [
         (["activate"], {"command": "activate", "source": "cli"}),
+        (["toggle"], {"command": "toggle", "source": "cli"}),
         (["cancel"], {"command": "cancel"}),
         (["state"], {"command": "get_state"}),
         (["mute"], {"command": "set_muted", "muted": True}),

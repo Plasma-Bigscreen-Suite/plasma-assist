@@ -37,8 +37,10 @@ class HomeAssistant(Protocol):
         conversation_id: str | None,
         wake_word_phrase: str | None = None,
         buffer_seconds: float = 0,
+        hold: bool = False,
     ) -> PipelineRun:
-        """Start a run; raises `HomeAssistantError` when Home Assistant refuses it or is not there."""
+        """Start a run; raises `HomeAssistantError` when Home Assistant refuses it or is not there.
+        `hold`: the audio ends only when `end_audio` is called (push-to-talk)."""
 
     async def fetch(self, path: str) -> bytes:
         """GET a path of Home Assistant (the spoken answer)."""
@@ -117,6 +119,9 @@ class Publisher(Protocol):
         """get_state changed without a change of state."""
 
     def streaming(self, on: bool) -> None: ...
+
+    def mode(self, mode: str) -> None:
+        """How the turn listens: "listen", "hold", or "" when idle."""
 
     def level(self, value: float) -> None: ...
 

@@ -614,3 +614,39 @@ async def test_pipelines_are_listed(fake, connected):
     found, preferred = await connected.pipelines()
     assert [item["id"] for item in found] == [item["id"] for item in fake.behaviour.pipelines]
     assert preferred == fake.behaviour.preferred
+
+
+async def test_a_held_run_takes_audio_until_its_end_frame(fake, connected):
+    fake.behaviour.vad_bytes = 3200  # far less than is sent: Home Assistant's VAD is off
+    run = await connected.run("stt", "tts", hold=True)
+    events = run.events()
+    assert (await anext(events))[0] == "run-start"
+    for _ in range(6):
+        await run.send_audio(b"\x01\x00" * 800)
+    await asyncio.sleep(0.05)
+    assert len(fake.received.audio[run.id]) == 9600
+    assert fake.received.ended == {}  # Home Assistant has not ended it on its own
+    await run.end_audio()
+    rest = [kind async for kind, _ in events]
+    assert "stt-vad-end" not in rest
+    assert rest[-1] == "run-end"
+    assert fake.received.ended == {run.id: 1}
+    assert fake.received.runs[0]["input"] == {"sample_rate": 16000, "no_vad": True}
+
+
+async def test_a_held_run_is_asked_again_without_no_vad_where_it_is_refused(fake, connected, caplog):
+    fake.behaviour.stt_no_vad = False
+    caplog.set_level(logging.INFO)
+    run = await connected.run("stt", "intent", hold=True)
+    assert [run["input"] for run in fake.received.runs] == [{"sample_rate": 16000}]
+    assert "does not take no_vad" in caplog.text
+    await run.cancel()
+
+
+async def test_a_held_run_refused_for_another_reason_is_not_asked_again(fake, connected):
+    fake.behaviour.refuse = "stt-provider-missing"
+    with pytest.raises(HomeAssistantError) as error:
+        await connected.run("stt", "tts", hold=True)
+    assert error.value.code == "stt-provider-missing"
+    assert fake.received.runs == []
+    assert connected._connection.runs == {}

@@ -38,8 +38,8 @@ audio they read is the same audio that goes to Home Assistant, sent once.
   `~/.config/plasma-assist/credentials.json`, readable by you only (file mode 0600 in a 0700
   folder), written in one step. The service refuses to start when either is readable by others
   (exit status 78; it is not restarted). The token is entered at a prompt that does not echo it,
-  or on standard input, never on the command line. It is never written to the log and never
-  returned by `plasma-assist state`.
+  on standard input or in the settings window, never on the command line. It is never written
+  to the log and never returned by `plasma-assist state`.
 - **Plain HTTP.** `https://` is used as given, with certificate checks always on. `http://` is
   accepted only when every address the name resolves to is on your own network (loopback,
   private, link-local or carrier-grade NAT ranges); this is checked again on every connection,
@@ -47,9 +47,15 @@ audio they read is the same audio that goes to Home Assistant, sent once.
   travels unencrypted on your network.
 - **Nothing runs on request.** The assistant never runs a command for Home Assistant or for a
   request on the bus: the only programs it starts are the fixed PipeWire tools (`pw-record`,
-  `pw-play`, `wpctl`, `pw-dump`) and its overlay. Home Assistant carries out what you ask.
+  `pw-play`, `wpctl`, `pw-dump`), its overlay and its settings window. Home Assistant carries out
+  what you ask.
 - **No root, no listener.** Nothing is installed or run as root. The assistant opens no network
   port; it only connects out to Home Assistant. Other programs talk to it over your session bus
   (`org.bigscreen.Assist`).
+- **The settings interface.** `org.bigscreen.Assist.Local`, on the same session bus, is what the
+  settings window uses: it reads and changes the settings with the same checks as the file, and
+  saves the address and token only after Home Assistant accepted them. Any program of yours can
+  call it, as it can read your files; no method ever returns the token, and the saved token is
+  only sent to the saved address. It refuses to open the window while the session is locked.
 - **Spoken answers** are fetched from Home Assistant's text-to-speech address into a file in
   `$XDG_RUNTIME_DIR/plasma-assist/` (a folder only you can read, in memory), played and removed.

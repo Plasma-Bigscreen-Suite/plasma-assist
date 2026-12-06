@@ -208,16 +208,6 @@ jobs:
           persist-credentials: false
       - name: Install the build dependencies
         run: sh packaging/ci/setup.sh
-      - name: Diagnose the overlay self-test
-        continue-on-error: true
-        run: |
-          apt-get install -y -qq --no-install-recommends gdb >/dev/null
-          cmake -S overlay -B /tmp/diag -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_CXX_FLAGS="-DQT_NO_VERSION_TAGGING -g" >/dev/null
-          cmake --build /tmp/diag >/dev/null
-          env | sort | grep -i -e qt -e xdg -e dbus -e wayland -e display || true
-          QT_QPA_PLATFORM=offscreen /tmp/diag/plasma-assist-overlay --self-test; echo "exit $?"
-          QT_QPA_PLATFORM=offscreen QT_LOGGING_RULES='*.debug=true' /tmp/diag/plasma-assist-overlay --self-test 2>&1 | tail -60
-          QT_QPA_PLATFORM=offscreen gdb -q -batch -ex run -ex bt -ex 'thread apply all bt' --args /tmp/diag/plasma-assist-overlay --self-test 2>&1 | tail -150
       - name: Build the release files
         env:
           CMAKE_GENERATOR: Ninja

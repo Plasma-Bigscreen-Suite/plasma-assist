@@ -13,9 +13,9 @@
 set -eu
 
 [ $# -eq 2 ] || { echo "Usage: verify-package.sh OUT VERSION" >&2; exit 2; }
-out=$(CDPATH= cd -- "$1" && pwd)
+out=$(CDPATH='' cd -- "$1" && pwd)
 version=$2
-root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 user=assist-ci
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/plasma-assist-verify.XXXXXX")
@@ -43,6 +43,8 @@ as_user() {
 }
 
 echo "== install"
+# The single quotes are for the inner shell, which sets umask 002 as on a television.
+# shellcheck disable=SC2016
 output=$(as_user sh -c 'umask 002 && exec sh "$0" "$@"' "$work/source/packaging/install.sh" \
     --wheel "$work/release/plasma_assist-$version-py3-none-any.whl" \
     --overlay "$work/release/plasma-assist-$version-x86_64.tar.gz" 2>&1) || { echo "$output"; exit 1; }

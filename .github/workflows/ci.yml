@@ -188,8 +188,45 @@ jobs:
             coverage combine && coverage xml -o "$CI_COVERAGE_DIR/contract.xml" || exit 1;
             exit $status
 
+  # The release build of every pull request, in the release job's container, then installed from
+  # its files as an ordinary user and started: what a television gets, before it is released.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    env:
+      IMAGE_DIGEST: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      # git before the checkout, so it is a repository: the build exports the committed tree.
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates git >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup.sh
+      - name: Diagnose the overlay self-test
+        continue-on-error: true
+        run: |
+          apt-get install -y -qq --no-install-recommends gdb >/dev/null
+          cmake -S overlay -B /tmp/diag -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_CXX_FLAGS="-DQT_NO_VERSION_TAGGING -g" >/dev/null
+          cmake --build /tmp/diag >/dev/null
+          env | sort | grep -i -e qt -e xdg -e dbus -e wayland -e display || true
+          QT_QPA_PLATFORM=offscreen /tmp/diag/plasma-assist-overlay --self-test; echo "exit $?"
+          QT_QPA_PLATFORM=offscreen QT_LOGGING_RULES='*.debug=true' /tmp/diag/plasma-assist-overlay --self-test 2>&1 | tail -60
+          QT_QPA_PLATFORM=offscreen gdb -q -batch -ex run -ex bt -ex 'thread apply all bt' --args /tmp/diag/plasma-assist-overlay --self-test 2>&1 | tail -150
+      - name: Build the release files
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: sh packaging/ci/build-release.sh 0.0.0 out
+      - name: Install them as a television does, and start them
+        run: sh packaging/ci/verify-package.sh out 0.0.0
+
   report:
-    needs: [python, overlay-lint, overlay-unit, overlay-component, overlay-integration, contract]
+    needs: [python, overlay-lint, overlay-unit, overlay-component, overlay-integration, contract, package]
     if: always()
     permissions:
       contents: read

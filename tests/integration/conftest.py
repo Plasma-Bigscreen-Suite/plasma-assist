@@ -38,6 +38,8 @@ class Harness:
             "XDG_CACHE_HOME": str(tmp_path / "cache"),
             "XDG_STATE_HOME": str(tmp_path / "state"),
             "XDG_RUNTIME_DIR": str(runtime),
+            # The service listens to logind on the system bus: here the private bus stands in.
+            "DBUS_SYSTEM_BUS_ADDRESS": os.environ["DBUS_SESSION_BUS_ADDRESS"],
             "PATH": f"{STUBS}{os.pathsep}{os.environ['PATH']}",
             "PYTHONPATH": f"{ROOT / 'src'}{os.pathsep}{ROOT}",
             "STUB_LOG": str(self.stub_log),

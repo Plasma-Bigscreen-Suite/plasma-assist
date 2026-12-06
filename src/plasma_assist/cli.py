@@ -244,7 +244,9 @@ async def run_service() -> int:
     from .adapters.dbus_api import AlreadyRunning, AssistObject, LocalObject, serve
     from .adapters.homeassistant import Client
     from .adapters.lock import ScreenSaverLock
+    from .adapters.logind import watch_wake
     from .adapters.overlay import OverlayProcess
+    from .adapters.systemd import UpdateUnit
     from .adapters.window import SettingsProcess
     from .local import Local
     from .service import Service
@@ -279,6 +281,7 @@ async def run_service() -> int:
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,
         window=SettingsProcess(settings_program(), on_raise=local.Raise),
+        updates=UpdateUnit(bus, files.data_dir()),
         wake_word=recognisers.wake_word,
         partials=lambda: recognisers.captions(models / recognisers.CAPTIONS.name),
         microphone_present=pipewire.microphone_present,
@@ -298,6 +301,7 @@ async def run_service() -> int:
         loop.add_signal_handler(number, stopping.set)
     connection = asyncio.create_task(ha.serve())
     await service.start()
+    await watch_wake(service.resumed)
     log.info("plasma-assist %s is running", __version__)
     await stopping.wait()
     log.info("stopping")

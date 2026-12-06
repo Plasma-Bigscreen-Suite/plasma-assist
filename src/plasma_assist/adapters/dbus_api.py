@@ -165,6 +165,14 @@ class LocalObject(ServiceInterface):
     async def TestMicrophone(self, on: "b") -> "s":
         return await self._ready().test_microphone(on)
 
+    @method()
+    async def UpdateNow(self) -> "s":
+        return await self._ready().update_now()
+
+    @method()
+    async def SetAutomaticUpdates(self, on: "b") -> "s":
+        return await self._ready().set_automatic_updates(on)
+
     @signal()
     def Raise(self):  # the open window comes to the front
         return None

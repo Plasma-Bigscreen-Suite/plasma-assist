@@ -44,7 +44,7 @@ jobs:
   overlay:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/cpp.yml@feat/cpp-workflow
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
     with:
       name: overlay
       container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
@@ -97,7 +97,7 @@ jobs:
   contract:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/cpp.yml@feat/cpp-workflow
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
     with:
       name: contract
       container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391

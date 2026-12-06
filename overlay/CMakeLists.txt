@@ -31,6 +31,7 @@ add_library(assistcore STATIC
     src/core/assistmodel.cpp
     src/core/appearance.cpp
     src/core/demo.cpp
+    src/core/settingsmodel.cpp
 )
 target_include_directories(assistcore PUBLIC src)
 target_link_libraries(assistcore PUBLIC Qt6::Core Qt6::Gui)
@@ -92,6 +93,24 @@ add_executable(plasma-assist-overlay src/main.cpp)
 target_link_libraries(plasma-assist-overlay PRIVATE assistservice)
 assist_flags(plasma-assist-overlay)
 install(TARGETS plasma-assist-overlay RUNTIME DESTINATION bin)
+
+# The settings window: an ordinary window, a second program, talking to the service over D-Bus only.
+add_library(assistsettings STATIC
+    src/settings/settingsclient.cpp
+    src/settings/look.cpp
+    src/settings/settingsapp.cpp
+)
+target_link_libraries(assistsettings PUBLIC assistservice)
+assist_flags(assistsettings)
+qt_add_resources(assistsettings "settingsviews"
+    PREFIX "/plasma-assist"
+    FILES qml/Settings.qml
+)
+
+add_executable(plasma-assist-settings src/settings_main.cpp)
+target_link_libraries(plasma-assist-settings PRIVATE assistsettings)
+assist_flags(plasma-assist-settings)
+install(TARGETS plasma-assist-settings RUNTIME DESTINATION bin)
 
 if(BUILD_TESTING)
     enable_testing()

@@ -29,8 +29,8 @@ void onSignal(int)
     [[maybe_unused]] const auto written = ::write(signalPipe[1], &byte, 1);
 }
 
-// SIGTERM (systemd stopping the service) and SIGINT quit the event loop, so the program ends
-// through its normal exit path.
+}
+
 void quitOnSignals(QGuiApplication &app)
 {
     ::socketpair(AF_UNIX, SOCK_STREAM, 0, signalPipe);
@@ -46,7 +46,6 @@ void quitOnSignals(QGuiApplication &app)
     action.sa_flags = SA_RESTART;
     sigaction(SIGTERM, &action, nullptr);
     sigaction(SIGINT, &action, nullptr);
-}
 }
 
 std::optional<Options> Options::parse(const QStringList &arguments, QString *error)

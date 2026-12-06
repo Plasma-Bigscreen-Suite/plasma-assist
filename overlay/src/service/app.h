@@ -48,6 +48,10 @@ private:
     std::unique_ptr<QQuickView> m_dot;
 };
 
+// SIGTERM (systemd, or the service closing the settings window) and SIGINT quit the event loop, so
+// the program ends through its normal exit path.
+void quitOnSignals(QGuiApplication &app);
+
 // The whole program after QGuiApplication exists: 0 on a clean exit, 1 when the views cannot be
 // loaded, 2 for a bad command line.
 int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString &root = QStringLiteral("qrc:/plasma-assist/qml/"));

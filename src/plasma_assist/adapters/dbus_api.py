@@ -6,12 +6,19 @@
 settings window (contracts.md, section 3 has Ambient's): the bridge does not forward it.
 dbus-next reads the D-Bus types from the annotations, which are
 strings such as "s": hence the lint exceptions for this file.
+
+Who called: a held turn belongs to the connection that asked for it (service.py). dbus-next does
+not hand a method the message it came in, so a message handler, which the bus runs for every
+message just before the method's task is created, puts the sender in CALLER; the task copies the
+context when it is created, so each `Execute` reads its own sender. The same handler reports the
+connections that close (`NameOwnerChanged` with no new owner).
 """
 
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-from dbus_next import NameFlag, RequestNameReply
+from dbus_next import Message, MessageType, NameFlag, RequestNameReply
 from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError
 from dbus_next.service import PropertyAccess, ServiceInterface, dbus_property, method, signal
@@ -26,6 +33,10 @@ NAME = "org.bigscreen.Assist"
 PATH = "/org/bigscreen/Assist"
 LOCAL = f"{NAME}.Local"
 ERROR = f"{NAME}.Error"
+BUS = "org.freedesktop.DBus"
+GONE_RULE = f"type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged'"
+# The unique bus name of the sender of the Execute call being carried out.
+CALLER: ContextVar[str | None] = ContextVar("caller", default=None)
 
 
 def error_name(code: str) -> str:
@@ -44,6 +55,7 @@ class AssistObject(ServiceInterface):
         self._execute = execute
         self._state = "idle"
         self._streaming = False
+        self._mode = ""
 
     # The interface.
 
@@ -83,6 +95,10 @@ class AssistObject(ServiceInterface):
     def Streaming(self) -> "b":
         return self._streaming
 
+    @dbus_property(access=PropertyAccess.READ)
+    def Mode(self) -> "s":
+        return self._mode
+
     # The service's Publisher.
 
     def state(self, state: str) -> None:
@@ -98,6 +114,11 @@ class AssistObject(ServiceInterface):
         if on != self._streaming:
             self._streaming = on
             self.emit_properties_changed({"Streaming": on})
+
+    def mode(self, mode: str) -> None:
+        if mode != self._mode:
+            self._mode = mode
+            self.emit_properties_changed({"Mode": mode})
 
     def level(self, value: float) -> None:
         self.Level(min(1.0, max(0.0, value)))
@@ -178,9 +199,49 @@ class LocalObject(ServiceInterface):
         return None
 
 
-async def serve(bus: MessageBus, assist: AssistObject, local: LocalObject | None = None) -> None:
+def watch_callers(bus: MessageBus, gone: Callable[[str], None]) -> Callable[[Message], None]:
+    """Set CALLER for every Execute call on PATH, and call `gone` with the unique name of every
+    connection that closes. Returns the handler (to remove it again)."""
+
+    def handler(message: Message) -> None:
+        if message.message_type == MessageType.METHOD_CALL:
+            if message.path == PATH and message.member == "Execute":
+                CALLER.set(message.sender)
+        elif (
+            message.message_type == MessageType.SIGNAL
+            and message.sender == BUS
+            and message.member == "NameOwnerChanged"
+            and message.signature == "sss"
+        ):
+            name, _, new_owner = message.body
+            if name.startswith(":") and not new_owner:
+                gone(name)
+
+    bus.add_message_handler(handler)
+    return handler
+
+
+async def serve(
+    bus: MessageBus,
+    assist: AssistObject,
+    local: LocalObject | None = None,
+    gone: Callable[[str], None] | None = None,
+) -> None:
     """Put `assist` (and `local`) on the bus and take the name, or raise AlreadyRunning. Owning the
-    name is the single-instance lock, so a second service never queues for it."""
+    name is the single-instance lock, so a second service never queues for it. `gone` is called
+    with the unique name of each connection to the bus that closes (see watch_callers)."""
+    if gone is not None:
+        watch_callers(bus, gone)
+        await bus.call(
+            Message(
+                destination=BUS,
+                path="/org/freedesktop/DBus",
+                interface=BUS,
+                member="AddMatch",
+                signature="s",
+                body=[GONE_RULE],
+            )
+        )
     bus.export(PATH, assist)
     if local is not None:
         bus.export(PATH, local)

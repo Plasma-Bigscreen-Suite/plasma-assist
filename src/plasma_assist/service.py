@@ -12,6 +12,11 @@ in the unit tests. The rules, from the plan's decisions:
 - Every session call is followed by `_apply(effects)` in order, then `_reconcile()`.
 - The settings window changes settings through `configure` and `reset_settings`, which check
   every value with the settings file's own rules and apply it at once (no restart).
+- Push-to-talk (the remote's button held): `prepare` opens the microphone when the button goes
+  down and keeps what it hears in memory, so the first word is in the held turn that starts a
+  moment later; it closes again by itself after PREPARE_HOLD. A held turn belongs to the D-Bus
+  connection that asked for it: when that connection goes away without `finish` (the remote's
+  program stopped), the turn finishes as if it had been sent. Either way it ends after `max_hold`.
 - Updates that could not be switched to at night are tried again (by starting the update unit)
   when the computer wakes and when the assistant is idle again, unless automatic updates are off.
 """
@@ -19,6 +24,7 @@ in the unit tests. The rules, from the plan's decisions:
 import asyncio
 import logging
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -48,7 +54,7 @@ from .ports import (
 
 log = logging.getLogger(__name__)
 
-MUTATING = ("activate", "cancel", "set_wake_word", "set_muted")
+MUTATING = ("activate", "toggle", "prepare", "finish", "cancel", "set_wake_word", "set_muted")
 WAKE_BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 # Home Assistant cannot listen for a wake word with this pipeline: stop trying.
 WAKE_UNSUPPORTED = ("wake-engine-missing", "wake-provider-missing")
@@ -59,6 +65,11 @@ MICROPHONE_TEST_HOLD = 2.0
 KEPT_ON_RESET = ("muted",)
 # Idle again with a staged release waiting: at most one update run this often.
 UPDATE_RETRY = 600.0
+# `prepare` keeps the microphone open this long for the turn that the button is about to start; the
+# sound heard meanwhile stays in memory only, and goes to Home Assistant only if a turn starts.
+PREPARE_HOLD = 3.0
+# Bus connections that went away lately: a held turn asked for by one of them finishes at once.
+REMEMBERED_GONE = 64
 
 
 class Service:
@@ -109,6 +120,7 @@ class Service:
         self.started = False
         self._busy = False
         self._published: tuple[str, bool] = ("", False)
+        self._published_mode = ""
         self._streaming = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._timer: asyncio.Task[None] | None = None
@@ -119,6 +131,12 @@ class Service:
         self._update_tried: float | None = None
         self._testing_until: float | None = None
         self._test_task: asyncio.Task[None] | None = None
+        self._prepared_until: float | None = None
+        self._prepare_task: asyncio.Task[None] | None = None
+        self._pressed = PreRoll(bytes_for(PREPARE_HOLD * 1000))
+        self._caller: str | None = None
+        self._holder: str | None = None
+        self._gone: deque[str] = deque(maxlen=REMEMBERED_GONE)
 
         # Audio.
         self._ring = PreRoll(bytes_for(self.settings.preroll_ms))
@@ -159,7 +177,7 @@ class Service:
             await self._quietly(run.cancel())
         self._apply(self.session.cancel(self.clock()))
         await self._close_wake_run()
-        tasks = [self._timer, self._pump, self._test_task, *self._tasks]
+        tasks = [self._timer, self._pump, self._test_task, self._prepare_task, *self._tasks]
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -178,8 +196,9 @@ class Service:
 
     # Commands.
 
-    async def execute(self, raw: str) -> str:
-        """The reply to one `Execute` request. Never raises."""
+    async def execute(self, raw: str, caller: str | None = None) -> str:
+        """The reply to one `Execute` request. Never raises. `caller` is the bus connection that
+        sent it, when known."""
         try:
             request = protocol.parse(raw)
         except Refusal as refusal:
@@ -192,6 +211,7 @@ class Service:
         if self._busy:
             return protocol.error(request.id, "busy", "another command is still being carried out")
         self._busy = True
+        self._caller = caller
         try:
             result = await getattr(self, f"_command_{request.command}")(request.arguments)
             reply = protocol.ok(request.id, result)
@@ -227,8 +247,67 @@ class Service:
         refusal = policy.activation_refusal(self.conditions())
         if refusal is not None:
             raise refusal
-        self._begin_turn(arguments.get("source", "remote"))
+        mode = arguments.get("mode", session.LISTEN)
+        if self._begin_turn(arguments.get("source", "remote"), mode) and mode == session.HOLD:
+            self._holder = self._caller
+            if self._holder is not None and self._holder in self._gone:
+                self.caller_gone(self._holder)
         return {}
+
+    async def _command_toggle(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Idle: the same as activate. Anything else: the same as cancel."""
+        if self.session.state == session.IDLE:
+            await self._command_activate(arguments)
+            return {"action": "activate"}
+        self._apply(self.session.cancel(self.clock()))
+        return {"action": "cancel"}
+
+    async def _command_prepare(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The button went down: open the microphone and keep what it hears, for the turn a hold
+        or a tap starts. Nothing leaves the television unless one does."""
+        if not self.ha.connected:
+            self.ha.poke()
+        refusal = policy.activation_refusal(self.conditions())
+        if refusal is not None:
+            raise refusal
+        if self.session.state != session.IDLE:
+            return {"prepared": False}
+        self._pressed.clear()
+        self._prepared_until = self.clock() + PREPARE_HOLD
+        if self._prepare_task is None:
+            self._prepare_task = asyncio.create_task(self._end_prepare_later())
+        self._reconcile()
+        return {"prepared": True}
+
+    async def _end_prepare_later(self) -> None:
+        while self._prepared_until is not None and self.clock() < self._prepared_until:
+            await self.sleep(self._prepared_until - self.clock())
+        self._prepare_task = None
+        self._prepared_until = None
+        self._pressed.clear()
+        self._reconcile()
+
+    def _end_prepare(self) -> bytes:
+        """Stop keeping sound for a turn; what was kept, oldest first."""
+        task, self._prepare_task = self._prepare_task, None
+        if task is not None:
+            task.cancel()
+        kept = self._pressed.drain() if self._prepared_until is not None else b""
+        self._prepared_until = None
+        return kept
+
+    async def _command_finish(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The button of a held turn was let go."""
+        result, effects = self.session.finish(self.clock())
+        self._apply(effects)
+        return {"finished": result}
+
+    def caller_gone(self, name: str) -> None:
+        """A connection to the bus closed. The held turn it asked for finishes."""
+        self._gone.append(name)
+        if name == self._holder and self.session.holding:
+            log.info("the program holding the turn went away; the turn is sent")
+            self._apply(self.session.finish(self.clock())[1])
 
     async def _command_cancel(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._apply(self.session.cancel(self.clock()))
@@ -236,6 +315,8 @@ class Service:
 
     async def _command_set_muted(self, arguments: dict[str, Any]) -> dict[str, Any]:
         muted = arguments["muted"]
+        if muted:
+            self._end_prepare()
         if muted and self.session.state != session.IDLE:
             self._apply(self.session.cancel(self.clock()))
         self._save(replace(self.settings, muted=muted))
@@ -396,6 +477,7 @@ class Service:
             conversation=self.session.conversation(now),
             partial_transcription=self._partials_engine() is not None,
             last_outcome=self.session.last_outcome,
+            mode=self.session.mode,
         )
         return protocol.state_result(status)
 
@@ -407,6 +489,7 @@ class Service:
         self.locked = locked
         if locked:
             self._end_test()
+            self._end_prepare()
             self._apply(self.session.cancel(self.clock()))
         self.publisher.changed()
         self._reconcile()
@@ -415,9 +498,10 @@ class Service:
 
     # Turns.
 
-    def _begin_turn(self, source: str) -> None:
+    def _begin_turn(self, source: str, mode: str = session.LISTEN) -> bool:
+        """Start a turn unless one is in progress; whether one started."""
         if self.session.state != session.IDLE:
-            return
+            return False
         # A button press while Home Assistant listens for the wake word: that run gives way first,
         # so the two never take audio at the same time.
         wake_task, self._wake_task = self._wake_task, None
@@ -428,17 +512,21 @@ class Service:
         if wake_run is not None:
             self._spawn(self._quietly(wake_run.cancel()))
         self._phrase = self._detector.phrase if source == "wake_word" and self._detector else None
-        self._turn_audio = bytearray()
-        self._apply(self.session.activate(source, self.clock()))
+        # What the microphone heard since the button went down (prepare) belongs to this turn.
+        self._turn_audio = bytearray(self._end_prepare())
+        self._apply(self.session.activate(source, self.clock(), mode))
+        return True
 
     def _apply(self, effects: list[session.Effect]) -> None:
         for effect in effects:
             if isinstance(effect, session.StartRun):
-                self._spawn(self._start_run(effect.turn, effect.conversation_id))
+                self._spawn(self._start_run(effect.turn, effect.conversation_id, effect.hold))
             elif isinstance(effect, session.EndAudio):
                 # Audio ends only after listening, which only the turn's own run can start.
                 assert self._run is not None and self._run_turn == effect.turn
-                self._spawn(self._quietly(self._run.end_audio()))
+                # Audio kept while the run was starting and not sent yet goes before the end.
+                waiting, self._turn_audio = bytes(self._turn_audio), bytearray()
+                self._spawn(self._quietly(self._end_audio(self._run, waiting)))
             elif isinstance(effect, session.CancelRun):
                 if self._run is not None and self._run_turn == effect.turn:
                     run, self._run, self._run_turn = self._run, None, None
@@ -457,13 +545,19 @@ class Service:
                 self.publisher.response(effect.text)
         self._reconcile()
 
+    @staticmethod
+    async def _end_audio(run: PipelineRun, waiting: bytes) -> None:
+        if waiting:
+            await run.send_audio(waiting)
+        await run.end_audio()
+
     async def _quietly(self, work: Awaitable[None]) -> None:
         try:
             await work
         except Exception as error:  # the run is over anyway; nothing more to do with it
             log.info("ending a run: %s", type(error).__name__)
 
-    async def _start_run(self, turn: int, conversation_id: str | None) -> None:
+    async def _start_run(self, turn: int, conversation_id: str | None, hold: bool = False) -> None:
         end_stage = "tts" if self.settings.tts else "intent"
         try:
             run = await self.ha.run(
@@ -472,6 +566,7 @@ class Service:
                 pipeline=self.settings.pipeline,
                 conversation_id=conversation_id,
                 wake_word_phrase=self._phrase,
+                hold=hold,
             )
         except Exception as error:
             if self.session.turn == turn:
@@ -515,10 +610,16 @@ class Service:
     def _reconcile(self) -> None:
         state = self.session.state
         conditions = self.conditions()
-        wanted = policy.capture_wanted(conditions, active=state != session.IDLE or self.testing)
+        active = state != session.IDLE or self.testing or self._prepared_until is not None
+        wanted = policy.capture_wanted(conditions, active=active)
         if wanted != self.capture.running and self._capturing is None:
             self._capturing = asyncio.create_task(self._set_capture(wanted))
         streaming = self.session.streaming or (self._wake_ready and state == session.IDLE)
+        # The mode first, so a watcher of State already knows how the new turn listens.
+        mode = self.session.mode or ""
+        if mode != self._published_mode:
+            self._published_mode = mode
+            self.publisher.mode(mode)
         if (state, streaming) != self._published:
             if state != self._published[0]:
                 self.publisher.state(state)
@@ -604,9 +705,12 @@ class Service:
             if reading is not None:
                 self.publisher.level(reading)
         if state == session.IDLE:
+            if self._prepared_until is not None:
+                self._pressed.push(chunk)
             await self._idle_audio(chunk, now)
         elif state == session.WAKE:
-            self._turn_audio.extend(chunk)
+            if self.session.collecting:
+                self._turn_audio.extend(chunk)
         elif state == session.LISTENING and self.session.streaming:
             run = self._run
             # Streaming means the run started, and only the turn's own run can start it.

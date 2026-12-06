@@ -8,6 +8,13 @@ carry out, in order. `deadline` says when `tick` has to be called next.
 The one rule that matters most is here: a turn asks Home Assistant for at most one pipeline run,
 and ends the audio of that run at most once, whatever arrives in whatever order. So what was said
 is sent once, and acted on once.
+
+A turn listens in one of two modes. `listen` (the default) ends when Home Assistant hears the end
+of speech, or after `listen_timeout`. `hold` is push-to-talk: the turn takes audio for as long as
+the remote's button is held, with no end-of-speech detection, and `finish` (the button let go)
+ends the audio and lets Home Assistant answer. A held turn asks Home Assistant for its run only
+once it has been held for MIN_HOLD, so a brush of the button sends nothing; one finished sooner is
+cancelled. It ends by itself after `max_hold`, as if `finish` had come.
 """
 
 from dataclasses import dataclass, field
@@ -38,6 +45,10 @@ SPEECH_QUIET = 0.75
 PLAYBACK_MAX = 120.0
 # Home Assistant's answer when another device already took this wake-up: not an error to show.
 DUPLICATE = "duplicate_wake_up_detected"
+# A held turn let go sooner than this after it began was a brush of the button: nothing is sent.
+MIN_HOLD = 0.3
+HOLD = "hold"
+LISTEN = "listen"
 
 
 # Effects: what the service does for the session.
@@ -47,6 +58,8 @@ class StartRun:
 
     turn: int
     conversation_id: str | None
+    # Push-to-talk: Home Assistant must not end the audio when it hears silence.
+    hold: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,9 @@ class _Turn:
     playing: bool = False
     answer: str = ""
     follow_up: bool = False
+    held: bool = False
+    since: float = 0.0
+    released: bool = False
 
 
 @dataclass
@@ -139,6 +155,26 @@ class Session:
         turn = self._turn
         return bool(turn and turn.run_started and not turn.audio_ended and self.state == LISTENING)
 
+    @property
+    def mode(self) -> str | None:
+        """How the turn in progress listens (`listen` or `hold`), or None when idle."""
+        turn = self._turn
+        if turn is None:
+            return None
+        return HOLD if turn.held else LISTEN
+
+    @property
+    def holding(self) -> bool:
+        """Whether a held turn still takes audio: its button has not been let go."""
+        turn = self._turn
+        return bool(turn and turn.held and not turn.released and self.state in (WAKE, LISTENING))
+
+    @property
+    def collecting(self) -> bool:
+        """Whether captured audio is kept for a run that has not started yet."""
+        turn = self._turn
+        return self.state == WAKE and turn is not None and not turn.released
+
     def conversation(self, now: float) -> bool:
         """Whether the next turn continues the last conversation."""
         return self.conversation_id is not None and now < self.conversation_until
@@ -149,12 +185,24 @@ class Session:
 
     # Inputs.
 
-    def activate(self, source: str, now: float) -> list[Effect]:
+    def activate(self, source: str, now: float, mode: str = LISTEN) -> list[Effect]:
         """The remote, the command line, Home Assistant or the local wake word asks for a turn.
         A turn in progress is left alone: activating twice does not start a second run."""
         if self.state != IDLE:
             return []
-        return self._begin(source, now)
+        return self._begin(source, now, held=mode == HOLD)
+
+    def finish(self, now: float) -> tuple[str, list[Effect]]:
+        """The button of a held turn was let go: what was heard is sent, and Home Assistant
+        answers. "sent"; "too_short" when it was held less than MIN_HOLD (then the turn is
+        cancelled and nothing was sent); "nothing" when no turn is held."""
+        turn = self._turn
+        if turn is None or not self.holding:
+            return "nothing", []
+        assert turn is not None
+        if now - turn.since < MIN_HOLD:
+            return "too_short", self._finish(now, follow_up=False, outcome="cancelled")
+        return "sent", self._release(now)
 
     def heard_by_home_assistant(self, now: float) -> list[Effect]:
         """Home Assistant detected the wake word in the run that was streaming all along: that run
@@ -184,10 +232,15 @@ class Session:
             if update.handler_id is None:
                 # A run that cannot take audio is of no use to a voice turn.
                 return self._fail("unknown", now)
-            self._enter(LISTENING, now + self.settings.listen_timeout)
-            return []
+            if not turn.held:
+                self._enter(LISTENING, now + self.settings.listen_timeout)
+                return []
+            self._enter(LISTENING, max(now, turn.since + self.settings.max_hold))
+            # Let go while Home Assistant was starting the run: what was kept goes, then the end.
+            return self._end_audio(now) if turn.released else []
         if isinstance(update, events.SpeechEnded):
-            return self._end_audio(now) if self.state == LISTENING else []
+            # A held turn listens until the button is let go, whatever pause Home Assistant hears.
+            return self._end_audio(now) if self.state == LISTENING and not self.holding else []
         if isinstance(update, events.Transcript):
             effects = self._end_audio(now) if self.state == LISTENING else []
             return [*effects, Caption(update.text, True)]
@@ -244,11 +297,15 @@ class Session:
         if self.deadline is None or now < self.deadline:
             return []
         if self.state == WAKE:
+            turn = self._turn
+            if turn is not None and not turn.run_requested:
+                # Held for MIN_HOLD: not a brush, so Home Assistant is asked for the run now.
+                return self._request_run(now)
             return self._fail("timeout", now)
         if self.state == LISTENING:
-            # The person kept talking, or the room is loud: what was heard so far is the command.
-            effects = self._end_audio(now)
-            return effects
+            # The person kept talking, the room is loud, or the button was held for max_hold:
+            # what was heard so far is the command.
+            return self._release(now)
         if self.state == ERROR:
             return self._finish(now, follow_up=False, outcome="error")
         if self.state in (RESPONDING, EXECUTING) and self._turn and self._turn.run_ended:
@@ -259,14 +316,33 @@ class Session:
 
     # Inside.
 
-    def _begin(self, source: str, now: float) -> list[Effect]:
+    def _begin(self, source: str, now: float, held: bool = False) -> list[Effect]:
         self.turns += 1
-        self._turn = _Turn(self.turns, source, run_requested=True)
-        conversation = self.conversation_id if self.conversation(now) else None
+        self._turn = _Turn(self.turns, source, held=held, since=now)
         effects: list[Effect] = [Duck()] if self.settings.ducking else []
-        effects.append(StartRun(self.turns, conversation))
+        if held:
+            # The audio is kept here until the button has been held for MIN_HOLD.
+            self._enter(WAKE, now + MIN_HOLD)
+            return effects
+        return [*effects, *self._request_run(now)]
+
+    def _request_run(self, now: float) -> list[Effect]:
+        turn = self._turn
+        assert turn is not None
+        turn.run_requested = True
+        conversation = self.conversation_id if self.conversation(now) else None
         self._enter(WAKE, now + START_TIMEOUT)
-        return effects
+        return [StartRun(turn.number, conversation, hold=turn.held)]
+
+    def _release(self, now: float) -> list[Effect]:
+        """The end of the audio of a turn that listens (or of a held one in any state)."""
+        turn = self._turn
+        assert turn is not None
+        turn.released = True
+        if self.state == LISTENING:
+            return self._end_audio(now)
+        # Still waiting for the run: the audio kept so far is sent once it starts, then the end.
+        return [] if turn.run_requested else self._request_run(now)
 
     def _enter(self, state: str, deadline: float | None) -> None:
         self.state = state
@@ -325,9 +401,8 @@ class Session:
             # Home Assistant asked a question back: listen again, in the same conversation. The
             # other programs stay ducked, so the new turn does not duck them a second time.
             self.turns += 1
-            self._turn = _Turn(self.turns, "follow_up", run_requested=True)
-            self._enter(WAKE, now + START_TIMEOUT)
-            return [*effects, StartRun(self.turns, self.conversation_id)]
+            self._turn = _Turn(self.turns, "follow_up", since=now)
+            return [*effects, *self._request_run(now)]
         if self.settings.ducking:
             effects.append(Unduck())
         return effects

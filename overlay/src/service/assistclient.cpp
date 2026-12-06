@@ -65,6 +65,11 @@ void AssistClient::onPropertiesChanged(const QString &interface, const QVariantM
 void AssistClient::apply(const QVariantMap &properties)
 {
     // Values of another D-Bus type than the contract's are ignored, not converted.
+    // Before State, so a new turn is shown held from its first frame.
+    const QVariant mode = properties.value(QStringLiteral("Mode"));
+    if (mode.typeId() == QMetaType::QString) {
+        m_model->setMode(mode.toString());
+    }
     const QVariant state = properties.value(QStringLiteral("State"));
     if (state.typeId() == QMetaType::QString) {
         m_model->setState(state.toString());

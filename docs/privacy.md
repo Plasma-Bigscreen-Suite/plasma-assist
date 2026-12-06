@@ -13,6 +13,15 @@ a cloud) is set up in Home Assistant, not here.
 | Local | `wake_word_enabled: true`, `wake_word_mode: "local"` | Nothing, until the wake word is detected on the television. Then one turn: audio from `wake_word_lead_ms` (200 ms) before the detection until you stop speaking. |
 | Home Assistant | `wake_word_enabled: true`, `wake_word_mode: "home_assistant"` | Everything, continuously, while the assistant is idle: Home Assistant listens for the wake word. A small microphone dot stays in the bottom-right corner for as long as audio is being sent. |
 
+**The remote's assistant button.** When the button goes down, the remote sends `prepare`: the
+microphone opens and what it hears is kept in memory only, for at most 3 seconds, until the
+remote says whether it was a press or a hold. Nothing leaves the television unless a turn then
+starts; otherwise the microphone closes again (in the Off mode) and the sound is forgotten. A
+press starts an ordinary turn: audio from the moment the button went down until you stop
+speaking. A hold (push-to-talk) streams audio from the moment the button went down until you
+let go of it, and only once it has been held for 0.3 s: a brush sends nothing. A hold never
+streams longer than `max_hold` (30 s), and stops when the remote's program goes away.
+
 In local mode the microphone is open while the assistant is idle, and the last `preroll_ms`
 (1.5 s) of audio is kept in memory only, so the detector can look back. It is overwritten all the
 time and never written anywhere. The detector is a small model that runs on the television

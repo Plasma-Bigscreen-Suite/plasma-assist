@@ -30,6 +30,9 @@ ERROR_CODES = (
 
 SOURCES = ("remote", "wake_word", "home_assistant", "cli")
 WAKE_WORD_MODES = ("local", "home_assistant", "off")
+# How a turn listens: until Home Assistant hears the end of speech, or for as long as a button is
+# held (until `finish`).
+MODES = ("listen", "hold")
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,10 @@ class Argument:
 
 
 COMMANDS: dict[str, dict[str, Argument]] = {
-    "activate": {"source": Argument(str, choices=SOURCES)},
+    "activate": {"source": Argument(str, choices=SOURCES), "mode": Argument(str, choices=MODES)},
+    "toggle": {"source": Argument(str, choices=SOURCES)},
+    "prepare": {},
+    "finish": {},
     "cancel": {},
     "set_wake_word": {
         "enabled": Argument(bool, required=True),
@@ -177,13 +183,15 @@ class Status:
     conversation: bool
     partial_transcription: bool
     last_outcome: str | None = None
+    mode: str | None = None
 
 
 def capabilities(status: Status) -> list[str]:
-    """The commands this build accepts right now. `activate` only when a turn could start."""
-    names = ["cancel", "get_state", "set_muted", "set_wake_word"]
+    """The commands this build accepts right now. `activate`, `prepare` and `toggle` only when a
+    turn could start; `finish` always (it does nothing when no turn is held)."""
+    names = ["cancel", "finish", "get_state", "set_muted", "set_wake_word"]
     if status.configured and status.microphone_available:
-        names.insert(0, "activate")
+        names[:0] = ["activate", "prepare", "toggle"]
     return names
 
 
@@ -203,4 +211,5 @@ def state_result(status: Status) -> dict[str, Any]:
         "conversation": status.conversation,
         "partial_transcription": status.partial_transcription,
         "last_outcome": status.last_outcome,
+        "mode": status.mode,
     }

@@ -25,6 +25,7 @@ void AssistModel::setState(const QString &state)
     const bool wasVisible = visible();
     const bool wasListening = listening();
     const bool wasDot = dotVisible();
+    const bool wasHeld = held();
     m_state = next;
     if (next == QLatin1String("wake")) {
         // A new turn: nothing of the last one stays on screen.
@@ -44,6 +45,33 @@ void AssistModel::setState(const QString &state)
     }
     if (wasDot != dotVisible()) {
         Q_EMIT dotVisibleChanged();
+    }
+    if (wasHeld != held()) {
+        Q_EMIT heldChanged();
+    }
+}
+
+bool AssistModel::held() const
+{
+    return m_mode == QLatin1String("hold") && (m_state == QLatin1String("wake") || m_state == QLatin1String("listening"));
+}
+
+QString AssistModel::prompt() const
+{
+    return held() ? QStringLiteral("Listening while you hold\u2026") : QString();
+}
+
+void AssistModel::setMode(const QString &mode)
+{
+    const QString next = mode == QLatin1String("listen") || mode == QLatin1String("hold") ? mode : QString();
+    if (next == m_mode) {
+        return;
+    }
+    const bool wasHeld = held();
+    m_mode = next;
+    Q_EMIT modeChanged();
+    if (wasHeld != held()) {
+        Q_EMIT heldChanged();
     }
 }
 
@@ -112,6 +140,7 @@ void AssistModel::setConnected(bool connected)
     if (!connected) {
         // The service went away: show nothing rather than a state nobody updates.
         setState(QStringLiteral("idle"));
+        setMode(QString());
         setStreaming(false);
         setTranscript(QString(), false);
         setResponse(QString());

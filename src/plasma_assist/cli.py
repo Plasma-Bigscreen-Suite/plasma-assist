@@ -38,6 +38,7 @@ def parser() -> argparse.ArgumentParser:
     commands = top.add_subparsers(dest="command", required=True, metavar="COMMAND")
     commands.add_parser("activate", help="start listening")
     commands.add_parser("cancel", help="stop listening or speaking")
+    commands.add_parser("toggle", help="start listening when idle, else stop (as a press of the button)")
     commands.add_parser("state", help="print the state as JSON")
     commands.add_parser("mute", help="close the microphone")
     commands.add_parser("unmute", help="open the microphone again")
@@ -57,8 +58,8 @@ def parser() -> argparse.ArgumentParser:
 
 def request_for(arguments: argparse.Namespace) -> dict[str, Any]:
     command = arguments.command
-    if command == "activate":
-        return {"command": "activate", "source": "cli"}
+    if command in ("activate", "toggle"):
+        return {"command": command, "source": "cli"}
     if command == "state":
         return {"command": "get_state"}
     if command in ("mute", "unmute"):
@@ -241,7 +242,7 @@ async def run_service() -> int:
     from dbus_next.aio import MessageBus
 
     from .adapters import pipewire
-    from .adapters.dbus_api import AlreadyRunning, AssistObject, LocalObject, serve
+    from .adapters.dbus_api import CALLER, AlreadyRunning, AssistObject, LocalObject, serve
     from .adapters.homeassistant import Client
     from .adapters.lock import ScreenSaverLock
     from .adapters.logind import watch_wake
@@ -258,13 +259,17 @@ async def run_service() -> int:
     holder: list[Service] = []
 
     async def execute(request: str) -> str:
-        return await holder[0].execute(request)
+        return await holder[0].execute(request, CALLER.get())
+
+    def gone(name: str) -> None:
+        if holder:
+            holder[0].caller_gone(name)
 
     assist = AssistObject(__version__, execute)
     local = LocalObject()
     try:
         # The name first: it is the single-instance lock, and the bridge looks for it.
-        await serve(bus, assist, local)
+        await serve(bus, assist, local, gone)
     except AlreadyRunning as error:
         log.error("%s", error)
         bus.disconnect()

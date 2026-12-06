@@ -49,7 +49,9 @@ const RowSpec Rows[] = {
     {2, "microphone", "Device", "choice", "Which microphone the assistant listens with"},
     {2, "test_microphone", "Test microphone", "hold", "Hold OK and speak; nothing is recorded or sent anywhere"},
     {2, "try", "Try it now", "action", "Listens now, as the assistant button of the remote does"},
+    {3, "remote_button", "Assistant button", "info", "Press: listen, or stop. Hold to talk: it listens until you let go"},
     {3, "listen_timeout", "Wait for speech", "number", "How long to wait for you to start and finish speaking"},
+    {3, "max_hold", "Longest hold", "number", "Holding the button longer sends what was heard and answers"},
     {3, "response_timeout", "Wait for the answer", "number", "How long to wait for each step of the answer"},
     {3, "conversation_window", "Follow-up time", "number", "After an answer, the next question continues it"},
     {3, "ducking", "Turn other sound down", "switch", "Lowers other programs while the assistant listens and speaks"},
@@ -79,10 +81,13 @@ struct NumberSpec {
     Unit unit;
 };
 
+// One number per line (clang-format would pack ten of them into columns).
+// clang-format off
 const NumberSpec Numbers[] = {
     {"wake_word_lead_ms", 0, 1000, 50, true, Unit::Milliseconds},
     {"preroll_ms", 200, 5000, 100, true, Unit::Seconds},
     {"listen_timeout", 3, 60, 1, false, Unit::WholeSeconds},
+    {"max_hold", 5, 60, 5, false, Unit::WholeSeconds},
     {"response_timeout", 5, 120, 5, false, Unit::WholeSeconds},
     {"conversation_window", 0, 900, 15, false, Unit::Duration},
     {"ducking_level", 0, 1, 0.05, false, Unit::Percent},
@@ -90,6 +95,7 @@ const NumberSpec Numbers[] = {
     {"text_scale", 0.5, 2, 0.05, false, Unit::Percent},
     {"overscan", 0, 0.15, 0.005, false, Unit::FinePercent},
 };
+// clang-format on
 
 const NumberSpec *number(const QString &key)
 {
@@ -356,6 +362,9 @@ QString SettingsModel::display(const QString &key) const
     if (key == QLatin1String("test_connection")) {
         // The version of the Home Assistant it is connected to.
         return m_state.value(u"home_assistant"_s)[u"connected"_s].toBool() ? m_homeAssistant.value(u"version"_s).toString() : QString();
+    }
+    if (key == QLatin1String("remote_button")) {
+        return u"Press or hold"_s;
     }
     const QStringList updates{u"installed"_s, u"staged"_s, u"last_check"_s, u"automatic_updates"_s};
     return updates.contains(key) ? updateText(key) : label(key, value(key));

@@ -28,6 +28,7 @@ QJsonObject defaults()
         {u"overscan"_s, 0.05},
         {u"captions"_s, true},
         {u"listen_timeout"_s, 15.0},
+        {u"max_hold"_s, 30.0},
         {u"response_timeout"_s, 30.0},
         {u"conversation_window"_s, 300.0},
         {u"pipeline"_s, QJsonValue::Null},
@@ -184,7 +185,7 @@ private Q_SLOTS:
     void everyRowIsInTheLayout()
     {
         const QList<QVariantMap> rows = SettingsModel::layout();
-        QCOMPARE(rows.size(), 31);
+        QCOMPARE(rows.size(), 33);
         SettingsModel model;
         QCOMPARE(model.sections().size(), 6);
         for (const QVariant &section : model.sections()) {
@@ -363,12 +364,13 @@ private Q_SLOTS:
         QTest::addColumn<double>("number");
         QTest::addColumn<QString>("shown");
         QTest::newRow("seconds") << 1 << 3 << "preroll_ms" << 1500.0 << "1.5 s";
-        QTest::newRow("whole seconds") << 3 << 0 << "listen_timeout" << 15.0 << "15 s";
-        QTest::newRow("percent") << 3 << 4 << "ducking_level" << 0.3 << "30 %";
-        QTest::newRow("off") << 3 << 2 << "conversation_window" << 0.0 << "Off";
-        QTest::newRow("minutes") << 3 << 2 << "conversation_window" << 300.0 << "5 min";
-        QTest::newRow("under a minute") << 3 << 2 << "conversation_window" << 45.0 << "45 s";
-        QTest::newRow("minutes and seconds") << 3 << 2 << "conversation_window" << 75.0 << "1 min 15 s";
+        QTest::newRow("whole seconds") << 3 << 1 << "listen_timeout" << 15.0 << "15 s";
+        QTest::newRow("longest hold") << 3 << 2 << "max_hold" << 30.0 << "30 s";
+        QTest::newRow("percent") << 3 << 6 << "ducking_level" << 0.3 << "30 %";
+        QTest::newRow("off") << 3 << 4 << "conversation_window" << 0.0 << "Off";
+        QTest::newRow("minutes") << 3 << 4 << "conversation_window" << 300.0 << "5 min";
+        QTest::newRow("under a minute") << 3 << 4 << "conversation_window" << 45.0 << "45 s";
+        QTest::newRow("minutes and seconds") << 3 << 4 << "conversation_window" << 75.0 << "1 min 15 s";
     }
 
     void numbersAreShownInTheirUnits()
@@ -381,6 +383,24 @@ private Q_SLOTS:
         Harness h(snapshot({{key, number}}));
         h.go(section, row);
         QCOMPARE(h.value(), shown);
+    }
+
+    void theAssistantButtonIsExplainedAndTheLongestHoldSteps()
+    {
+        Harness h;
+        h.go(3, 0);
+        QCOMPARE(h.model.sections().at(3).toMap().value(u"title"_s).toString(), u"Listening"_s);
+        QCOMPARE(h.row().value(u"kind"_s).toString(), u"info"_s);
+        QCOMPARE(h.row().value(u"label"_s).toString(), u"Assistant button"_s);
+        QCOMPARE(h.value(), u"Press or hold"_s);
+        QVERIFY(h.row().value(u"hint"_s).toString().contains(u"Hold to talk"_s));
+        QVERIFY(h.model.key(Qt::Key_Return));
+        QVERIFY(h.sent.isEmpty());
+        h.keys({Qt::Key_Down, Qt::Key_Down});
+        QCOMPARE(h.row().value(u"label"_s).toString(), u"Longest hold"_s);
+        h.model.key(Qt::Key_Right);
+        QCOMPARE(h.value(), u"35 s"_s);
+        QTRY_COMPARE(h.configured().value(u"max_hold"_s).toDouble(), 35.0);
     }
 
     void aMissingNumberShowsNothing()

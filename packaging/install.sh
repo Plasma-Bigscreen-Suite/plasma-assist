@@ -38,6 +38,9 @@ done
 data=${XDG_DATA_HOME:-$HOME/.local/share}/plasma-assist
 config=${XDG_CONFIG_HOME:-$HOME/.config}/plasma-assist
 releases=$data/releases
+case "$data" in
+    *'|'*|*'&'*|*'\'*) echo "Cannot install under $data" >&2; exit 1 ;;
+esac
 
 command -v python3 >/dev/null 2>&1 || { echo "install.sh needs python3" >&2; exit 1; }
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
@@ -119,6 +122,14 @@ else
         rm -f "$staging/bin/plasma-assist-settings"
         echo "The settings window does not run here; use plasma-assist setup and the settings file."
     fi
+
+    # pip and uv write the venv's own Python into its scripts' first lines: the staging folder's,
+    # which is renamed below. Point them at the release's, or no script runs after the switch.
+    for script in "$staging"/venv/bin/*; do
+        if [ -f "$script" ] && [ ! -L "$script" ] && grep -qsIF "$staging/venv/" "$script"; then
+            sed -i "s|$staging/venv/|$release/venv/|g" "$script"
+        fi
+    done
 
     mkdir -p "$staging/share/plasma-assist"
     cp -R "$source_dir/packaging" "$staging/share/plasma-assist/packaging"

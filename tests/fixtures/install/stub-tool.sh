@@ -3,7 +3,9 @@
 # acts just enough for the scripts to go on. Copied under each tool's name.
 #
 #   python3 -c ...            exits STUB_PYTHON_EXIT (the version check)
-#   python3 -m venv DIR       makes DIR/bin with pip, python and plasma-assist stand-ins
+#   python3 -m venv DIR       makes DIR/bin with pip, python and plasma-assist stand-ins; each
+#                             names DIR/bin/python on its second line, as pip's scripts name the
+#                             venv's Python in their first
 #   uv venv ... DIR           the same
 #   pip / uv pip install X    fails when X has extras and STUB_EXTRAS_FAIL is set, or always
 #                             when STUB_PIP_FAIL is set
@@ -20,9 +22,10 @@ echo "$tool $*" >> "$STUB_LOG"
 make_venv() {
     mkdir -p "$1/bin"
     for name in pip python plasma-assist; do
-        cp "$0" "$1/bin/$name"
+        { head -n 1 "$0"; echo "# interpreter: $1/bin/python"; tail -n +2 "$0"; } > "$1/bin/$name"
         chmod +x "$1/bin/$name"
     done
+    ln -s /nonexistent/python3 "$1/bin/python3"
 }
 
 pip_install() {

@@ -17,7 +17,8 @@ VERSION = "0.1.0"
 STUBBED = ("python3", "uv", "systemctl", "cmake", "curl", "update-desktop-database", "xdg-mime")
 BASIC = (
     "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir",
-    "mktemp", "tar", "gzip", "chmod", "cat", "sha256sum", "printf", "echo", "env", "true", "touch",
+    "mktemp", "tar", "gzip", "chmod", "cat", "sha256sum", "printf", "echo", "env", "true", "touch", "tail",
+    "find",
 )  # fmt: skip
 UNITS = ("plasma-assist.service", "plasma-assist-update.service", "plasma-assist-update.timer")
 
@@ -113,6 +114,7 @@ def test_fresh_install_lays_out_the_tree_and_enables_the_timer(home):
         f"releases/{VERSION}/venv/bin",
         f"releases/{VERSION}/venv/bin/pip",
         f"releases/{VERSION}/venv/bin/python",
+        f"releases/{VERSION}/venv/bin/python3",
         f"releases/{VERSION}/venv/bin/plasma-assist",
         f"releases/{VERSION}/share",
         f"releases/{VERSION}/share/plasma-assist",
@@ -281,6 +283,17 @@ def test_a_failed_build_installs_voice_only(home):
     assert not (home.release() / "bin").exists()
     assert "works by voice without visuals" in result.stdout
     assert not any(call.startswith("cmake --build") for call in home.calls())
+
+
+def test_the_scripts_name_the_release_not_the_staging_folder(home):
+    home.install()
+    release = home.release()
+    for name in ("plasma-assist", "pip", "python"):
+        assert f"# interpreter: {release}/venv/bin/python\n" in (release / "venv/bin" / name).read_text()
+    assert ".new" not in "".join(
+        path.read_text() for path in (release / "venv/bin").iterdir() if not path.is_symlink()
+    )
+    assert os.readlink(release / "venv/bin/python3") == "/nonexistent/python3"
 
 
 def test_running_it_again_reports_already_installed_and_keeps_the_settings(home):

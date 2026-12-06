@@ -316,3 +316,85 @@ def test_the_bad_list_is_kept_with_other_versions(world):
     (world.data / "state" / "bad-versions").write_text("v0.1.5\n")
     assert world.run() == "updated"
     assert world.bad() == "v0.1.5\n"
+
+
+# What the last run did, for the settings window and for the runs after it.
+
+NOW = 1_765_000_000.0
+
+
+def status(world) -> dict:
+    return update.status(world.data)
+
+
+def test_nothing_known_before_the_first_run(world):
+    assert status(world) == {"staged": None, "checked": None, "result": None, "message": None}
+    (world.data / "state").mkdir()
+    (world.data / "state" / "update.json").write_text("{not json")
+    assert status(world)["staged"] is None
+    (world.data / "state" / "update.json").write_text("[]")
+    assert status(world)["result"] is None
+
+
+def test_a_deferred_release_is_remembered_until_it_is_switched_to(world):
+    world.states = ["listening"] * 1000
+    assert world.run(idle_wait=10, clock=lambda: NOW) == "deferred"
+    assert status(world) == {
+        "staged": {"version": "0.2.0", "reason": "busy"},
+        "checked": "2025-12-06T05:46:40+00:00",
+        "result": "deferred",
+        "message": "The assistant was busy; 0.2.0 is staged and is switched to on the next run.",
+    }
+    world.states = []
+    assert world.run(clock=lambda: NOW + 60) == "updated"
+    assert status(world)["staged"] is None
+    assert status(world)["result"] == "updated"
+    assert status(world)["checked"] == "2025-12-06T05:47:40+00:00"
+
+
+def test_offline_a_staged_release_is_still_switched_to(world):
+    world.states = ["listening"] * 1000
+    world.run(idle_wait=0)
+    world.page = None
+    world.states = []
+    assert world.run() == "updated"
+    assert world.current() == "0.2.0"
+    assert "Cannot reach the release page; switching to the staged 0.2.0." in world.said
+    assert status(world)["staged"] is None
+
+
+def test_offline_with_nothing_staged_is_recorded(world):
+    world.page = None
+    with pytest.raises(UpdateError):
+        world.run()
+    assert status(world)["result"] == "failed"
+    assert status(world)["message"] == "cannot reach the release page (OSError)"
+    assert status(world)["staged"] is None
+
+
+def test_a_staged_release_that_could_not_be_switched_to_waits(world):
+    world.unit = False
+    with pytest.raises(UpdateError):
+        world.run()
+    assert status(world)["staged"] == {"version": "0.2.0", "reason": "failed"}
+    assert status(world)["result"] == "failed"
+
+
+def test_a_bad_or_older_staged_release_is_not_waiting(world):
+    world.unhealthy = {"0.2.0"}
+    with pytest.raises(UpdateError):
+        world.run(health_wait=1)
+    assert status(world)["staged"] is None
+    assert world.run() == "skipped-bad"
+    assert status(world)["result"] == "skipped-bad" and status(world)["staged"] is None
+    # Offline, the bad one is not switched to either.
+    world.page = None
+    with pytest.raises(UpdateError, match="cannot reach"):
+        world.run()
+
+
+def test_current_is_recorded(tmp_path):
+    world = World(tmp_path, latest="v0.1.0")
+    assert world.run() == "current"
+    assert status(world)["result"] == "current"
+    assert status(world)["message"] == "Plasma Assist 0.1.0 is the latest release."

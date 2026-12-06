@@ -5,14 +5,22 @@ against its SHA256SUMS, and stage it beside the running release with the release
 Switch to it only while the assistant is idle; restart the service and wait until it reports the
 new version. When it does not, switch back, remember the version as bad and never try it again.
 
+A release that is staged but not switched to (the assistant was busy, or the switch failed before
+it started) is remembered in state/update.json with what the last run did. The next run switches to
+it, even without the network; the service starts a run after the session starts, after the
+computer wakes and when the assistant is idle again (see service.py), so it waits for no night.
+
 Every side effect is passed in, so the steps can be tested without a network or a service.
 """
 
+import datetime
 import hashlib
+import json
 import os
 import shutil
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -24,6 +32,7 @@ LATEST = f"https://github.com/{REPOSITORY}/releases/latest"
 DOWNLOAD = f"https://github.com/{REPOSITORY}/releases/download"
 UNIT = "plasma-assist.service"
 POLL = 5.0
+STATUS = Path("state") / "update.json"
 
 
 class UpdateError(Exception):
@@ -65,25 +74,94 @@ def run(
     say: Callable[[str], None],
     idle_wait: float = 1800.0,
     health_wait: float = 30.0,
+    clock: Callable[[], float] = time.time,
 ) -> str:
     """ "current", "updated", "deferred" or "skipped-bad". Raises UpdateError, after going back to
-    the old release when the new one was switched to and is unhealthy.
+    the old release when the new one was switched to and is unhealthy. What happened is recorded
+    for status().
 
     `call` sends one request to the service and returns its reply, or None when nothing answers."""
+    said: list[str] = []
+    staged: list[str] = []  # the version staged and not switched to, once known
+
+    def tell(text: str) -> None:
+        said.append(text)
+        say(text)
+
+    def record(result: str, message: str, reason: str | None) -> None:
+        checked = datetime.datetime.fromtimestamp(clock(), datetime.UTC).isoformat(timespec="seconds")
+        waiting = {"version": staged[0], "reason": reason} if staged and reason else None
+        path = data / STATUS
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps({"staged": waiting, "checked": checked, "result": result, "message": message})
+        path.with_suffix(".tmp").write_text(text + "\n")
+        path.with_suffix(".tmp").replace(path)
+
+    previous = status(data)["staged"]
+    try:
+        result = _run(installed, latest, fetch, runner, call, data, sleep, tell, idle_wait, health_wait,
+                      previous, staged)  # fmt: skip
+    except UpdateError as error:
+        record("failed", str(error), "failed")
+        raise
+    record(result, said[-1], "busy" if result == "deferred" else None)
+    return result
+
+
+def status(data: Path) -> dict[str, Any]:
+    """What the last run did: {"staged": {"version", "reason": "busy" or "failed"} or None,
+    "checked": ISO time, "result", "message"}; None for what is not known."""
+    known: dict[str, Any] = {"staged": None, "checked": None, "result": None, "message": None}
+    try:
+        saved = json.loads((data / STATUS).read_text())
+    except (OSError, ValueError):
+        return known
+    if isinstance(saved, dict):
+        known.update({key: saved.get(key) for key in known})
+    return known
+
+
+def _run(
+    installed: str,
+    latest: Callable[[], str],
+    fetch: Callable[[str, Path], None],
+    runner: Callable[..., CompletedProcess],
+    call: Callable[[dict[str, Any]], dict[str, Any] | None],
+    data: Path,
+    sleep: Callable[[float], None],
+    say: Callable[[str], None],
+    idle_wait: float,
+    health_wait: float,
+    previous: dict[str, Any] | None,
+    staged: list[str],
+) -> str:
+    bad = data / "state" / "bad-versions"
+    known_bad = bad.read_text().split() if bad.exists() else []
     try:
         page = latest()
     except OSError as error:
-        raise UpdateError(f"cannot reach the release page ({type(error).__name__})") from None
-    try:
-        tag = tag_of(page)
-    except ValueError as error:
-        raise UpdateError(str(error)) from None
+        # Offline (the network is often not up right after the computer starts or wakes): a
+        # release staged before is still switched to.
+        waiting = previous["version"] if isinstance(previous, dict) else None
+        if not (
+            isinstance(waiting, str)
+            and newer(waiting, installed)
+            and f"v{waiting}" not in known_bad
+            and (data / "releases" / waiting).is_dir()
+        ):
+            raise UpdateError(f"cannot reach the release page ({type(error).__name__})") from None
+        say(f"Cannot reach the release page; switching to the staged {waiting}.")
+        tag = f"v{waiting}"
+    else:
+        try:
+            tag = tag_of(page)
+        except ValueError as error:
+            raise UpdateError(str(error)) from None
     version = tag.removeprefix("v")
     if not newer(version, installed):
         say(f"Plasma Assist {installed} is the latest release.")
         return "current"
-    bad = data / "state" / "bad-versions"
-    if bad.exists() and tag in bad.read_text().split():
+    if tag in known_bad:
         say(f"Plasma Assist {tag} failed here before; staying on {installed}.")
         return "skipped-bad"
 
@@ -92,6 +170,7 @@ def run(
         say(f"Plasma Assist {version} is already staged.")
     else:
         stage(tag, version, fetch=fetch, runner=runner, data=data, say=say)
+    staged.append(version)
 
     def answer(request: dict[str, Any]) -> dict[str, Any] | None:
         reply = call(request)
@@ -131,9 +210,11 @@ def run(
             waited += 1.0
 
     if switch(release, version):
+        staged.clear()
         say(f"Updated Plasma Assist from {installed} to {version}.")
         return "updated"
 
+    staged.clear()
     healthy_again = switch(old, installed)
     bad.parent.mkdir(parents=True, exist_ok=True)
     with bad.open("a") as file:

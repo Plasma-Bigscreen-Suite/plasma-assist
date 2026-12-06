@@ -61,13 +61,25 @@ esac
 release=$releases/$version
 current=$(readlink "$data/current" 2>/dev/null || true)
 
+# The service refuses to start while other users can read this folder, where the credentials go:
+# create it private, and make one that holds no credentials yet private. Credentials others could
+# already read are left alone, with a warning: the person has to look at that.
+if [ ! -d "$config" ]; then
+    (umask 077 && mkdir -p "$config")
+elif [ ! -e "$config/credentials.json" ]; then
+    chmod 700 "$config"
+elif [ -n "$(find "$config" -maxdepth 1 \( -path "$config" -o -name credentials.json \) -perm /077)" ]; then
+    echo "Warning: $config or its credentials.json can be read by other users, so the assistant" >&2
+    echo "will not start. Check them, then: chmod 700 $config && chmod 600 $config/credentials.json" >&2
+fi
+
 if [ "$current" = "$release" ] && [ -d "$release" ]; then
     echo "Plasma Assist $version is already installed."
 else
     echo "Installing Plasma Assist $version into $release"
     staging=$release.new
     rm -rf "$staging"
-    mkdir -p "$staging" "$config"
+    mkdir -p "$staging"
 
     # The optional parts this computer had, kept across releases; the wake word always.
     extras=wakeword

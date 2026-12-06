@@ -43,7 +43,7 @@ const RowSpec Rows[] = {
     {1, "wake_word_model", "Phrase", "choice", "What to say when the wake word is detected on this TV"},
     {1, "wake_word_lead_ms", "Sound before the wake word", "number", "Keeps the first sound of a command said in one breath"},
     {1, "preroll_ms", "Sound kept while waiting", "number", "Held in memory only and never written anywhere"},
-    {2, "muted", "Microphone", "switch", "Muted: nothing is captured, not even for the wake word"},
+    {2, "muted", "Mute the microphone", "switch", "On: nothing is captured, not even for the wake word"},
     {2, "microphone", "Device", "choice", "Which microphone the assistant listens with"},
     {2, "test_microphone", "Test microphone", "hold", "Hold OK and speak; nothing is recorded or sent anywhere"},
     {2, "try", "Try it now", "action", "Listens now, as the assistant button of the remote does"},
@@ -137,15 +137,14 @@ const QList<Palette> &palettes()
     return list;
 }
 
-const RowSpec *spec(int section, int row)
+// The rows are listed section by section; `row` is always one of the section's.
+const RowSpec &spec(int section, int row)
 {
-    int index = 0;
-    for (const RowSpec &each : Rows) {
-        if (each.section == section && index++ == row) {
-            return &each;
-        }
+    int first = 0;
+    while (Rows[first].section != section) {
+        ++first;
     }
-    return nullptr;
+    return Rows[first + row];
 }
 
 int rowCount(int section)
@@ -165,6 +164,25 @@ bool isOk(int key)
 bool isBack(int key)
 {
     return key == Qt::Key_Escape || key == Qt::Key_Back || key == Qt::Key_Backspace;
+}
+
+// Numbers from the service and from the steps here may differ in the last bits.
+bool same(const QJsonValue &a, const QJsonValue &b)
+{
+    return a.isDouble() && b.isDouble() ? std::abs(a.toDouble() - b.toDouble()) < 1e-6 : a == b;
+}
+
+// An item of a sub-page.
+QVariantMap entry(const QString &label, bool selected, bool destructive)
+{
+    return {{u"label"_s, label}, {u"selected"_s, selected}, {u"destructive"_s, destructive}};
+}
+
+QJsonValue numberValue(const NumberSpec &spec, double value)
+{
+    value = std::clamp(std::round(value / spec.step) * spec.step, spec.low, spec.high);
+    value = std::round(value * 10000) / 10000;
+    return spec.whole ? QJsonValue(qint64(std::llround(value))) : QJsonValue(value);
 }
 
 // "the session is locked" -> "The session is locked".
@@ -189,6 +207,7 @@ SettingsModel::SettingsModel(QObject *parent)
     m_sender.setSingleShot(true);
     m_sender.setInterval(350);
     connect(&m_sender, &QTimer::timeout, this, &SettingsModel::flush);
+    // The service ends the microphone test by itself 2 s after it was last asked for.
     m_renew.setInterval(1000);
     connect(&m_renew, &QTimer::timeout, this, [this] {
         Q_EMIT request(u"TestMicrophone"_s, {true});
@@ -215,28 +234,38 @@ QVariantList SettingsModel::sections() const
 
 QString SettingsModel::rowKey() const
 {
-    const RowSpec *row = spec(m_section, m_row);
-    return row ? QLatin1String(row->key) : QString();
+    return QLatin1String(spec(m_section, m_row).key);
 }
 
 QString SettingsModel::rowKind() const
 {
-    const RowSpec *row = spec(m_section, m_row);
-    return row ? QLatin1String(row->kind) : QString();
+    return QLatin1String(spec(m_section, m_row).kind);
 }
 
 QJsonValue SettingsModel::value(const QString &key) const
 {
+    return valueIn(m_settings, key);
+}
+
+QJsonValue SettingsModel::valueIn(const QJsonObject &settings, const QString &key)
+{
+    // One row for two settings: off, or on in one of the modes.
     if (key == QLatin1String("wake_word")) {
-        return m_settings.value(u"wake_word_enabled"_s).toBool() ? m_settings.value(u"wake_word_mode"_s) : QJsonValue(u"off"_s);
+        return settings.value(u"wake_word_enabled"_s).toBool() ? settings.value(u"wake_word_mode"_s) : QJsonValue(u"off"_s);
     }
-    return m_settings.value(key);
+    return settings.value(key);
 }
 
 QList<SettingsModel::Choice> SettingsModel::choicesFor(const QString &key) const
 {
     QList<Choice> list;
-    if (key == QLatin1String("wake_word")) {
+    if (const NumberSpec *spec = number(key)) {
+        const int count = qRound((spec->high - spec->low) / spec->step);
+        for (int i = 0; i <= count; ++i) {
+            const QJsonValue each = numberValue(*spec, spec->low + i * spec->step);
+            list.append({format(*spec, each.toDouble()), each});
+        }
+    } else if (key == QLatin1String("wake_word")) {
         list = {{u"Off"_s, u"off"_s}, {u"On this TV"_s, u"local"_s}, {u"Home Assistant (streams all sound)"_s, u"home_assistant"_s}};
     } else if (key == QLatin1String("wake_word_model")) {
         list = {{u"Okay Nabu"_s, u"okay_nabu"_s}, {u"Hey Jarvis"_s, u"hey_jarvis"_s}, {u"Hey Mycroft"_s, u"hey_mycroft"_s}, {u"Alexa"_s, u"alexa"_s}};
@@ -256,12 +285,14 @@ QList<SettingsModel::Choice> SettingsModel::choicesFor(const QString &key) const
         }
         list.append({preferred.isEmpty() ? u"Preferred"_s : u"Preferred (%1)"_s.arg(preferred), QJsonValue::Null});
         for (const QJsonValue &item : m_pipelines) {
-            list.append({item[u"name"_s].toString(), item[u"id"_s]});
+            const QJsonObject pipeline = item.toObject();
+            list.append({pipeline.value(u"name"_s).toString(), pipeline.value(u"id"_s)});
         }
     } else if (key == QLatin1String("microphone")) {
         list.append({u"Default"_s, QJsonValue::Null});
         for (const QJsonValue &item : m_microphones) {
-            list.append({item[u"description"_s].toString(), item[u"name"_s]});
+            const QJsonObject microphone = item.toObject();
+            list.append({microphone.value(u"description"_s).toString(), microphone.value(u"name"_s)});
         }
     }
     if (key == QLatin1String("pipeline") || key == QLatin1String("microphone")) {
@@ -278,21 +309,27 @@ QList<SettingsModel::Choice> SettingsModel::choicesFor(const QString &key) const
     return list;
 }
 
-int SettingsModel::currentChoice(const QString &key) const
+QString SettingsModel::label(const QString &key, const QJsonValue &value) const
 {
-    const QList<Choice> list = choicesFor(key);
-    const QJsonValue current = value(key);
-    for (int i = 0; i < list.size(); ++i) {
-        if (list.at(i).value == current) {
-            return i;
+    if (const NumberSpec *spec = number(key)) {
+        return value.isDouble() ? format(*spec, value.toDouble()) : QString();
+    }
+    if (value.isBool()) {
+        return value.toBool() ? u"On"_s : u"Off"_s;
+    }
+    for (const Choice &each : choicesFor(key)) {
+        if (same(each.value, value)) {
+            return each.label;
         }
     }
-    return -1;
+    if (key == QLatin1String("colors") && value.isArray()) {
+        return u"Your own (%1 colours)"_s.arg(value.toArray().size());
+    }
+    return QString();
 }
 
 QString SettingsModel::display(const QString &key) const
 {
-    const QJsonValue current = value(key);
     if (key == QLatin1String("address")) {
         if (!m_address.isEmpty()) {
             return u"%1 (not saved)"_s.arg(m_address);
@@ -306,73 +343,43 @@ QString SettingsModel::display(const QString &key) const
         }
         return m_homeAssistant.value(u"token_saved"_s).toBool() ? u"Saved"_s : u"Not set"_s;
     }
-    if (key == QLatin1String("muted")) {
-        return current.toBool() ? u"Muted"_s : u"On"_s;
+    if (key == QLatin1String("test_connection")) {
+        // The version of the Home Assistant it is connected to.
+        return m_state.value(u"home_assistant"_s)[u"connected"_s].toBool() ? m_homeAssistant.value(u"version"_s).toString() : QString();
     }
-    if (current.isBool()) {
-        return current.toBool() ? u"On"_s : u"Off"_s;
-    }
-    if (const NumberSpec *spec = number(key)) {
-        return current.isDouble() ? format(*spec, current.toDouble()) : QString();
-    }
-    const int index = currentChoice(key);
-    if (index >= 0) {
-        return choicesFor(key).at(index).label;
-    }
-    if (key == QLatin1String("colors") && current.isArray()) {
-        return u"Your own (%1 colours)"_s.arg(current.toArray().size());
-    }
-    return QString();
-}
-
-QString SettingsModel::defaultText(const QString &key) const
-{
-    const QJsonValue fallback = m_defaults.value(key);
-    if (const NumberSpec *spec = number(key)) {
-        return fallback.isDouble() ? format(*spec, fallback.toDouble()) : QString();
-    }
-    if (fallback.isBool()) {
-        return key == QLatin1String("muted") ? QString() : (fallback.toBool() ? u"On"_s : u"Off"_s);
-    }
-    for (const Choice &each : choicesFor(key)) {
-        if (each.value == fallback) {
-            return each.label;
-        }
-    }
-    return QString();
+    return label(key, value(key));
 }
 
 QVariantList SettingsModel::rows() const
 {
     QVariantList list;
-    for (const RowSpec &each : Rows) {
-        if (each.section != m_section) {
-            continue;
-        }
+    for (int i = 0; i < rowCount(m_section); ++i) {
+        const RowSpec &each = spec(m_section, i);
         const QString key = QLatin1String(each.key);
-        QVariantMap row{{u"key"_s, key},
-                        {u"label"_s, QLatin1String(each.label)},
-                        {u"kind"_s, QLatin1String(each.kind)},
-                        {u"help"_s, QLatin1String(each.help)},
-                        {u"value"_s, display(key)},
-                        {u"fraction"_s, -1.0}};
-        if (const NumberSpec *spec = number(key)) {
-            row[u"fraction"_s] = std::clamp((value(key).toDouble() - spec->low) / (spec->high - spec->low), 0.0, 1.0);
-        }
-        list.append(row);
+        const QString kind = QLatin1String(each.kind);
+        list.append(QVariantMap{{u"key"_s, key},
+                                {u"label"_s, QLatin1String(each.label)},
+                                {u"kind"_s, kind == QLatin1String("number") ? u"stepper"_s : kind},
+                                {u"hint"_s, QLatin1String(each.help)},
+                                {u"value"_s, display(key)},
+                                {u"enabled"_s, true}});
     }
     return list;
 }
 
-QVariantList SettingsModel::choices() const
+QVariantList SettingsModel::items() const
 {
+    if (m_page == QLatin1String("confirm")) {
+        return {entry(u"Cancel"_s, false, false), entry(m_confirmKey == QLatin1String("forget") ? u"Forget"_s : u"Reset all"_s, false, true)};
+    }
     QVariantList list;
-    if (m_area == QLatin1String("choices")) {
-        const int current = currentChoice(rowKey());
-        const QList<Choice> all = choicesFor(rowKey());
-        const QString fallback = defaultText(rowKey());
-        for (int i = 0; i < all.size(); ++i) {
-            list.append(QVariantMap{{u"label"_s, all.at(i).label}, {u"selected"_s, i == current}, {u"isDefault"_s, all.at(i).label == fallback}});
+    if (m_page == QLatin1String("choices")) {
+        const QString key = rowKey();
+        const QString fallback = label(key, valueIn(m_defaults, key));
+        list.append(entry(fallback.isEmpty() ? u"Default"_s : u"Default: "_s + fallback, false, false));
+        const QList<Choice> all = choicesFor(key);
+        for (const Choice &each : all) {
+            list.append(entry(each.label, same(each.value, value(key)), false));
         }
     }
     return list;
@@ -380,8 +387,38 @@ QVariantList SettingsModel::choices() const
 
 QString SettingsModel::pageTitle() const
 {
-    const RowSpec *row = spec(m_section, m_row);
-    return m_area == QLatin1String("sections") || m_area == QLatin1String("rows") ? QLatin1String(Sections[m_section].title) : QLatin1String(row->label);
+    if (m_page == QLatin1String("confirm")) {
+        return m_confirmKey == QLatin1String("forget") ? u"Forget Home Assistant?"_s : u"Reset all settings?"_s;
+    }
+    if (m_page == QLatin1String("entry") && m_editKey == QLatin1String("colors")) {
+        return u"Your own colours"_s;
+    }
+    const bool sub = m_page == QLatin1String("choices") || m_page == QLatin1String("entry");
+    return sub ? QLatin1String(spec(m_section, m_row).label) : QString();
+}
+
+QString SettingsModel::pageHint() const
+{
+    if (m_page == QLatin1String("confirm")) {
+        return m_confirmKey == QLatin1String("forget") ? u"Deletes the saved address and access token. Cancel is selected."_s
+                                                       : u"A muted microphone stays muted. Cancel is selected."_s;
+    }
+    if (m_page == QLatin1String("entry") && m_editKey == QLatin1String("colors")) {
+        return u"Two to six colours like #3d7bff, separated by commas; nothing for the default"_s;
+    }
+    if (m_page == QLatin1String("entry") && m_editKey == QLatin1String("token")) {
+        return u"Home Assistant: your profile, Security, Long-lived access tokens"_s;
+    }
+    const bool sub = m_page == QLatin1String("choices") || m_page == QLatin1String("entry");
+    return sub ? QLatin1String(spec(m_section, m_row).help) : QString();
+}
+
+QString SettingsModel::editPlaceholder() const
+{
+    if (m_editKey == QLatin1String("colors")) {
+        return u"#3d7bff, #8f5bff"_s;
+    }
+    return m_editKey == QLatin1String("token") ? u"The access token"_s : u"https://homeassistant.local:8123"_s;
 }
 
 int SettingsModel::editHints() const
@@ -395,62 +432,53 @@ int SettingsModel::editHints() const
     return hints;
 }
 
-QString SettingsModel::confirmText() const
-{
-    if (m_confirmKey == QLatin1String("forget")) {
-        return u"Delete the saved Home Assistant address and access token from this TV?"_s;
-    }
-    return m_confirmKey.isEmpty() ? QString() : u"Put every setting back to its default?"_s;
-}
-
 QString SettingsModel::hint() const
 {
-    if (m_area == QLatin1String("sections")) {
-        return u"▲▼ Section    OK Open    Back Close"_s;
+    if (m_page == QLatin1String("sections")) {
+        return u"Up/Down: section   OK or Right: open   Back: close"_s;
     }
-    if (m_area == QLatin1String("choices")) {
-        return u"▲▼ Choose    OK Use it    Back Keep the old one"_s;
+    if (m_page == QLatin1String("choices")) {
+        return u"Up/Down: move   OK: choose   Back: cancel"_s;
     }
-    if (m_area == QLatin1String("editor")) {
-        return u"Type with the on-screen keyboard    OK Save    Back Cancel"_s;
+    if (m_page == QLatin1String("entry")) {
+        return u"Type with the on-screen keyboard   OK: save   Back: cancel"_s;
     }
-    if (m_area == QLatin1String("confirm")) {
-        return u"◀▶ Cancel or confirm    OK Choose    Back Cancel"_s;
+    if (m_page == QLatin1String("confirm")) {
+        return u"Up/Down: choose   OK: confirm   Back: cancel"_s;
     }
+    // A value's default goes with what the keys do.
     const QString kind = rowKind();
-    const QString fallback = defaultText(rowKey());
-    QString text;
+    const QString fallback = label(rowKey(), valueIn(m_defaults, rowKey()));
+    const QString suffix = fallback.isEmpty() ? QString() : u"   Default: "_s + fallback;
     if (kind == QLatin1String("switch")) {
-        text = u"OK or ◀▶ Switch"_s;
-    } else if (kind == QLatin1String("number")) {
-        text = u"◀▶ Change (hold for faster)    OK Default"_s;
-    } else if (kind == QLatin1String("choice")) {
-        text = u"◀▶ Change    OK List"_s;
-    } else if (kind == QLatin1String("text") || kind == QLatin1String("secret")) {
-        text = u"OK Type"_s;
-    } else if (kind == QLatin1String("hold")) {
-        text = u"Hold OK and speak"_s;
-    } else {
-        text = kind == QLatin1String("danger") ? u"OK Asks first"_s : u"OK Start"_s;
+        return u"OK: on/off   Left/Right: off/on   Back: sections"_s + suffix;
     }
-    if (!fallback.isEmpty()) {
-        text += u"    Default: %1"_s.arg(fallback);
+    if (kind == QLatin1String("choice")) {
+        return u"Left/Right: change   OK: all choices   Back: sections"_s + suffix;
     }
-    return text + u"    Back Sections"_s;
+    if (kind == QLatin1String("number")) {
+        return u"Left/Right: change (hold: faster)   OK: all values   Back: sections"_s + suffix;
+    }
+    if (kind == QLatin1String("text") || kind == QLatin1String("secret")) {
+        return u"OK: type   Left or Back: sections"_s;
+    }
+    if (kind == QLatin1String("hold")) {
+        return u"Hold OK: listen   Left or Back: sections"_s;
+    }
+    return u"OK: do it   Left or Back: sections"_s;
 }
 
 QVariantList SettingsModel::status() const
 {
-    const auto item = [](const QString &label, const QString &value, bool good) {
-        return QVariantMap{{u"label"_s, label}, {u"value"_s, value}, {u"good"_s, good}};
+    const auto item = [](const QString &label, const QString &value) {
+        return QVariantMap{{u"label"_s, label}, {u"value"_s, value}};
     };
     const QJsonObject ha = m_state.value(u"home_assistant"_s).toObject();
     const QJsonObject microphone = m_state.value(u"microphone"_s).toObject();
     const QJsonObject wake = m_state.value(u"wake_word"_s).toObject();
     QString haText = u"Not set up"_s;
     if (ha.value(u"connected"_s).toBool()) {
-        const QString version = m_homeAssistant.value(u"version"_s).toString();
-        haText = version.isEmpty() ? u"Connected"_s : u"Connected · %1"_s.arg(version);
+        haText = u"Connected"_s;
     } else if (ha.value(u"configured"_s).toBool()) {
         haText = u"Not reachable"_s;
     }
@@ -463,22 +491,34 @@ QVariantList SettingsModel::status() const
     const QString mode = wake.value(u"mode"_s).toString();
     QString wakeText = u"Off"_s;
     if (mode == QLatin1String("local")) {
-        wakeText = u"On this TV · %1"_s.arg(wake.value(u"phrases"_s).toArray().first().toString());
+        wakeText = wake.value(u"phrases"_s).toArray().first().toString();
     } else if (mode == QLatin1String("home_assistant")) {
-        wakeText = u"Home Assistant"_s;
+        wakeText = u"Streaming"_s;
+    }
+    QString pipeline = u"Preferred"_s;
+    for (const QJsonValue &each : m_pipelines) {
+        if (each[u"id"_s] == value(u"pipeline"_s)) {
+            pipeline = each[u"name"_s].toString();
+        }
     }
     const QString outcome = m_state.value(u"last_outcome"_s).toString();
     const QHash<QString, QString> outcomes{{u"done"_s, u"Done"_s}, {u"cancelled"_s, u"Cancelled"_s}, {u"error"_s, u"Failed"_s}};
     return {
-        item(u"Version"_s, m_state.value(u"version"_s).toString(u"–"_s), true),
-        item(u"Assistant"_s, m_running ? u"Running"_s : u"Not running"_s, m_running),
-        item(u"Bridge"_s, m_bridge ? u"Present"_s : u"Not found"_s, m_bridge),
-        item(u"Home Assistant"_s, haText, ha.value(u"connected"_s).toBool()),
-        item(u"Voice assistant"_s, display(u"pipeline"_s), true),
-        item(u"Microphone"_s, micText, micText == QLatin1String("Ready")),
-        item(u"Wake word"_s, wakeText, true),
-        item(u"Last time"_s, outcomes.value(outcome, u"None yet"_s), outcome != QLatin1String("error")),
+        item(u"Version"_s, m_state.value(u"version"_s).toString(u"–"_s)),
+        item(u"Service"_s, m_running ? u"Running"_s : u"Not running"_s),
+        item(u"Bridge"_s, m_bridge ? u"Running"_s : u"Not running"_s),
+        item(u"Home Assistant"_s, haText),
+        item(u"Voice assistant"_s, pipeline),
+        item(u"Microphone"_s, micText),
+        item(u"Wake word"_s, wakeText),
+        item(u"Last time"_s, outcomes.value(outcome, u"None yet"_s)),
     };
+}
+
+bool SettingsModel::previewShown() const
+{
+    const bool page = m_page == QLatin1String("sections") || m_page == QLatin1String("rows") || m_page == QLatin1String("choices");
+    return page && QLatin1String(Sections[m_section].key) == QLatin1String("look");
 }
 
 QVariantMap SettingsModel::preview() const
@@ -487,100 +527,91 @@ QVariantMap SettingsModel::preview() const
     for (const QJsonValue &each : m_settings.value(u"colors"_s).toArray()) {
         colors.append(each.toString());
     }
-    while (!colors.isEmpty() && colors.size() < 4) {
-        colors.append(colors.at(colors.size() % qMax<qsizetype>(1, colors.size() / 2 + 1) % colors.size()));
+    // Four edges: two colours go round twice, three once and a bit.
+    for (qsizetype i = 0; !colors.isEmpty() && colors.size() < 4; ++i) {
+        colors.append(colors.at(i));
     }
-    return {
-        {u"visible"_s, QLatin1String(Sections[m_section].key) == QLatin1String("look")},
-        {u"colors"_s, colors},
-        {u"intensity"_s, m_settings.value(u"intensity"_s).toDouble(0.8)},
-        {u"textScale"_s, m_settings.value(u"text_scale"_s).toDouble(1)},
-        {u"overscan"_s, m_settings.value(u"overscan"_s).toDouble(0.05)},
-        {u"looping"_s, m_settings.value(u"motion"_s).toString() == QLatin1String("full")},
-    };
+    QVariantMap preview;
+    preview[u"colors"_s] = colors;
+    preview[u"intensity"_s] = m_settings.value(u"intensity"_s).toDouble(0.8);
+    preview[u"looping"_s] = m_settings.value(u"motion"_s).toString() == QLatin1String("full");
+    preview[u"captions"_s] = m_settings.value(u"captions"_s).toBool(true);
+    return preview;
 }
 
-int SettingsModel::fade() const
+int SettingsModel::motionMs() const
 {
     const QString motion = m_settings.value(u"motion"_s).toString();
     return motion == QLatin1String("none") ? 0 : (motion == QLatin1String("reduced") ? 80 : 160);
 }
 
+double SettingsModel::overscan() const
+{
+    return m_settings.value(u"overscan"_s).toDouble(0.05);
+}
+
+double SettingsModel::textScale() const
+{
+    return m_settings.value(u"text_scale"_s).toDouble(1);
+}
+
 // Keys.
 
-bool SettingsModel::press(int key, bool autoRepeat)
+bool SettingsModel::key(int key, bool autoRepeat)
 {
+    if (!autoRepeat) {
+        m_repeats = 0;
+    }
     if (m_testing && !(isOk(key) && autoRepeat)) {
         stopTest();
     }
-    if (m_area == QLatin1String("sections")) {
-        if (key == Qt::Key_Up || key == Qt::Key_Down) {
-            m_section = std::clamp(m_section + (key == Qt::Key_Up ? -1 : 1), 0, SectionCount - 1);
-            m_row = m_rowOf.value(m_section);
-        } else if (key == Qt::Key_Right || isOk(key)) {
-            setArea(u"rows"_s);
+    const int delta = key == Qt::Key_Up ? -1 : (key == Qt::Key_Down ? 1 : 0);
+    const bool sideways = key == Qt::Key_Left || key == Qt::Key_Right;
+    const int side = key == Qt::Key_Left ? -1 : 1;
+    if (m_page == QLatin1String("sections")) {
+        if (delta != 0) {
+            moveSection(delta);
+        } else if (isOk(key) || key == Qt::Key_Right) {
+            go(u"rows"_s);
         } else if (isBack(key)) {
             Q_EMIT closeRequested();
         } else {
-            return key == Qt::Key_Left;
+            return false;
         }
-        Q_EMIT changed();
-        return true;
-    }
-    if (m_area == QLatin1String("rows")) {
-        return pressRows(key, autoRepeat);
-    }
-    if (m_area == QLatin1String("choices")) {
-        if (key == Qt::Key_Up || key == Qt::Key_Down) {
-            m_choice = std::clamp<int>(m_choice + (key == Qt::Key_Up ? -1 : 1), 0, choicesFor(rowKey()).size() - 1);
-            Q_EMIT changed();
+    } else if (m_page == QLatin1String("rows")) {
+        const QString kind = rowKind();
+        const bool valueRow = kind == QLatin1String("switch") || kind == QLatin1String("number") || kind == QLatin1String("choice");
+        if (delta != 0) {
+            moveRow(delta);
+        } else if (sideways && valueRow) {
+            stepRow(side, autoRepeat);
         } else if (isOk(key)) {
-            setArea(u"rows"_s);
-            pick(rowKey(), choicesFor(rowKey()).at(m_choice).value);
-        } else if (isBack(key)) {
-            setArea(u"rows"_s);
-        } else {
-            return key == Qt::Key_Left || key == Qt::Key_Right;
-        }
-        return true;
-    }
-    if (m_area == QLatin1String("confirm")) {
-        if (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up || key == Qt::Key_Down) {
-            m_confirmYes = !m_confirmYes;
-            Q_EMIT changed();
-        } else if (isOk(key)) {
-            confirm();
-        } else if (isBack(key)) {
-            setArea(u"rows"_s);
+            if (!autoRepeat) {
+                activateRow();
+            }
+        } else if (isBack(key) || key == Qt::Key_Left) {
+            go(u"sections"_s);
         } else {
             return false;
         }
-        return true;
-    }
-    // The editor: its text field takes every other key.
-    if (key == Qt::Key_Escape || key == Qt::Key_Back) {
-        setArea(u"rows"_s);
-        return true;
-    }
-    return false;
-}
-
-bool SettingsModel::pressRows(int key, bool autoRepeat)
-{
-    const QString kind = rowKind();
-    const bool valueRow = kind == QLatin1String("switch") || kind == QLatin1String("number") || kind == QLatin1String("choice");
-    if (key == Qt::Key_Up || key == Qt::Key_Down) {
-        moveRow(key == Qt::Key_Up ? -1 : 1);
-    } else if ((key == Qt::Key_Left || key == Qt::Key_Right) && valueRow) {
-        stepRow(key == Qt::Key_Left ? -1 : 1, autoRepeat);
-    } else if (key == Qt::Key_Left || isBack(key)) {
-        setArea(u"sections"_s);
-    } else if (isOk(key)) {
-        if (!autoRepeat) {
-            activateRow();
+    } else if (m_page == QLatin1String("entry")) {
+        // The text field has the other keys, Backspace among them.
+        if (key != Qt::Key_Escape && key != Qt::Key_Back) {
+            return false;
         }
+        go(u"rows"_s);
     } else {
-        return key == Qt::Key_Right;
+        const bool confirm = m_page == QLatin1String("confirm");
+        if (delta != 0 || (sideways && confirm)) {
+            m_item = std::clamp<int>(m_item + (delta != 0 ? delta : side), 0, items().size() - 1);
+            Q_EMIT changed();
+        } else if (isOk(key)) {
+            chooseItem();
+        } else if (isBack(key)) {
+            go(u"rows"_s);
+        } else {
+            return false;
+        }
     }
     return true;
 }
@@ -590,6 +621,15 @@ void SettingsModel::release(int key, bool autoRepeat)
     if (isOk(key) && !autoRepeat && m_testing) {
         stopTest();
     }
+}
+
+void SettingsModel::moveSection(int delta)
+{
+    m_section = std::clamp(m_section + delta, 0, SectionCount - 1);
+    // Back in a section: on the row it was left on.
+    m_row = m_rowOf.value(m_section);
+    m_message.clear();
+    Q_EMIT changed();
 }
 
 void SettingsModel::moveRow(int delta)
@@ -602,17 +642,17 @@ void SettingsModel::moveRow(int delta)
 void SettingsModel::stepRow(int delta, bool autoRepeat)
 {
     const QString key = rowKey();
-    m_repeats = autoRepeat ? m_repeats + 1 : 0;
     if (const NumberSpec *spec = number(key)) {
-        const int factor = m_repeats < 5 ? 1 : (m_repeats < 15 ? 2 : 5);
-        double next = value(key).toDouble() + delta * spec->step * factor;
-        next = std::clamp(std::round(next / spec->step) * spec->step, spec->low, spec->high);
-        next = std::round(next * 10000) / 10000;
-        change({{key, spec->whole ? QJsonValue(qint64(std::llround(next))) : QJsonValue(next)}}, false);
+        // Faster while the key is held: one more step every four repeats, up to five.
+        const int stride = autoRepeat ? qMin(1 + m_repeats++ / 4, 5) : 1;
+        change({{key, numberValue(*spec, value(key).toDouble() + delta * spec->step * stride)}}, false);
         return;
     }
     if (rowKind() == QLatin1String("switch")) {
-        pick(key, !value(key).toBool());
+        // Left is off, Right is on.
+        if (value(key).toBool() != (delta > 0)) {
+            pick(key, delta > 0);
+        }
         return;
     }
     QList<Choice> list = choicesFor(key);
@@ -621,7 +661,7 @@ void SettingsModel::stepRow(int delta, bool autoRepeat)
     });
     int index = -1;
     for (int i = 0; i < list.size(); ++i) {
-        index = list.at(i).value == value(key) ? i : index;
+        index = same(list.at(i).value, value(key)) ? i : index;
     }
     const int count = int(list.size());
     pick(key, list.at(((index + delta) % count + count) % count).value);
@@ -633,20 +673,22 @@ void SettingsModel::activateRow()
     const QString kind = rowKind();
     if (kind == QLatin1String("switch")) {
         pick(key, !value(key).toBool());
-    } else if (kind == QLatin1String("number")) {
-        Q_EMIT request(u"Reset"_s, {compact(QJsonArray{key})});
-        setMessage(u"%1 is back to its default"_s.arg(QLatin1String(spec(m_section, m_row)->label)));
-    } else if (kind == QLatin1String("choice")) {
-        m_choice = std::max(0, currentChoice(key));
-        setArea(u"choices"_s);
+    } else if (kind == QLatin1String("number") || kind == QLatin1String("choice")) {
+        // The list opens on the current value; the first item is the default.
+        const QList<Choice> list = choicesFor(key);
+        int item = 0;
+        for (int i = 0; i < list.size(); ++i) {
+            item = same(list.at(i).value, value(key)) ? i + 1 : item;
+        }
+        go(u"choices"_s, item);
     } else if (kind == QLatin1String("text")) {
-        openEditor(key, m_address.isEmpty() ? m_homeAssistant.value(u"address"_s).toString() : m_address);
+        openEntry(key, m_address.isEmpty() ? m_homeAssistant.value(u"address"_s).toString() : m_address);
     } else if (kind == QLatin1String("secret")) {
-        openEditor(key, QString());
+        openEntry(key, QString());
     } else if (kind == QLatin1String("danger")) {
         m_confirmKey = key;
-        m_confirmYes = false;
-        setArea(u"confirm"_s);
+        // Cancel first, and focused.
+        go(u"confirm"_s, 0);
     } else if (kind == QLatin1String("hold")) {
         startTest();
     } else if (key == QLatin1String("test_connection")) {
@@ -655,6 +697,27 @@ void SettingsModel::activateRow()
         Q_EMIT request(u"TestConnection"_s, {m_address, m_token});
     } else {
         execute({{u"command"_s, u"activate"_s}, {u"source"_s, u"remote"_s}});
+    }
+}
+
+void SettingsModel::chooseItem()
+{
+    const QString key = rowKey();
+    const int item = m_item;
+    const bool confirm = m_page == QLatin1String("confirm");
+    go(u"rows"_s);
+    if (confirm && item == 1 && m_confirmKey == QLatin1String("forget")) {
+        m_address.clear();
+        m_token.clear();
+        m_busy = true;
+        Q_EMIT request(u"ForgetHomeAssistant"_s, {});
+    } else if (confirm && item == 1) {
+        reset({});
+    } else if (!confirm && item == 0) {
+        // The first item: the default, as the service has it.
+        reset(key == QLatin1String("wake_word") ? QJsonArray{u"wake_word_enabled"_s, u"wake_word_mode"_s} : QJsonArray{key});
+    } else if (!confirm) {
+        pick(key, choicesFor(key).at(item - 1).value);
     }
 }
 
@@ -678,7 +741,7 @@ void SettingsModel::pick(const QString &key, const QJsonValue &chosen)
         for (const QJsonValue &each : value(key).toArray()) {
             colors.append(each.toString());
         }
-        openEditor(key, colors.join(u", "_s));
+        openEntry(key, colors.join(u", "_s));
     } else {
         change({{key, chosen}}, true);
     }
@@ -698,6 +761,17 @@ void SettingsModel::change(const QJsonObject &values, bool now)
     }
 }
 
+void SettingsModel::reset(const QJsonArray &keys)
+{
+    for (const QJsonValue &each : keys) {
+        m_pending.remove(each.toString());
+    }
+    if (keys.isEmpty()) {
+        m_pending = {}; // all of them
+    }
+    Q_EMIT request(u"Reset"_s, {compact(keys)});
+}
+
 void SettingsModel::flush()
 {
     m_sender.stop();
@@ -714,30 +788,32 @@ void SettingsModel::execute(const QJsonObject &command)
     Q_EMIT this->request(u"Execute"_s, {compact(request)});
 }
 
-void SettingsModel::openEditor(const QString &key, const QString &text)
+void SettingsModel::openEntry(const QString &key, const QString &text)
 {
     m_editKey = key;
     m_editText = text;
-    setArea(u"editor"_s);
+    go(u"entry"_s);
 }
 
-void SettingsModel::submit(const QString &text)
+bool SettingsModel::submitText(const QString &text)
 {
     const QString typed = text.trimmed();
     const QString key = m_editKey;
     if (typed.isEmpty() && key != QLatin1String("colors")) {
         setMessage(u"Nothing was typed"_s);
-        return;
+        return false;
     }
-    setArea(u"rows"_s);
+    go(u"rows"_s);
     if (key == QLatin1String("colors")) {
         QJsonArray colors;
-        for (const QString &each : typed.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-            colors.append(each.trimmed());
+        for (const QString &each : typed.split(QLatin1Char(','))) {
+            if (!each.trimmed().isEmpty()) {
+                colors.append(each.trimmed());
+            }
         }
         // Empty: the default colours. The service checks the rest.
         if (colors.isEmpty()) {
-            Q_EMIT request(u"Reset"_s, {compact(QJsonArray{key})});
+            reset({key});
         } else {
             change({{key, colors}}, true);
         }
@@ -745,13 +821,14 @@ void SettingsModel::submit(const QString &text)
         m_address = typed;
         if (m_token.isEmpty() && !m_homeAssistant.value(u"token_saved"_s).toBool()) {
             setMessage(u"Now type the access token"_s);
-            return;
+        } else {
+            saveCredentials(m_address, m_token);
         }
-        saveCredentials(m_address, m_token);
     } else {
         m_token = typed;
         saveCredentials(m_address, m_token);
     }
+    return true;
 }
 
 void SettingsModel::saveCredentials(const QString &address, const QString &token)
@@ -781,32 +858,16 @@ void SettingsModel::stopTest()
     setMessage(QString());
 }
 
-void SettingsModel::confirm()
+void SettingsModel::go(const QString &page, int item)
 {
-    const QString key = m_confirmKey;
-    const bool yes = m_confirmYes;
-    m_confirmKey.clear();
-    setArea(u"rows"_s);
-    if (!yes) {
-        return;
-    }
-    if (key == QLatin1String("forget")) {
-        m_address.clear();
-        m_token.clear();
-        m_busy = true;
-        Q_EMIT request(u"ForgetHomeAssistant"_s, {});
-    } else {
-        Q_EMIT request(u"Reset"_s, {u"[]"_s});
-    }
-}
-
-void SettingsModel::setArea(const QString &area)
-{
-    if (area != QLatin1String("editor")) {
+    if (page != QLatin1String("entry")) {
         m_editText.clear();
     }
-    m_area = area;
+    m_page = page;
+    m_item = item;
+    m_message.clear();
     Q_EMIT changed();
+    Q_EMIT focusChanged();
 }
 
 void SettingsModel::setMessage(const QString &message)

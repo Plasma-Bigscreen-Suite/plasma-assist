@@ -1,255 +1,269 @@
-// The settings window, for the remote from across the room. Status on top, the sections on the
-// left, the chosen section's settings on the right, what the keys do at the bottom. Every value and
-// every decision comes from SettingsModel (C++): this file binds to it and hands it the keys.
-// Sizes are for 1080 lines and scale with the window.
+// The settings window, for the remote: a status card on top, the sections on the left, the
+// selected section's rows (or a sub-page) on the right and a hint bar at the bottom. Every key goes
+// to the SettingsModel (C++), which decides what it does; this file only shows its state.
 pragma ComponentBehavior: Bound
 
 import QtQuick
 
-Rectangle {
+Item {
     id: root
 
     required property var settings
     required property var look
 
+    // Sizes are given at 1080p.
     readonly property real unit: height / 1080
-    readonly property color text: "#ffffff"
-    readonly property color secondary: "#c3cddb"
-    readonly property color card: "#1c2430"
-    readonly property color cardFocus: "#34445e"
-    readonly property color danger: "#ff9a8f"
-    readonly property string area: root.settings.area
+    readonly property real marginX: width * root.settings.overscan + 48 * root.unit
+    readonly property real marginY: height * root.settings.overscan + 28 * root.unit
+    readonly property color cardColor: "#1d2433"
+    readonly property color raisedColor: "#2a3346"
+    readonly property color textColor: "#ffffff"
+    readonly property color secondaryColor: "#c9d0dc"
+    readonly property color dangerColor: "#ff8a80"
+    // What a delegate shows while the list it belongs to is being replaced.
+    readonly property var none: ({"label": "", "value": "", "hint": "", "kind": "", "title": "", "icon": "",
+                                  "enabled": true, "selected": false, "destructive": false})
+    readonly property bool subPage: root.settings.page === "choices" || root.settings.page === "confirm"
 
-    // The dimmed backdrop: the desktop shows faintly through it.
-    color: "#eb0d1117"
     focus: true
-
-    onAreaChanged: {
-        if (root.area === "editor") {
-            entry.text = root.settings.editText;
-            // A focused text field opens Plasma's on-screen keyboard.
-            entry.forceActiveFocus();
-        } else {
-            root.forceActiveFocus();
-        }
-    }
-
     Keys.onPressed: event => {
-        event.accepted = root.settings.press(event.key, event.isAutoRepeat);
+        event.accepted = root.settings.key(event.key, event.isAutoRepeat);
     }
     Keys.onReleased: event => {
         root.settings.release(event.key, event.isAutoRepeat);
     }
 
-    // What every focusable card looks like: larger, outlined and lighter when it has the focus.
-    component Card: Rectangle {
-        id: card
-
-        property bool focused: false
-
-        radius: 20 * root.unit
-        color: card.focused ? root.cardFocus : root.card
-        border.width: card.focused ? 4 * root.unit : 0
-        border.color: root.text
-        scale: card.focused ? 1.02 : 1
-
-        Behavior on scale {
-            NumberAnimation { duration: root.settings.fade }
-        }
-
-        Rectangle {
-            width: 8 * root.unit
-            height: parent.height - 32 * root.unit
-            anchors.left: parent.left
-            anchors.leftMargin: 10 * root.unit
-            anchors.verticalCenter: parent.verticalCenter
-            radius: width / 2
-            color: root.look.accent
-            visible: card.focused
+    Connections {
+        target: root.settings
+        // Leaving the text entry gives the keys back to the window.
+        function onFocusChanged() {
+            if (root.settings.page !== "entry")
+                root.forceActiveFocus();
         }
     }
 
-    // Inside the overscan margin of 5 %: nothing important goes there.
-    Item {
-        id: safe
-
+    // A dimmed backdrop.
+    Rectangle {
         anchors.fill: parent
-        anchors.leftMargin: 96 * root.unit
-        anchors.rightMargin: 96 * root.unit
-        anchors.topMargin: 54 * root.unit
-        anchors.bottomMargin: 54 * root.unit
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "#141a26" }
+            GradientStop { position: 1.0; color: "#07090d" }
+        }
+    }
+
+    // The focus: a bright outline, the system's highlight colour (darkened, so white text keeps its
+    // contrast) and a slightly larger size.
+    component Focusable: Rectangle {
+        id: focusable
+
+        property bool focused: false
+        property bool selected: false
+
+        radius: 20 * root.unit
+        color: focusable.focused ? Qt.darker(root.look.accent, 1.6) : focusable.selected ? root.raisedColor
+                                                                                           : root.cardColor
+        border.width: focusable.focused ? 4 * root.unit : 0
+        border.color: "#ffffff"
+        scale: focusable.focused ? 1.03 : 1.0
+
+        Behavior on scale {
+            NumberAnimation { duration: root.settings.motionMs; easing.type: Easing.OutCubic }
+        }
+        Behavior on color {
+            ColorAnimation { duration: root.settings.motionMs }
+        }
+    }
+
+    Row {
+        id: header
+
+        x: root.marginX
+        y: root.marginY
+        spacing: 20 * root.unit
+
+        Image {
+            width: 56 * root.unit
+            height: width
+            sourceSize: Qt.size(width, height)
+            source: "image://icon/audio-input-microphone"
+        }
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Assist Settings"
+            color: root.textColor
+            font.family: root.look.font
+            font.pixelSize: 44 * root.unit
+            font.bold: true
+        }
+    }
+
+    Rectangle {
+        id: statusCard
+
+        objectName: "settingsStatus"
+        x: root.marginX
+        y: header.y + header.height + 20 * root.unit
+        width: root.width - 2 * root.marginX
+        height: 112 * root.unit
+        radius: 24 * root.unit
+        color: root.cardColor
 
         Row {
-            id: header
+            anchors.fill: parent
+            anchors.leftMargin: 32 * root.unit
+            anchors.rightMargin: 32 * root.unit
 
-            spacing: 20 * root.unit
+            Repeater {
+                model: root.settings.status.length
 
-            Image {
-                width: 56 * root.unit
-                height: width
-                sourceSize: Qt.size(width, height)
-                source: "image://icon/audio-input-microphone|microphone-sensitivity-high"
-                anchors.verticalCenter: parent.verticalCenter
-            }
+                delegate: Column {
+                    id: line
 
-            Text {
-                text: "Assist Settings"
-                color: root.text
-                font.family: root.look.font
-                font.pixelSize: 44 * root.unit
-                font.bold: true
-            }
-        }
+                    required property int index
+                    readonly property var modelData: root.settings.status[line.index] ?? root.none
 
-        Rectangle {
-            id: statusCard
-
-            objectName: "status"
-            anchors.top: header.bottom
-            anchors.topMargin: 20 * root.unit
-            width: parent.width
-            height: 168 * root.unit
-            radius: 20 * root.unit
-            color: root.card
-
-            Grid {
-                anchors.fill: parent
-                anchors.margins: 24 * root.unit
-                columns: 4
-                rowSpacing: 16 * root.unit
-
-                Repeater {
-                    model: root.settings.status.length
-
-                    Column {
-                        id: fact
-
-                        required property int index
-                        readonly property var item: root.settings.status[fact.index]
-
-                        width: (statusCard.width - 48 * root.unit) / 4
-
-                        Text {
-                            text: fact.item.label
-                            color: root.secondary
-                            font.family: root.look.font
-                            font.pixelSize: 22 * root.unit
-                        }
-
-                        Text {
-                            width: parent.width - 16 * root.unit
-                            text: (fact.item.good ? "✓ " : "! ") + fact.item.value
-                            color: fact.item.good ? root.text : "#ffd27a"
-                            font.family: root.look.font
-                            font.pixelSize: 28 * root.unit
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
-            }
-        }
-
-        ListView {
-            id: sectionList
-
-            objectName: "sections"
-            anchors.top: statusCard.bottom
-            anchors.topMargin: 28 * root.unit
-            anchors.bottom: hintBar.top
-            anchors.bottomMargin: 16 * root.unit
-            width: 440 * root.unit
-            spacing: 8 * root.unit
-            interactive: false
-            model: root.settings.sections.length
-            currentIndex: root.settings.section
-
-            delegate: Card {
-                id: sectionCard
-
-                required property int index
-                readonly property var item: root.settings.sections[sectionCard.index]
-
-                objectName: "section" + sectionCard.index
-                x: 12 * root.unit
-                width: ListView.view.width - 24 * root.unit
-                height: 84 * root.unit
-                focused: root.area === "sections" && ListView.isCurrentItem
-                color: sectionCard.focused ? root.cardFocus
-                     : ListView.isCurrentItem ? "#263142" : "transparent"
-
-                Row {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 32 * root.unit
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 20 * root.unit
+                    width: (statusCard.width - 64 * root.unit) / Math.max(1, root.settings.status.length)
+                    spacing: 4 * root.unit
 
-                    Image {
-                        width: 48 * root.unit
-                        height: width
-                        sourceSize: Qt.size(width, height)
-                        source: "image://icon/" + sectionCard.item.icon
-                        anchors.verticalCenter: parent.verticalCenter
+                    Text {
+                        width: parent.width - 16 * root.unit
+                        text: line.modelData.label
+                        color: root.secondaryColor
+                        font.family: root.look.font
+                        font.pixelSize: 22 * root.unit
+                        elide: Text.ElideRight
                     }
 
                     Text {
-                        text: sectionCard.item.title
-                        color: root.text
+                        width: parent.width - 16 * root.unit
+                        text: line.modelData.value
+                        textFormat: Text.PlainText
+                        color: root.textColor
+                        font.family: root.look.font
+                        font.pixelSize: 28 * root.unit
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        id: body
+
+        x: root.marginX
+        y: statusCard.y + statusCard.height + 28 * root.unit
+        width: root.width - 2 * root.marginX
+        // Six sections of 88 px fit above the message line.
+        height: hintBar.y - 60 * root.unit - y
+
+        // The sections.
+        Column {
+            id: sectionColumn
+
+            objectName: "settingsSections"
+            width: 420 * root.unit
+            spacing: 8 * root.unit
+
+            Repeater {
+                model: root.settings.sections.length
+
+                delegate: Focusable {
+                    id: sectionItem
+
+                    required property int index
+                    readonly property var modelData: root.settings.sections[sectionItem.index] ?? root.none
+
+                    objectName: "section" + sectionItem.index
+                    width: sectionColumn.width
+                    height: 88 * root.unit
+                    focused: root.settings.page === "sections" && root.settings.section === sectionItem.index
+                    selected: root.settings.section === sectionItem.index
+
+                    Image {
+                        id: sectionIcon
+
+                        x: 24 * root.unit
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 48 * root.unit
+                        height: width
+                        sourceSize: Qt.size(width, height)
+                        source: "image://icon/" + sectionItem.modelData.icon
+                    }
+
+                    Text {
+                        anchors.left: sectionIcon.right
+                        anchors.leftMargin: 20 * root.unit
+                        anchors.right: parent.right
+                        anchors.rightMargin: 20 * root.unit
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: sectionItem.modelData.title
+                        color: root.textColor
                         font.family: root.look.font
                         font.pixelSize: 30 * root.unit
-                        anchors.verticalCenter: parent.verticalCenter
+                        font.bold: sectionItem.selected
+                        elide: Text.ElideRight
                     }
                 }
             }
         }
 
+        // The selected section's rows.
         ListView {
-            id: rowList
+            id: rows
 
-            objectName: "rows"
-            anchors.top: sectionList.top
-            anchors.bottom: message.top
-            anchors.bottomMargin: 8 * root.unit
-            anchors.left: sectionList.right
-            anchors.leftMargin: 20 * root.unit
-            width: (safe.width - sectionList.width - 20 * root.unit) * (preview.visible ? 0.64 : 1)
-            topMargin: 8 * root.unit
-            bottomMargin: 8 * root.unit
-            spacing: 12 * root.unit
-            interactive: false
+            objectName: "settingsRows"
+            x: sectionColumn.width + 40 * root.unit
+            width: (root.settings.previewShown ? body.width - 480 * root.unit : body.width) - x
+            height: body.height
+            visible: root.settings.page === "sections" || root.settings.page === "rows"
+            opacity: root.settings.page === "rows" ? 1.0 : 0.75
+            spacing: 14 * root.unit
             clip: true
-            // A count, not the list: a changed value keeps the delegates and the focus.
+            interactive: false
+            // A count, not the list: a changed value must not reset the list.
             model: root.settings.rows.length
             currentIndex: root.settings.row
             highlight: Item {}
-            highlightMoveDuration: root.settings.fade
-            preferredHighlightBegin: 16 * root.unit
-            preferredHighlightEnd: height - 120 * root.unit
+            highlightMoveDuration: root.settings.motionMs
             highlightRangeMode: ListView.ApplyRange
+            preferredHighlightBegin: 0
+            preferredHighlightEnd: height
+            // Room for the focused row's larger size and outline.
+            topMargin: 4 * root.unit
+            bottomMargin: 4 * root.unit
 
-            delegate: Card {
-                id: rowCard
+            delegate: Focusable {
+                id: row
 
                 required property int index
-                readonly property var item: root.settings.rows[rowCard.index]
+                readonly property var modelData: root.settings.rows[row.index] ?? root.none
+                readonly property bool valueKind: row.modelData.kind === "choice" || row.modelData.kind === "stepper"
+                readonly property bool pill: row.modelData.kind === "switch"
+                                             && (row.modelData.value === "On" || row.modelData.value === "Off")
+                readonly property bool meter: row.modelData.kind === "hold" && root.settings.testing
 
-                objectName: "row" + rowCard.index
-                width: ListView.view.width - 32 * root.unit
-                x: 16 * root.unit
+                objectName: "row" + row.index
+                x: 20 * root.unit
+                width: rows.width - 40 * root.unit
                 height: 104 * root.unit
-                focused: root.area === "rows" && ListView.isCurrentItem
+                focused: root.settings.page === "rows" && root.settings.row === row.index
+                opacity: row.modelData.enabled ? 1.0 : 0.6
 
                 Column {
                     anchors.left: parent.left
-                    anchors.leftMargin: 36 * root.unit
-                    anchors.right: valueArea.left
+                    anchors.leftMargin: 28 * root.unit
+                    anchors.right: value.left
                     anchors.rightMargin: 24 * root.unit
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 4 * root.unit
 
                     Text {
                         width: parent.width
-                        text: rowCard.item.label
-                        color: rowCard.item.kind === "danger" ? root.danger : root.text
+                        text: row.modelData.label
+                        color: row.modelData.kind === "danger" && !row.focused ? root.dangerColor : root.textColor
                         font.family: root.look.font
                         font.pixelSize: 30 * root.unit
                         elide: Text.ElideRight
@@ -257,344 +271,334 @@ Rectangle {
 
                     Text {
                         width: parent.width
-                        text: rowCard.item.help
-                        color: root.secondary
+                        text: row.modelData.hint
+                        color: row.focused ? root.textColor : root.secondaryColor
                         font.family: root.look.font
                         font.pixelSize: 22 * root.unit
                         elide: Text.ElideRight
                     }
                 }
 
-                Column {
-                    id: valueArea
+                // A switch is drawn as one; other values as text, with arrows where Left and
+                // Right change them; the microphone's level as a bar while it is tested.
+                Rectangle {
+                    id: value
 
                     anchors.right: parent.right
                     anchors.rightMargin: 28 * root.unit
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 280 * root.unit
-                    spacing: 10 * root.unit
+                    width: row.pill ? 88 * root.unit : row.meter ? 320 * root.unit
+                                                                 : Math.min(valueText.implicitWidth, row.width * 0.45)
+                    height: row.pill ? 48 * root.unit : row.meter ? 20 * root.unit : valueText.implicitHeight
+                    radius: height / 2
+                    color: row.meter ? "#5a6478" : !row.pill ? "transparent"
+                                                             : row.modelData.value === "On" ? "#4caf50" : "#5a6478"
 
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignRight
-                        text: rowCard.focused && rowCard.item.kind === "choice"
-                              ? "‹  " + rowCard.item.value + "  ›" : rowCard.item.value
-                        color: root.text
-                        font.family: root.look.font
-                        font.pixelSize: 30 * root.unit
-                        font.bold: rowCard.focused
-                        elide: Text.ElideLeft
-                    }
-
-                    // A number's place between its smallest and largest value.
                     Rectangle {
-                        objectName: "slider"
-                        width: parent.width
-                        height: 10 * root.unit
-                        radius: height / 2
-                        color: "#3a4658"
-                        visible: rowCard.item.fraction >= 0
+                        visible: row.pill
+                        width: 40 * root.unit
+                        height: width
+                        radius: width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: row.modelData.value === "On" ? parent.width - width - 4 * root.unit : 4 * root.unit
+                        color: "#ffffff"
 
-                        Rectangle {
-                            width: parent.width * Math.max(0, rowCard.item.fraction)
-                            height: parent.height
-                            radius: height / 2
-                            color: root.look.accent
+                        Behavior on x {
+                            NumberAnimation { duration: root.settings.motionMs }
                         }
                     }
 
-                    // The microphone's level while it is tested.
                     Rectangle {
                         objectName: "meter"
-                        width: parent.width
-                        height: 16 * root.unit
+                        visible: row.meter
+                        width: parent.width * root.settings.level
+                        height: parent.height
                         radius: height / 2
-                        color: "#3a4658"
-                        visible: rowCard.item.kind === "hold" && root.settings.testing
+                        color: "#4caf50"
+                    }
 
-                        Rectangle {
-                            width: parent.width * root.settings.level
-                            height: parent.height
-                            radius: height / 2
-                            color: "#6be08a"
-                        }
+                    Text {
+                        id: valueText
+
+                        visible: !row.pill && !row.meter
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        horizontalAlignment: Text.AlignRight
+                        text: row.valueKind ? "‹  " + row.modelData.value + "  ›" : row.modelData.value
+                        textFormat: Text.PlainText
+                        color: root.textColor
+                        font.family: root.look.font
+                        font.pixelSize: 30 * root.unit
+                        font.bold: true
+                        elide: Text.ElideMiddle
                     }
                 }
             }
         }
 
-        // How the overlay will look, as the settings of this section change.
+        // The overlay as it would look with these settings: the glow along the edges and a caption
+        // inside the edge margin.
         Rectangle {
             id: preview
 
-            readonly property var look: root.settings.preview
-            readonly property real lines: height / 1080
+            readonly property var glow: root.settings.preview
+            readonly property real factor: width / 1920
 
-            objectName: "preview"
-            visible: preview.look.visible
-            anchors.left: rowList.right
-            anchors.leftMargin: 24 * root.unit
+            objectName: "settingsPreview"
             anchors.right: parent.right
-            anchors.top: rowList.top
+            width: 448 * root.unit
             height: width * 9 / 16
-            radius: 16 * root.unit
-            color: "#05070a"
-            border.width: 2 * root.unit
-            border.color: "#3a4658"
+            visible: root.settings.previewShown
+            radius: 12 * root.unit
+            color: "#000000"
+            border.width: 3 * root.unit
+            border.color: "#5a6478"
             clip: true
 
             Repeater {
-                model: 4
+                model: preview.glow.colors.length > 0 ? 4 : 0
 
                 Rectangle {
                     id: edge
 
                     required property int index
                     readonly property bool across: edge.index % 2 === 0
-                    readonly property real thickness: 0.035 * preview.height * Math.max(0.2, preview.look.intensity) * 2
+                    readonly property real thickness: 64 * preview.factor * Math.max(0.2, preview.glow.intensity)
 
                     x: edge.index === 1 ? preview.width - edge.width : 0
                     y: edge.index === 2 ? preview.height - edge.height : 0
                     width: edge.across ? preview.width : edge.thickness
                     height: edge.across ? edge.thickness : preview.height
-                    opacity: preview.look.intensity
+                    opacity: preview.glow.intensity
                     gradient: Gradient {
                         orientation: edge.across ? Gradient.Horizontal : Gradient.Vertical
-                        GradientStop { position: 0; color: preview.look.colors[edge.index % preview.look.colors.length] }
-                        GradientStop { position: 1; color: preview.look.colors[(edge.index + 1) % preview.look.colors.length] }
+                        GradientStop { position: 0; color: preview.glow.colors[edge.index] }
+                        GradientStop { position: 1; color: preview.glow.colors[(edge.index + 1) % 4] }
                     }
 
                     SequentialAnimation on opacity {
-                        running: preview.look.looping
+                        running: preview.glow.looping && preview.visible
                         loops: Animation.Infinite
                         NumberAnimation { to: 0.4; duration: 1600 }
-                        NumberAnimation { to: 1; duration: 1600 }
+                        NumberAnimation { to: preview.glow.intensity; duration: 1600 }
                     }
                 }
-            }
-
-            // The edge margin: captions stay inside it.
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: preview.look.overscan * preview.height
-                color: "transparent"
-                border.width: 1
-                border.color: "#7f8ba0"
             }
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: preview.look.overscan * preview.height + 40 * preview.lines
+                anchors.bottomMargin: (root.settings.overscan * 1080 + 80) * preview.factor
+                visible: preview.glow.captions
                 text: "Turn on the lights"
-                color: "white"
+                color: root.textColor
                 font.family: root.look.font
-                font.pixelSize: 44 * preview.lines * preview.look.textScale
+                font.pixelSize: Math.max(1, 44 * preview.factor * root.settings.textScale)
+            }
+
+            // The edge margin.
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: root.settings.overscan * preview.height
+                color: "transparent"
+                border.width: 1
+                border.color: "#8a93a6"
             }
         }
 
         Text {
-            id: message
-
-            objectName: "message"
-            anchors.bottom: hintBar.top
-            anchors.bottomMargin: 12 * root.unit
-            anchors.left: rowList.left
-            anchors.leftMargin: 12 * root.unit
-            anchors.right: parent.right
-            text: root.settings.busy ? root.settings.message + " …" : root.settings.message
-            color: root.text
+            anchors.top: preview.bottom
+            anchors.topMargin: 12 * root.unit
+            anchors.horizontalCenter: preview.horizontalCenter
+            visible: preview.visible
+            text: "Preview"
+            color: root.secondaryColor
             font.family: root.look.font
-            font.pixelSize: 28 * root.unit
-            elide: Text.ElideRight
-            height: 40 * root.unit
+            font.pixelSize: 22 * root.unit
         }
 
-        Rectangle {
-            id: hintBar
+        // A sub-page: the values of a choice, a text entry, a confirmation.
+        Column {
+            id: subPageView
 
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: 72 * root.unit
-            radius: 20 * root.unit
-            color: root.card
+            x: rows.x
+            width: (root.settings.previewShown ? body.width - 480 * root.unit : body.width) - x
+            height: body.height
+            visible: root.subPage || root.settings.page === "entry"
+            spacing: 12 * root.unit
 
             Text {
-                objectName: "hint"
-                anchors.fill: parent
-                anchors.leftMargin: 32 * root.unit
-                anchors.rightMargin: 32 * root.unit
-                verticalAlignment: Text.AlignVCenter
-                text: root.settings.hint
-                color: root.text
+                width: parent.width
+                text: root.settings.pageTitle
+                textFormat: Text.PlainText
+                color: root.textColor
                 font.family: root.look.font
-                font.pixelSize: 28 * root.unit
+                font.pixelSize: 40 * root.unit
+                font.bold: true
                 elide: Text.ElideRight
+            }
+
+            Text {
+                width: parent.width
+                text: root.settings.pageHint
+                color: root.secondaryColor
+                font.family: root.look.font
+                font.pixelSize: 24 * root.unit
+                elide: Text.ElideRight
+            }
+
+            ListView {
+                id: items
+
+                objectName: "settingsItems"
+                width: parent.width
+                height: subPageView.height - 120 * root.unit
+                visible: root.subPage
+                spacing: 12 * root.unit
+                clip: true
+                interactive: false
+                model: root.settings.items.length
+                currentIndex: root.settings.item
+                highlight: Item {}
+                highlightMoveDuration: root.settings.motionMs
+                highlightRangeMode: ListView.ApplyRange
+                preferredHighlightBegin: 0
+                preferredHighlightEnd: height
+                topMargin: 4 * root.unit
+                bottomMargin: 4 * root.unit
+
+                delegate: Focusable {
+                    id: entryItem
+
+                    required property int index
+                    readonly property var modelData: root.settings.items[entryItem.index] ?? root.none
+
+                    objectName: "item" + entryItem.index
+                    x: 20 * root.unit
+                    width: items.width - 40 * root.unit
+                    height: 88 * root.unit
+                    focused: root.settings.item === entryItem.index
+
+                    Rectangle {
+                        id: mark
+
+                        x: 28 * root.unit
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 20 * root.unit
+                        height: width
+                        radius: width / 2
+                        color: entryItem.modelData.selected ? root.textColor : "transparent"
+                        border.width: 2 * root.unit
+                        border.color: entryItem.modelData.selected ? root.textColor : "transparent"
+                    }
+
+                    Text {
+                        anchors.left: mark.right
+                        anchors.leftMargin: 20 * root.unit
+                        anchors.right: parent.right
+                        anchors.rightMargin: 28 * root.unit
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: entryItem.modelData.label
+                        textFormat: Text.PlainText
+                        color: entryItem.modelData.destructive && !entryItem.focused ? root.dangerColor
+                                                                                      : root.textColor
+                        font.family: root.look.font
+                        font.pixelSize: 30 * root.unit
+                        font.bold: entryItem.modelData.selected
+                        elide: Text.ElideMiddle
+                    }
+                }
+            }
+
+            // The text entry; the on-screen keyboard opens for it.
+            Rectangle {
+                width: parent.width
+                height: 96 * root.unit
+                visible: root.settings.page === "entry"
+                radius: 20 * root.unit
+                color: root.raisedColor
+                border.width: 4 * root.unit
+                border.color: "#ffffff"
+
+                TextInput {
+                    id: entry
+
+                    objectName: "settingsEntry"
+                    anchors.fill: parent
+                    anchors.leftMargin: 28 * root.unit
+                    anchors.rightMargin: 28 * root.unit
+                    verticalAlignment: TextInput.AlignVCenter
+                    focus: root.settings.page === "entry"
+                    color: root.textColor
+                    selectionColor: root.look.accent
+                    font.family: root.look.font
+                    font.pixelSize: 32 * root.unit
+                    clip: true
+                    echoMode: root.settings.editSecret ? TextInput.Password : TextInput.Normal
+                    inputMethodHints: root.settings.editHints
+                    onVisibleChanged: {
+                        entry.text = root.settings.editText;
+                        // A focused text field opens Plasma's on-screen keyboard.
+                        if (entry.visible)
+                            entry.forceActiveFocus();
+                    }
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            root.settings.submitText(entry.text);
+                            event.accepted = true;
+                        } else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Back) {
+                            event.accepted = root.settings.key(event.key, false);
+                        }
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: entry.text.length === 0
+                        text: root.settings.editPlaceholder
+                        color: "#8a93a6"
+                        font.family: root.look.font
+                        font.pixelSize: 32 * root.unit
+                    }
+                }
             }
         }
     }
 
-    // A sub-page over the window: a list to choose from, a text to type or a question.
+    Text {
+        objectName: "settingsMessage"
+        x: root.marginX
+        width: root.width - 2 * root.marginX
+        anchors.bottom: hintBar.top
+        anchors.bottomMargin: 16 * root.unit
+        text: root.settings.message
+        textFormat: Text.PlainText
+        color: root.textColor
+        font.family: root.look.font
+        font.pixelSize: 28 * root.unit
+        elide: Text.ElideRight
+    }
+
     Rectangle {
-        anchors.fill: parent
-        color: "#cc05070a"
-        visible: root.area === "choices" || root.area === "editor" || root.area === "confirm"
+        id: hintBar
 
-        Rectangle {
-            id: page
+        objectName: "settingsHint"
+        x: root.marginX
+        y: root.height - root.marginY - height
+        width: root.width - 2 * root.marginX
+        height: 60 * root.unit
+        radius: height / 2
+        color: root.cardColor
 
-            objectName: "page"
+        Text {
             anchors.centerIn: parent
-            width: 1000 * root.unit
-            height: pageColumn.height + 96 * root.unit
-            radius: 28 * root.unit
-            color: "#161d27"
-            border.width: 2 * root.unit
-            border.color: "#3a4658"
-
-            Column {
-                id: pageColumn
-
-                x: 48 * root.unit
-                y: 48 * root.unit
-                width: parent.width - 96 * root.unit
-                spacing: 24 * root.unit
-
-                Text {
-                    text: root.settings.pageTitle
-                    color: root.text
-                    font.family: root.look.font
-                    font.pixelSize: 40 * root.unit
-                    font.bold: true
-                }
-
-                ListView {
-                    id: choiceList
-
-                    objectName: "choices"
-                    width: parent.width
-                    height: Math.min(count, 6) * 108 * root.unit
-                    visible: root.area === "choices"
-                    spacing: 12 * root.unit
-                    interactive: false
-                    clip: true
-                    model: root.settings.choices.length
-                    currentIndex: root.settings.choice
-                    highlight: Item {}
-                    highlightMoveDuration: root.settings.fade
-
-                    delegate: Card {
-                        id: choiceCard
-
-                        required property int index
-                        readonly property var item: root.settings.choices[choiceCard.index]
-
-                        objectName: "choice" + choiceCard.index
-                        x: 12 * root.unit
-                        width: ListView.view.width - 24 * root.unit
-                        height: 96 * root.unit
-                        focused: ListView.isCurrentItem
-
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 36 * root.unit
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: (choiceCard.item.selected ? "✓  " : "") + choiceCard.item.label
-                            color: root.text
-                            font.family: root.look.font
-                            font.pixelSize: 30 * root.unit
-                        }
-
-                        Text {
-                            anchors.right: parent.right
-                            anchors.rightMargin: 32 * root.unit
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "default"
-                            visible: choiceCard.item.isDefault
-                            color: root.secondary
-                            font.family: root.look.font
-                            font.pixelSize: 22 * root.unit
-                        }
-                    }
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 96 * root.unit
-                    visible: root.area === "editor"
-                    radius: 16 * root.unit
-                    color: root.cardFocus
-                    border.width: 4 * root.unit
-                    border.color: root.text
-
-                    TextInput {
-                        id: entry
-
-                        objectName: "settingsEntry"
-                        anchors.fill: parent
-                        anchors.leftMargin: 28 * root.unit
-                        anchors.rightMargin: 28 * root.unit
-                        verticalAlignment: TextInput.AlignVCenter
-                        echoMode: root.settings.editSecret ? TextInput.Password : TextInput.Normal
-                        inputMethodHints: root.settings.editHints
-                        color: root.text
-                        selectionColor: root.look.accent
-                        font.family: root.look.font
-                        font.pixelSize: 32 * root.unit
-                        clip: true
-
-                        onAccepted: root.settings.submit(entry.text)
-                        Keys.onPressed: event => {
-                            event.accepted = root.settings.press(event.key, event.isAutoRepeat);
-                        }
-                    }
-                }
-
-                Text {
-                    width: parent.width
-                    visible: root.area === "confirm"
-                    text: root.settings.confirmText
-                    color: root.text
-                    font.family: root.look.font
-                    font.pixelSize: 30 * root.unit
-                    wrapMode: Text.WordWrap
-                }
-
-                Row {
-                    visible: root.area === "confirm"
-                    spacing: 32 * root.unit
-
-                    Card {
-                        objectName: "confirmCancel"
-                        width: 300 * root.unit
-                        height: 96 * root.unit
-                        focused: !root.settings.confirmYes
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "Cancel"
-                            color: root.text
-                            font.family: root.look.font
-                            font.pixelSize: 30 * root.unit
-                        }
-                    }
-
-                    Card {
-                        objectName: "confirmYes"
-                        width: 300 * root.unit
-                        height: 96 * root.unit
-                        focused: root.settings.confirmYes
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: "Confirm"
-                            color: root.danger
-                            font.family: root.look.font
-                            font.pixelSize: 30 * root.unit
-                        }
-                    }
-                }
-            }
+            width: parent.width - 48 * root.unit
+            horizontalAlignment: Text.AlignHCenter
+            text: root.settings.hint
+            color: root.secondaryColor
+            font.family: root.look.font
+            font.pixelSize: 24 * root.unit
+            elide: Text.ElideRight
         }
     }
 }

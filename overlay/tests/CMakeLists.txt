@@ -26,3 +26,6 @@ add_dependencies(tst_process plasma-assist-overlay)
 assist_test(tst_with_service integration assistservice)
 target_compile_definitions(tst_with_service PRIVATE ASSIST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/..")
 set_tests_properties(tst_with_service PROPERTIES TIMEOUT 120)
+
+# The settings window.
+assist_test(tst_settingsmodel unit assistcore)

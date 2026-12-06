@@ -93,7 +93,9 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
     view.resize(1920, 1080);
     view.show();
     QStringList written;
+    int asked = 0;
     const auto shot = [&](const QString &name) {
+        ++asked;
         settle(400);
         const QString file = u"%1/%2-%3.png"_s.arg(directory).arg(written.size() + 1, 2, 10, QLatin1Char('0')).arg(name);
         if (view.grabWindow().save(file)) {
@@ -102,7 +104,7 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
     };
     const auto keys = [&](std::initializer_list<int> list) {
         for (int key : list) {
-            model.press(key);
+            model.key(key);
         }
     };
     model.replied(
@@ -118,35 +120,38 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
     model.setServiceRunning(true);
     model.setBridgePresent(true);
     model.replied(u"GetSettings"_s, demoSettings());
-    shot(u"home-assistant"_s);
-    keys({Qt::Key_Escape, Qt::Key_Down});
+    const int Up = Qt::Key_Up, Down = Qt::Key_Down, Right = Qt::Key_Right, Ok = Qt::Key_Return, Back = Qt::Key_Escape;
     shot(u"sections"_s);
-    keys({Qt::Key_Right});
+    keys({Right});
+    shot(u"home-assistant"_s);
+    keys({Down, Down, Down, Ok});
+    shot(u"voice-assistant-choices"_s);
+    keys({Back, Back, Down, Right});
     shot(u"wake-word"_s);
-    keys({Qt::Key_Return});
+    keys({Ok});
     shot(u"wake-word-choices"_s);
-    keys({Qt::Key_Escape, Qt::Key_Escape, Qt::Key_Down, Qt::Key_Right, Qt::Key_Down, Qt::Key_Down, Qt::Key_Return});
+    keys({Back, Back, Down, Right, Down, Down, Ok});
     model.setLevel(0.6);
     shot(u"microphone-test"_s);
-    model.release(Qt::Key_Return);
-    keys({Qt::Key_Escape, Qt::Key_Down, Qt::Key_Right});
+    model.release(Ok);
+    keys({Back, Down, Right});
     shot(u"listening"_s);
-    keys({Qt::Key_Escape, Qt::Key_Down, Qt::Key_Right, Qt::Key_Down, Qt::Key_Down});
+    keys({Back, Down, Right});
     shot(u"look"_s);
-    keys({Qt::Key_Escape, Qt::Key_Down, Qt::Key_Right});
-    shot(u"reset"_s);
-    keys({Qt::Key_Return});
-    shot(u"reset-confirm"_s);
-    keys({Qt::Key_Escape, Qt::Key_Escape, Qt::Key_Up, Qt::Key_Up, Qt::Key_Up, Qt::Key_Up, Qt::Key_Up, Qt::Key_Right, Qt::Key_Return});
-    shot(u"address-editor"_s);
-    keys({Qt::Key_Escape, Qt::Key_Down, Qt::Key_Return});
+    keys({Ok});
+    shot(u"colour-choices"_s);
+    keys({Back, Back, Up, Up, Up, Up, Right, Up, Up, Up, Ok});
+    shot(u"address-entry"_s);
+    keys({Back, Down, Ok});
     if (auto *entry = view.rootObject()->findChild<QQuickItem *>(u"settingsEntry"_s)) {
         entry->setProperty("text", u"eyJhbGciOiJIUzI1NiJ9.demo"_s);
     }
-    shot(u"token-editor"_s);
-    keys({Qt::Key_Escape, Qt::Key_Down, Qt::Key_Down, Qt::Key_Down, Qt::Key_Down, Qt::Key_Return});
+    shot(u"token-entry"_s);
+    keys({Back, Down, Down, Down, Down, Ok});
     shot(u"forget-confirm"_s);
-    return written.size() == 12 ? written : QStringList();
+    keys({Back, Back, Down, Down, Down, Down, Down, Right, Ok});
+    shot(u"reset-confirm"_s);
+    return written.size() == asked ? written : QStringList();
 }
 
 int runSettings(QGuiApplication &app, const QStringList &arguments, const QString &root)

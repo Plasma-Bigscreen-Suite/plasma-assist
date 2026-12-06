@@ -60,6 +60,7 @@ updates** switch there, with `--no-auto-update` when installing, or with
 ```sh
 plasma-assist activate          # listen now (what a remote button does)
 plasma-assist cancel            # stop listening or speaking
+plasma-assist toggle            # listen when idle, else stop (what a press of the button does)
 plasma-assist mute | unmute     # close or open the microphone
 plasma-assist wake-word on [--mode local|home_assistant] | off
 plasma-assist state             # everything, as JSON
@@ -84,8 +85,38 @@ speak. Home Assistant's own transcript replaces them when you stop.
 
 ### A Bigscreen Remote button
 
-[Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers this as a
-ready-made action in its settings app. Written in its config, for a button's tap:
+[Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as
+ready-made actions in its settings app. One button can do both:
+
+- **Press** it to start listening; press it again to stop the assistant, whatever it is doing
+  (listening, thinking or speaking). That is the `toggle` command.
+- **Hold** it to talk: the assistant listens for exactly as long as the button is down, however
+  long you pause, and answers when you let go. A brush shorter than 0.3 s sends nothing. A hold
+  ends by itself after `max_hold` (30 s), and when the remote's program stops while the button
+  is down, as if it had been let go.
+
+Bigscreen Remote waits `hold_ms` (600 ms) to tell a press from a hold. So that the first word
+of a hold is not lost, the button's `press` action sends `prepare` the moment it goes down: the
+assistant opens the microphone and keeps what it hears in memory (at most 3 s, never sent unless
+a turn starts); the hold's `activate` with `"mode": "hold"` then starts the turn with that sound
+first, and letting go sends `finish`. A press shorter than `hold_ms` sends `toggle`, which starts
+an ordinary turn with that sound first, or stops the assistant.
+
+Written in the remote's config, for the assistant button (`KEY_VOICECOMMAND` on many remotes):
+
+```toml
+[buttons.voicecommand]
+key = "KEY_VOICECOMMAND"
+
+[buttons.voicecommand.default]
+press = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "prepare"}'] } }
+tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "toggle", "source": "remote"}'] } }
+hold = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote", "mode": "hold"}'] } }
+release = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "finish"}'] } }
+```
+
+`press` and `release` need a Bigscreen Remote release that has them; an older one refuses the
+whole file. Only a press, with `tap` alone, is the older single action:
 
 ```toml
 tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote"}'] } }
@@ -104,7 +135,12 @@ do nothing. A remote that cannot do this can run `plasma-assist activate` as a c
 - In the `home_assistant` wake word mode the dot is always on screen while idle. Any overlay on
   screen takes video off the graphics card's direct path to the display, which costs some power
   and may cost smoothness in demanding video; the other modes have that cost only during a turn.
-- One microphone turn at a time; a second `activate` during a turn is ignored.
+- One microphone turn at a time; a second `activate` during a turn is ignored. Holding the button
+  while the assistant answers does not interrupt it: press it to stop the answer, then hold it.
+- Push-to-talk asks Home Assistant not to end the audio at a pause with `input.no_vad`, which Home
+  Assistant reads for every audio run but documents nowhere and names in its schema only for runs
+  that start at the wake word. If a Home Assistant refuses it, the run is asked for again without
+  it; then a long pause during a hold may end the turn early.
 
 ## Validation log
 
@@ -128,6 +164,8 @@ microphone, speakers or display):
 Not yet checked on the television itself:
 
 - A real turn with its microphone, speakers and Home Assistant.
+- Push-to-talk with the real remote and a real Home Assistant (that it honours `no_vad` for a run
+  that starts at speech to text).
 - How the overlay looks and that it never takes focus, under KWin on the real display.
 - Ducking of a playing video.
 - The installer, the nightly update and a rollback, run for real.

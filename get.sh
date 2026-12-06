@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or upgrade Plasma Assist from its latest release, with one line:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Plasma-Bigscreen-Suite/plasma-assist/main/get.sh | sh
+#   curl -fsSL https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/latest/download/get.sh | sh
 #
 # Options are passed on to the release's install.sh, after "sh -s --":
 #

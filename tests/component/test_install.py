@@ -301,6 +301,32 @@ def test_the_scripts_name_the_release_not_the_staging_folder(home):
     assert os.readlink(release / "venv/bin/python3") == "/nonexistent/python3"
 
 
+def test_a_new_configuration_folder_is_private(home):
+    home.install()
+    assert home.config.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("contents", [(), ("settings.json",)])
+def test_an_open_configuration_folder_without_credentials_is_made_private(home, contents):
+    home.config.mkdir(parents=True)
+    home.config.chmod(0o775)
+    for name in contents:
+        (home.config / name).write_text("{}")
+    home.install()
+    assert home.config.stat().st_mode & 0o777 == 0o700
+
+
+def test_an_open_configuration_folder_with_credentials_is_left_for_the_service_to_refuse(home):
+    home.config.mkdir(parents=True)
+    home.config.chmod(0o755)
+    (home.config / "credentials.json").write_text("{}")
+    (home.config / "credentials.json").chmod(0o644)
+    result = home.install()
+    assert home.config.stat().st_mode & 0o777 == 0o755
+    assert (home.config / "credentials.json").stat().st_mode & 0o777 == 0o644
+    assert "can be read by other users" in result.stderr
+
+
 def test_running_it_again_reports_already_installed_and_keeps_the_settings(home):
     home.install()
     home.config.mkdir(parents=True, exist_ok=True)

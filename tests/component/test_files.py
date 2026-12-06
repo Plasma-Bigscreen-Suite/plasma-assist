@@ -136,3 +136,20 @@ def test_forget_removes_the_credentials(tmp_path):
     assert store.load() is not None
     store.forget()
     assert not store.path.exists() and store.load() is None
+
+
+@pytest.mark.parametrize("save", ["settings", "credentials", "extras"])
+def test_the_folder_is_created_private_whatever_the_umask(tmp_path, save):
+    folder = tmp_path / "config" / "plasma-assist"
+    old = os.umask(0o002)
+    try:
+        if save == "settings":
+            SettingsFile(folder / "settings.json").save(Settings())
+        elif save == "credentials":
+            CredentialsFile(folder / "credentials.json").save("https://ha.example", "t" * 40)
+        else:
+            ExtrasFile(folder / "extras").add("partials")
+    finally:
+        os.umask(old)
+    assert folder.stat().st_mode & 0o777 == 0o700
+    CredentialsFile(folder / "credentials.json").check()

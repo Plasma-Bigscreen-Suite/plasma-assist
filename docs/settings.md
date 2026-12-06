@@ -32,8 +32,32 @@ It is made for the remote and needs six keys:
 | --- | --- | --- | --- | --- |
 | Up, Down | the section | the row | the item | |
 | Left, Right | | change the value (held: faster) | | |
-| OK | open the section | switch, or open all values (the first is the default), or start | choose | save |
-| Back | close the window | back to the sections | cancel | cancel |
+| OK | open the section | switch, or open all values (the first is the default), or start | choose | on the field: the on-screen keyboard (save once typed); on a button: press it |
+| Back | close the window | back to the sections | cancel | close the on-screen keyboard, then cancel |
+
+### The text entry
+
+The address, the access token and colours of your own are typed into a text field with buttons
+under it: **Save** and **Cancel**, and for colours also **Clear** (an empty field, saved, puts the
+default colours back).
+
+- The field has the focus when the entry opens, and the on-screen keyboard stays closed: a keyboard
+  plugged into the television types straight into the field.
+- OK on the field opens the on-screen keyboard; Back closes it again and stays in the entry. While
+  it is open, the field, its buttons, the message line and the hint bar move above it.
+- Down (or Tab) goes to the buttons, Left and Right move between them, Up returns to the field. OK
+  on Save saves; a text that is refused ("Nothing was typed") is explained on the message line
+  and the entry stays open. Clear empties the field and returns to it; nothing is saved until
+  Save. Cancel, or Back, leaves without saving.
+- On the field, Left and Right move the caret and Backspace deletes; they never leave the field.
+- Enter (on a keyboard or on the on-screen keyboard) saves once the text has changed since the
+  field got the focus (or since the last refusal or Clear); on an unchanged text it opens or
+  closes the on-screen keyboard, like OK. A remote's OK arrives as Enter or as Select, so the same
+  button opens the keyboard on a fresh field and saves what was typed. Escape closes the on-screen
+  keyboard first, then leaves.
+- While the on-screen keyboard is open, a remote's arrows and OK move and press its keys; its own
+  Enter saves.
+- The token field shows dots, starts empty, and the token is never shown, logged or put back.
 
 On top the status: version, whether the assistant and the bridge run, Home Assistant and the
 microphone. At the bottom a line says what the keys do on the focused row and its default.

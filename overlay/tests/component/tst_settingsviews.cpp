@@ -179,6 +179,12 @@ class TestSettingsViews : public QObject
             f.click(Qt::Key_Down);
             QTRY_VERIFY(f.focused(u"item1"_s));
             f.click(Qt::Key_Return);
+        } else if (kind == QLatin1String("info")) {
+            // Only shown: OK does nothing.
+            f.click(Qt::Key_Return);
+            QCOMPARE(f.model.page(), u"rows"_s);
+            QVERIFY(f.take().isEmpty());
+            return;
         } else {
             f.click(Qt::Key_Return);
         }
@@ -221,7 +227,7 @@ private Q_SLOTS:
                 if (QTest::currentTestFailed()) {
                     QFAIL(qPrintable(key));
                 }
-                QVERIFY2(!sent.isEmpty(), qPrintable(key));
+                QVERIFY2(!sent.isEmpty() || spec.value(u"kind"_s) == u"info"_s, qPrintable(key));
                 // Back on the row it was on.
                 QTRY_VERIFY2(f.focused(name), qPrintable(key + u" after the change"_s));
                 changed.append(key);
@@ -298,7 +304,7 @@ private Q_SLOTS:
         Fixture f;
         QTemporaryDir directory;
         const QStringList written = screenshots(f.view, f.model, directory.path() + u"/shots"_s);
-        QCOMPARE(written.size(), 13);
+        QCOMPARE(written.size(), 14);
         for (const QString &file : written) {
             const QImage image(file);
             QCOMPARE(image.size(), QSize(1920, 1080));
@@ -319,7 +325,7 @@ private Q_SLOTS:
         QCOMPARE(runSettings(*qGuiApp, {u"x"_s, u"window"_s}), 2);
         QTemporaryDir directory;
         QCOMPARE(runSettings(*qGuiApp, {u"x"_s, u"--screenshot"_s, directory.path()}), 0);
-        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), 13);
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), 14);
         QFile blocker(directory.path() + u"/file"_s);
         QVERIFY(blocker.open(QIODevice::WriteOnly));
         blocker.close();

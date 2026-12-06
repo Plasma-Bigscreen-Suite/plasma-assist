@@ -2,8 +2,10 @@
 // played back: what it shows, and what it asks the service to do.
 #include "core/settingsmodel.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -63,6 +65,18 @@ QJsonObject failed(const QString &message)
     return {{u"ok"_s, false}, {u"error"_s, QJsonObject{{u"code"_s, u"unavailable"_s}, {u"message"_s, message}}}};
 }
 
+const char *const Checked = "2026-12-06T04:41:00+00:00";
+
+QJsonObject updates()
+{
+    return {{u"installed"_s, u"1.2.3"_s},
+            {u"staged"_s, QJsonObject{{u"version"_s, u"1.3.0"_s}, {u"reason"_s, u"busy"_s}}},
+            {u"checked"_s, QLatin1String(Checked)},
+            {u"result"_s, u"deferred"_s},
+            {u"message"_s, u"Plasma Assist is busy; 1.3.0 waits."_s},
+            {u"automatic"_s, true}};
+}
+
 QJsonObject snapshot(const QJsonObject &changes = {}, const QJsonObject &now = state(), bool tokenSaved = true)
 {
     QJsonObject settings = defaults();
@@ -74,7 +88,8 @@ QJsonObject snapshot(const QJsonObject &changes = {}, const QJsonObject &now = s
          {u"defaults"_s, defaults()},
          {u"state"_s, now},
          {u"home_assistant"_s,
-          QJsonObject{{u"address"_s, tokenSaved ? u"https://ha.example:8123"_s : QString()}, {u"token_saved"_s, tokenSaved}, {u"version"_s, u"2026.12.0"_s}}}});
+          QJsonObject{{u"address"_s, tokenSaved ? u"https://ha.example:8123"_s : QString()}, {u"token_saved"_s, tokenSaved}, {u"version"_s, u"2026.12.0"_s}}},
+         {u"updates"_s, updates()}});
 }
 
 QJsonObject json(const QVariant &text)
@@ -169,7 +184,7 @@ private Q_SLOTS:
     void everyRowIsInTheLayout()
     {
         const QList<QVariantMap> rows = SettingsModel::layout();
-        QCOMPARE(rows.size(), 26);
+        QCOMPARE(rows.size(), 31);
         SettingsModel model;
         QCOMPARE(model.sections().size(), 6);
         for (const QVariant &section : model.sections()) {
@@ -179,7 +194,7 @@ private Q_SLOTS:
         for (const QVariantMap &row : rows) {
             kinds.append(row.value(u"kind"_s).toString());
         }
-        for (const char *kind : {"switch", "number", "choice", "text", "secret", "action", "hold", "danger"}) {
+        for (const char *kind : {"switch", "number", "choice", "text", "secret", "action", "hold", "danger", "info"}) {
             QVERIFY2(kinds.contains(QLatin1String(kind)), kind);
         }
     }
@@ -707,7 +722,7 @@ private Q_SLOTS:
         QCOMPARE(h.model.message(), u"Home Assistant is forgotten"_s);
         QCOMPARE(h.methods(), QStringList{u"GetSettings"_s});
 
-        h.go(5, 0);
+        h.go(5, 5);
         h.keys({Qt::Key_Return});
         QCOMPARE(h.model.pageTitle(), u"Reset all settings?"_s);
         QVERIFY(h.model.pageHint().contains(u"muted microphone stays muted"_s));
@@ -719,6 +734,102 @@ private Q_SLOTS:
         QCOMPARE(h.sent.first().arguments.value(0).toString(), u"[]"_s);
         h.model.replied(u"Reset"_s, ok({{u"settings"_s, defaults()}}));
         QCOMPARE(h.model.status().value(0).toMap().value(u"value"_s).toString(), u"1.2.3"_s);
+    }
+
+    void updatesAreShownAndStartedFromTheirSection()
+    {
+        Harness h;
+        h.go(5, 0);
+        QCOMPARE(h.model.sections().at(5).toMap().value(u"title"_s).toString(), u"Updates and reset"_s);
+        // Shown only: OK does nothing, and Right is not used.
+        QCOMPARE(h.row().value(u"kind"_s).toString(), u"info"_s);
+        QCOMPARE(h.value(), u"1.2.3"_s);
+        QCOMPARE(h.model.hint(), u"Up/Down: move   Left or Back: sections"_s);
+        QVERIFY(h.model.key(Qt::Key_Return));
+        QVERIFY(!h.model.key(Qt::Key_Right));
+        QCOMPARE(h.model.page(), u"rows"_s);
+        QVERIFY(h.sent.isEmpty());
+        h.keys({Qt::Key_Down});
+        QCOMPARE(h.value(), u"1.3.0"_s);
+        QCOMPARE(h.row().value(u"hint"_s).toString(), u"Waiting until nothing is showing"_s);
+        // The last check: when, what came of it, and what it said.
+        h.keys({Qt::Key_Down});
+        const QString when = QLocale().toString(QDateTime::fromString(QLatin1String(Checked), Qt::ISODate).toLocalTime(), u"d MMM HH:mm"_s);
+        QCOMPARE(h.value(), when + u" · Waiting"_s);
+        QCOMPARE(h.row().value(u"hint"_s).toString(), u"Plasma Assist is busy; 1.3.0 waits."_s);
+        QVERIFY(h.sent.isEmpty());
+
+        // Automatic updates: the timer, switched through the service, then read again.
+        h.keys({Qt::Key_Down});
+        QCOMPARE(h.value(), u"On"_s);
+        h.keys({Qt::Key_Left});
+        QCOMPARE(h.methods(), QStringList{u"SetAutomaticUpdates"_s});
+        QCOMPARE(h.sent.first().arguments.value(0).toBool(), false);
+        QCOMPARE(h.value(), u"Off"_s);
+        h.sent.clear();
+        h.model.replied(u"SetAutomaticUpdates"_s, ok());
+        QCOMPARE(h.methods(), QStringList{u"GetSettings"_s});
+        h.sent.clear();
+        h.keys({Qt::Key_Return});
+        QCOMPARE(h.sent.first().arguments.value(0).toBool(), true);
+        h.sent.clear();
+        h.model.replied(u"SetAutomaticUpdates"_s, failed(u"automatic updates could not be changed (systemd)"_s));
+        QCOMPARE(h.model.message(), u"Automatic updates could not be changed (systemd)"_s);
+        QCOMPARE(h.methods(), QStringList{u"GetSettings"_s});
+
+        // Update now.
+        h.keys({Qt::Key_Down});
+        h.sent.clear();
+        h.keys({Qt::Key_Return});
+        QCOMPARE(h.methods(), QStringList{u"UpdateNow"_s});
+        QCOMPARE(h.model.message(), u"Looking for an update…"_s);
+        h.sent.clear();
+        h.model.replied(u"UpdateNow"_s, ok());
+        QCOMPARE(h.model.message(), u"The update has started: it installs as soon as nothing is showing"_s);
+        QCOMPARE(h.methods(), QStringList{u"GetSettings"_s});
+        // A settings change keeps what is known of the updates.
+        h.model.replied(u"Configure"_s, ok({{u"settings"_s, defaults()}}));
+        h.go(5, 0);
+        QCOMPARE(h.value(), u"1.2.3"_s);
+    }
+
+    void updatesNotKnownYet_data()
+    {
+        QTest::addColumn<QJsonObject>("updates");
+        QTest::addColumn<QStringList>("shown");
+        QTest::newRow("nothing known") << QJsonObject() << QStringList{u"–"_s, u"None"_s, u"Never"_s, u"Not known"_s};
+        QJsonObject failed = updates();
+        failed[u"staged"_s] = QJsonObject{{u"version"_s, u"1.3.0"_s}, {u"reason"_s, u"failed"_s}};
+        failed[u"automatic"_s] = false;
+        failed[u"message"_s] = QJsonValue::Null;
+        const QString when = QLocale().toString(QDateTime::fromString(QLatin1String(Checked), Qt::ISODate).toLocalTime(), u"d MMM HH:mm"_s);
+        for (const auto &[result, text] : {std::pair{"failed", "Failed"}, std::pair{"current", "Up to date"}, std::pair{"updated", "Updated"},
+                                           std::pair{"skipped-bad", "Skipped a release that failed here"}, std::pair{"new", "–"}}) {
+            failed[u"result"_s] = QLatin1String(result);
+            QTest::newRow(result) << failed << QStringList{u"1.2.3"_s, u"1.3.0"_s, when + u" · "_s + QString::fromUtf8(text), u"Off"_s};
+        }
+    }
+
+    void updatesNotKnownYet()
+    {
+        QFETCH(QJsonObject, updates);
+        QFETCH(QStringList, shown);
+        QJsonObject reply = snapshot();
+        QJsonObject result = reply.value(u"result"_s).toObject();
+        result[u"updates"_s] = updates;
+        reply[u"result"_s] = result;
+        Harness h(reply);
+        h.go(5, 0);
+        for (const QString &text : shown) {
+            QCOMPARE(h.value(), text);
+            h.keys({Qt::Key_Down});
+        }
+        h.go(5, 1);
+        const bool failed = updates.contains(u"staged"_s);
+        QCOMPARE(h.row().value(u"hint"_s).toString(),
+                 failed ? u"Could not be switched to; tried again at the next check"_s : u"A newer release waits here while something is showing"_s);
+        h.keys({Qt::Key_Down});
+        QCOMPARE(h.row().value(u"hint"_s).toString(), u"Every night, and each time the TV starts or wakes"_s);
     }
 
     void theMicrophoneTestRunsWhileOkIsHeld()

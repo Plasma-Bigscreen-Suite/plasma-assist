@@ -1,6 +1,8 @@
 #include "core/settingsmodel.h"
 
+#include <QDateTime>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QUuid>
 #include <cmath>
 
@@ -20,7 +22,7 @@ const SectionSpec Sections[] = {
     {"microphone", "Microphone", "audio-input-microphone|microphone-sensitivity-high"},
     {"listening", "Listening", "chronometer|clock"},
     {"look", "Look", "preferences-desktop-color|color-management"},
-    {"reset", "Reset", "edit-reset|edit-undo"},
+    {"updates", "Updates and reset", "system-software-update|update-none|edit-reset"},
 };
 constexpr int SectionCount = int(std::size(Sections));
 
@@ -28,7 +30,7 @@ struct RowSpec {
     int section;
     const char *key;
     const char *label;
-    const char *kind; // switch, number, choice, text, secret, action, hold, danger
+    const char *kind; // switch, number, choice, text, secret, action, hold, danger, info (shown only)
     const char *help;
 };
 
@@ -58,6 +60,11 @@ const RowSpec Rows[] = {
     {4, "motion", "Motion", "choice", "Reduced: half as much; None: still"},
     {4, "overscan", "Edge margin", "number", "Keeps text off cropped edges"},
     {4, "captions", "Live captions", "switch", "Your words while you speak"},
+    {5, "installed", "Installed version", "info", "Plasma Assist on this TV"},
+    {5, "staged", "Waiting to be installed", "info", "A newer release waits here while something is showing"},
+    {5, "last_check", "Last check", "info", "Every night, and each time the TV starts or wakes"},
+    {5, "automatic_updates", "Automatic updates", "switch", "Off: a new release is installed only when you choose Update now"},
+    {5, "update_now", "Update now", "action", "Installs a newer release, or the waiting one, as soon as nothing is showing"},
     {5, "reset_all", "Reset all settings", "danger", "Every setting back to its default; a muted microphone stays muted"},
 };
 
@@ -244,6 +251,9 @@ QString SettingsModel::rowKind() const
 
 QJsonValue SettingsModel::value(const QString &key) const
 {
+    if (key == QLatin1String("automatic_updates")) {
+        return m_updates.value(u"automatic"_s); // the update timer, not a setting
+    }
     return valueIn(m_settings, key);
 }
 
@@ -347,7 +357,32 @@ QString SettingsModel::display(const QString &key) const
         // The version of the Home Assistant it is connected to.
         return m_state.value(u"home_assistant"_s)[u"connected"_s].toBool() ? m_homeAssistant.value(u"version"_s).toString() : QString();
     }
-    return label(key, value(key));
+    const QStringList updates{u"installed"_s, u"staged"_s, u"last_check"_s, u"automatic_updates"_s};
+    return updates.contains(key) ? updateText(key) : label(key, value(key));
+}
+
+QString SettingsModel::updateText(const QString &key) const
+{
+    if (key == QLatin1String("installed")) {
+        return m_updates.value(u"installed"_s).toString(u"–"_s);
+    }
+    if (key == QLatin1String("staged")) {
+        return m_updates.value(u"staged"_s)[u"version"_s].toString(u"None"_s);
+    }
+    if (key == QLatin1String("last_check")) {
+        const QDateTime checked = QDateTime::fromString(m_updates.value(u"checked"_s).toString(), Qt::ISODate);
+        if (!checked.isValid()) {
+            return u"Never"_s;
+        }
+        const QHash<QString, QString> results{{u"current"_s, u"Up to date"_s},
+                                              {u"updated"_s, u"Updated"_s},
+                                              {u"deferred"_s, u"Waiting"_s},
+                                              {u"skipped-bad"_s, u"Skipped a release that failed here"_s},
+                                              {u"failed"_s, u"Failed"_s}};
+        return QLocale().toString(checked.toLocalTime(), u"d MMM HH:mm"_s) + u" · "_s + results.value(m_updates.value(u"result"_s).toString(), u"–"_s);
+    }
+    const QJsonValue automatic = value(key);
+    return automatic.isBool() ? label(key, automatic) : u"Not known"_s;
 }
 
 QVariantList SettingsModel::rows() const
@@ -360,11 +395,22 @@ QVariantList SettingsModel::rows() const
         list.append(QVariantMap{{u"key"_s, key},
                                 {u"label"_s, QLatin1String(each.label)},
                                 {u"kind"_s, kind == QLatin1String("number") ? u"stepper"_s : kind},
-                                {u"hint"_s, QLatin1String(each.help)},
+                                {u"hint"_s, hintOf(key, QLatin1String(each.help))},
                                 {u"value"_s, display(key)},
                                 {u"enabled"_s, true}});
     }
     return list;
+}
+
+QString SettingsModel::hintOf(const QString &key, const QString &help) const
+{
+    // Why the staged release waits, and what the last check said.
+    const QString reason = m_updates.value(u"staged"_s)[u"reason"_s].toString();
+    if (key == QLatin1String("staged") && !reason.isEmpty()) {
+        return reason == QLatin1String("busy") ? u"Waiting until nothing is showing"_s : u"Could not be switched to; tried again at the next check"_s;
+    }
+    const QString said = m_updates.value(u"message"_s).toString();
+    return key == QLatin1String("last_check") && !said.isEmpty() ? said : help;
 }
 
 QVariantList SettingsModel::items() const
@@ -464,6 +510,9 @@ QString SettingsModel::hint() const
     }
     if (kind == QLatin1String("hold")) {
         return u"Hold OK: listen   Left or Back: sections"_s;
+    }
+    if (kind == QLatin1String("info")) {
+        return u"Up/Down: move   Left or Back: sections"_s;
     }
     return u"OK: do it   Left or Back: sections"_s;
 }
@@ -586,7 +635,8 @@ bool SettingsModel::key(int key, bool autoRepeat)
         } else if (sideways && valueRow) {
             stepRow(side, autoRepeat);
         } else if (isOk(key)) {
-            if (!autoRepeat) {
+            // A row that is only shown does nothing.
+            if (!autoRepeat && kind != QLatin1String("info")) {
                 activateRow();
             }
         } else if (isBack(key) || key == Qt::Key_Left) {
@@ -691,6 +741,9 @@ void SettingsModel::activateRow()
         go(u"confirm"_s, 0);
     } else if (kind == QLatin1String("hold")) {
         startTest();
+    } else if (key == QLatin1String("update_now")) {
+        setMessage(u"Looking for an update…"_s);
+        Q_EMIT request(u"UpdateNow"_s, {});
     } else if (key == QLatin1String("test_connection")) {
         m_busy = true;
         setMessage(u"Logging in to Home Assistant…"_s);
@@ -726,6 +779,10 @@ void SettingsModel::pick(const QString &key, const QJsonValue &chosen)
     if (key == QLatin1String("muted")) {
         execute({{u"command"_s, u"set_muted"_s}, {u"muted"_s, chosen.toBool()}});
         m_settings[key] = chosen;
+        Q_EMIT changed();
+    } else if (key == QLatin1String("automatic_updates")) {
+        m_updates[u"automatic"_s] = chosen;
+        Q_EMIT request(u"SetAutomaticUpdates"_s, {chosen.toBool()});
         Q_EMIT changed();
     } else if (key == QLatin1String("wake_word")) {
         QJsonObject values{{u"wake_word_enabled"_s, chosen.toString() != QLatin1String("off")}};
@@ -893,6 +950,7 @@ void SettingsModel::applySnapshot(const QJsonObject &result)
     m_defaults = result.value(u"defaults"_s).toObject();
     m_state = result.value(u"state"_s).toObject();
     m_homeAssistant = result.value(u"home_assistant"_s).toObject();
+    m_updates = result.value(u"updates"_s).toObject();
     if (m_state.value(u"home_assistant"_s)[u"connected"_s].toBool() && !wasConnected) {
         Q_EMIT request(u"Pipelines"_s, {});
     }
@@ -912,7 +970,8 @@ void SettingsModel::replied(const QString &method, const QJsonObject &reply)
     }
     if (!ok) {
         setMessage(problem.isEmpty() ? u"The assistant did not answer"_s : problem);
-        if (method == QLatin1String("Configure") || method == QLatin1String("Reset") || method == QLatin1String("Execute")) {
+        if (method == QLatin1String("Configure") || method == QLatin1String("Reset") || method == QLatin1String("Execute")
+            || method == QLatin1String("SetAutomaticUpdates")) {
             refresh(); // show what really is set
         }
         return;
@@ -925,8 +984,11 @@ void SettingsModel::replied(const QString &method, const QJsonObject &reply)
     } else if (method == QLatin1String("Microphones")) {
         m_microphones = result.value(u"microphones"_s).toArray();
     } else if (method == QLatin1String("Configure") || method == QLatin1String("Reset")) {
-        applySnapshot(
-            {{u"settings"_s, result.value(u"settings"_s)}, {u"defaults"_s, m_defaults}, {u"state"_s, m_state}, {u"home_assistant"_s, m_homeAssistant}});
+        applySnapshot({{u"settings"_s, result.value(u"settings"_s)},
+                       {u"defaults"_s, m_defaults},
+                       {u"state"_s, m_state},
+                       {u"home_assistant"_s, m_homeAssistant},
+                       {u"updates"_s, m_updates}});
     } else if (method == QLatin1String("TestConnection") || method == QLatin1String("SaveCredentials")) {
         const QString version = result.value(u"version"_s).toString();
         QString text = method == QLatin1String("SaveCredentials") ? u"Saved. "_s : QString();
@@ -942,6 +1004,11 @@ void SettingsModel::replied(const QString &method, const QJsonObject &reply)
         m_message = text;
     } else if (method == QLatin1String("ForgetHomeAssistant")) {
         m_message = u"Home Assistant is forgotten"_s;
+        refresh();
+    } else if (method == QLatin1String("UpdateNow")) {
+        m_message = u"The update has started: it installs as soon as nothing is showing"_s;
+        refresh();
+    } else if (method == QLatin1String("SetAutomaticUpdates")) {
         refresh();
     } else if (method == QLatin1String("Execute") && result.isEmpty()) {
         m_message = u"Listening: say something"_s;

@@ -58,7 +58,9 @@ QJsonObject demoSettings()
                   "wake_word": {"enabled": true, "mode": "local", "phrases": ["Okay Nabu"]},
                   "microphone": {"available": true, "muted": false},
                   "home_assistant": {"configured": true, "connected": true}},
-        "home_assistant": {"address": "https://homeassistant.local:8123", "token_saved": true, "version": "2026.12.0"}}})")
+        "home_assistant": {"address": "https://homeassistant.local:8123", "token_saved": true, "version": "2026.12.0"},
+        "updates": {"staged": {"version": "0.3.0", "reason": "busy"}, "checked": "2026-12-06T04:41:00+00:00",
+                    "result": "deferred", "message": "Plasma Assist is busy; 0.3.0 waits.", "automatic": true}}})")
                             .object();
     QJsonObject result = reply[u"result"_s].toObject();
     QJsonObject defaults = result[u"settings"_s].toObject();
@@ -67,6 +69,9 @@ QJsonObject demoSettings()
     QJsonObject state = result[u"state"_s].toObject();
     state[u"version"_s] = QStringLiteral(ASSIST_VERSION);
     result[u"state"_s] = state;
+    QJsonObject updates = result[u"updates"_s].toObject();
+    updates[u"installed"_s] = QStringLiteral(ASSIST_VERSION);
+    result[u"updates"_s] = updates;
     reply[u"result"_s] = result;
     return reply;
 }
@@ -131,7 +136,9 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
     shot(u"token-entry"_s);
     keys({Back, Down, Down, Down, Down, Ok});
     shot(u"forget-confirm"_s);
-    keys({Back, Back, Down, Down, Down, Down, Down, Right, Ok});
+    keys({Back, Back, Down, Down, Down, Down, Down, Right});
+    shot(u"updates"_s);
+    keys({Down, Down, Down, Down, Down, Ok});
     shot(u"reset-confirm"_s);
     return written.size() == asked ? written : QStringList();
 }

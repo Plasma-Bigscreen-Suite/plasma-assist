@@ -504,8 +504,16 @@ QString SettingsModel::hint() const
     if (m_page == QLatin1String("choices")) {
         return u"Up/Down: move   OK: choose   Back: cancel"_s;
     }
+    if (m_page == QLatin1String("entry") && m_entryButton >= 0) {
+        return u"Left/Right: choose   OK: %1   Up: text field   Back: cancel"_s.arg(entryButtons().at(m_entryButton).toLower());
+    }
+    if (m_page == QLatin1String("entry") && m_keyboardShown) {
+        return m_typed == m_baseline ? u"Type on the on-screen keyboard   Back: hide the keyboard"_s
+                                     : u"Type on the on-screen keyboard   Enter: save   Back: hide the keyboard"_s;
+    }
     if (m_page == QLatin1String("entry")) {
-        return u"Type with the on-screen keyboard   OK: save   Back: cancel"_s;
+        return m_typed == m_baseline ? u"Type on a keyboard   OK: on-screen keyboard   Down: Save   Back: cancel"_s
+                                     : u"Type on a keyboard   OK: save   Down: Save   Back: cancel"_s;
     }
     if (m_page == QLatin1String("confirm")) {
         return u"Up/Down: choose   OK: confirm   Back: cancel"_s;
@@ -646,11 +654,7 @@ bool SettingsModel::key(int key, bool autoRepeat)
             return false;
         }
     } else if (m_page == QLatin1String("entry")) {
-        // The text field has the other keys, Backspace among them.
-        if (key != Qt::Key_Escape && key != Qt::Key_Back) {
-            return false;
-        }
-        go(u"rows"_s);
+        return entryKey(key);
     } else {
         const bool confirm = m_page == QLatin1String("confirm");
         if (delta != 0 || (sideways && confirm)) {
@@ -853,6 +857,132 @@ void SettingsModel::openEntry(const QString &key, const QString &text)
     go(u"entry"_s);
 }
 
+QStringList SettingsModel::entryButtons() const
+{
+    // No colours of its own are the default colours; an address or a token is never empty.
+    if (m_editKey == QLatin1String("colors")) {
+        return {u"Save"_s, u"Clear"_s, u"Cancel"_s};
+    }
+    return {u"Save"_s, u"Cancel"_s};
+}
+
+int SettingsModel::entryButton() const
+{
+    return m_entryButton;
+}
+
+bool SettingsModel::keyboardShown() const
+{
+    return m_keyboardShown;
+}
+
+QRectF SettingsModel::keyboardRect() const
+{
+    return m_keyboardShown ? m_keyboardRect : QRectF();
+}
+
+// The text entry. On the field: OK (Select) opens or closes the on-screen keyboard; Return or
+// Enter does too while the text is as it was when the field got the focus, and saves once it has
+// changed (a keyboard's Enter, the on-screen keyboard's Enter); Down or Tab goes to the buttons;
+// Back or Escape closes the on-screen keyboard first, then leaves without saving. Every other key
+// (letters, Left and Right for the caret, Backspace) is the field's. On the buttons: Left/Right
+// (Tab) choose, Up (Backtab) returns to the field, OK presses, Back leaves.
+bool SettingsModel::entryKey(int key)
+{
+    const bool enter = key == Qt::Key_Return || key == Qt::Key_Enter;
+    const bool back = key == Qt::Key_Escape || key == Qt::Key_Back;
+    if (m_entryButton < 0) {
+        if (key == Qt::Key_Select || (enter && m_typed == m_baseline)) {
+            showKeyboard(!m_keyboardShown);
+        } else if (enter) {
+            save();
+        } else if (key == Qt::Key_Down || key == Qt::Key_Tab) {
+            focusEntry(0);
+        } else if (back && m_keyboardShown) {
+            showKeyboard(false);
+        } else if (back) {
+            go(u"rows"_s);
+        } else {
+            return key == Qt::Key_Up;
+        }
+        return true;
+    }
+    const QString button = entryButtons().at(m_entryButton);
+    if (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Tab) {
+        focusEntry(std::clamp<int>(m_entryButton + (key == Qt::Key_Left ? -1 : 1), 0, entryButtons().size() - 1));
+    } else if (key == Qt::Key_Up || key == Qt::Key_Backtab) {
+        focusEntry(-1);
+    } else if (isOk(key) && button == QLatin1String("Save")) {
+        save();
+    } else if (isOk(key) && button == QLatin1String("Clear")) {
+        // An empty field, to type new colours or to save the default ones.
+        m_editText.clear();
+        m_typed.clear();
+        Q_EMIT fieldReset();
+        focusEntry(-1);
+    } else if (isOk(key) || isBack(key)) {
+        go(u"rows"_s);
+    } else {
+        return key == Qt::Key_Down;
+    }
+    return true;
+}
+
+void SettingsModel::focusEntry(int button)
+{
+    // The on-screen keyboard belongs to the field; the field starts over from its text.
+    if (button >= 0 && m_keyboardShown) {
+        showKeyboard(false);
+    }
+    m_entryButton = button;
+    m_baseline = m_typed;
+    Q_EMIT changed();
+    Q_EMIT focusChanged();
+}
+
+void SettingsModel::showKeyboard(bool shown)
+{
+    m_keyboardShown = shown;
+    Q_EMIT keyboardRequested(shown);
+    Q_EMIT changed();
+}
+
+void SettingsModel::keyboardHidden()
+{
+    if (m_keyboardShown) {
+        m_keyboardShown = false;
+        Q_EMIT changed();
+    }
+}
+
+void SettingsModel::setKeyboardRect(const QRectF &rect)
+{
+    m_keyboardRect = rect;
+    Q_EMIT changed();
+}
+
+void SettingsModel::edited(const QString &text)
+{
+    if (m_page != QLatin1String("entry")) {
+        return;
+    }
+    const bool before = m_typed != m_baseline;
+    m_typed = text;
+    // OK saves once the text has changed: the hint says so.
+    if (before != (m_typed != m_baseline)) {
+        Q_EMIT changed();
+    }
+}
+
+void SettingsModel::save()
+{
+    // A refused text stays; OK on it unchanged opens the keyboard again.
+    if (!submitText(m_typed)) {
+        m_baseline = m_typed;
+        Q_EMIT changed();
+    }
+}
+
 bool SettingsModel::submitText(const QString &text)
 {
     const QString typed = text.trimmed();
@@ -918,14 +1048,23 @@ void SettingsModel::stopTest()
 
 void SettingsModel::go(const QString &page, int item)
 {
+    // The on-screen keyboard goes with the text entry, and so does the text (a token typed into it
+    // is held only until it is saved, by submitText).
+    if (m_keyboardShown) {
+        showKeyboard(false);
+    }
     if (page != QLatin1String("entry")) {
         m_editText.clear();
     }
     m_page = page;
     m_item = item;
+    m_entryButton = -1;
+    m_typed = m_editText;
+    m_baseline = m_editText;
     m_message.clear();
     Q_EMIT changed();
     Q_EMIT focusChanged();
+    Q_EMIT fieldReset();
 }
 
 void SettingsModel::setMessage(const QString &message)

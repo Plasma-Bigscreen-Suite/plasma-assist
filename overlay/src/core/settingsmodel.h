@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QRectF>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -20,6 +21,11 @@
 //
 // The access token is write-only: it is held here from the moment it is typed until it is saved,
 // and no property ever shows it.
+//
+// The text entry has the text field and buttons under it. The on-screen keyboard is asked for only
+// by OK on the field (keyboardRequested), never by the focus alone, so a keyboard attached to the
+// television types straight in; the window (settingsapp.cpp) passes the request to Qt's input
+// method and tells this model when the keyboard was closed and which part of the window it covers.
 class SettingsModel : public QObject
 {
     Q_OBJECT
@@ -37,12 +43,20 @@ class SettingsModel : public QObject
     Q_PROPERTY(QString pageHint READ pageHint NOTIFY changed)
     Q_PROPERTY(QVariantList items READ items NOTIFY changed)
     Q_PROPERTY(int item READ item NOTIFY changed)
-    // The text entry: the text it opens with, whether it is the token, example text and
-    // Qt::InputMethodHints for the on-screen keyboard.
+    // The text entry: the text it opens with (fieldReset() asks the view to put it in), whether it
+    // is the token, example text and Qt::InputMethodHints for the on-screen keyboard.
     Q_PROPERTY(QString editText READ editText NOTIFY changed)
     Q_PROPERTY(bool editSecret READ editSecret NOTIFY changed)
     Q_PROPERTY(QString editPlaceholder READ editPlaceholder NOTIFY changed)
     Q_PROPERTY(int editHints READ editHints NOTIFY changed)
+    // The entry's buttons under the field ("Save", "Clear" where an empty value means something,
+    // "Cancel") and the one with the focus; -1 while the text field has it.
+    Q_PROPERTY(QStringList entryButtons READ entryButtons NOTIFY changed)
+    Q_PROPERTY(int entryButton READ entryButton NOTIFY changed)
+    // Whether the on-screen keyboard was asked for, and the part of the window it covers while it
+    // is (empty otherwise, or when the input method does not say).
+    Q_PROPERTY(bool keyboardShown READ keyboardShown NOTIFY changed)
+    Q_PROPERTY(QRectF keyboardRect READ keyboardRect NOTIFY changed)
     // What OK, Back, Left and Right do now, for the hint bar.
     Q_PROPERTY(QString hint READ hint NOTIFY changed)
     // The last result or problem, one line; cleared on every page change.
@@ -78,6 +92,10 @@ public:
     bool editSecret() const { return m_editKey == QLatin1String("token"); }
     QString editPlaceholder() const;
     int editHints() const;
+    QStringList entryButtons() const;
+    int entryButton() const;
+    bool keyboardShown() const;
+    QRectF keyboardRect() const;
     QString hint() const;
     QString message() const { return m_message; }
     bool busy() const { return m_busy; }
@@ -96,8 +114,14 @@ public:
     Q_INVOKABLE bool key(int key, bool autoRepeat = false);
     // A key let go of: the microphone test runs while OK is held.
     Q_INVOKABLE void release(int key, bool autoRepeat = false);
-    // OK in the text entry. False (and a message) when nothing was typed; the entry stays open.
+    // Save in the text entry. False (and a message) when nothing was typed; the entry stays open.
     Q_INVOKABLE bool submitText(const QString &text);
+    // The text field's text, after every change. Kept only while the entry is open.
+    Q_INVOKABLE void edited(const QString &text);
+    // From the input method: the on-screen keyboard was closed (by its own key), and the part of
+    // the window it covers.
+    void keyboardHidden();
+    void setKeyboardRect(const QRectF &rect);
 
     // From the service.
     void replied(const QString &method, const QJsonObject &reply);
@@ -116,6 +140,10 @@ Q_SIGNALS:
     void focusChanged();
     void levelChanged();
     void request(const QString &method, const QVariantList &arguments);
+    // Show (true) or hide the on-screen keyboard.
+    void keyboardRequested(bool shown);
+    // The view puts editText into the text field.
+    void fieldReset();
     void closeRequested();
 
 private:
@@ -144,6 +172,10 @@ private:
     void reset(const QJsonArray &keys);
     void execute(const QJsonObject &command);
     void openEntry(const QString &key, const QString &text);
+    bool entryKey(int key);
+    void focusEntry(int button);
+    void showKeyboard(bool shown);
+    void save();
     void saveCredentials(const QString &address, const QString &token);
     void startTest();
     void stopTest();
@@ -161,6 +193,14 @@ private:
     int m_repeats = 0;
     QString m_editKey;
     QString m_editText;
+    // The text entry: the focused button (-1: the field), the on-screen keyboard, the field's text
+    // now, and its text when the field last got the focus or was last saved (OK saves only a
+    // changed text; on an unchanged one it opens the keyboard).
+    int m_entryButton = -1;
+    bool m_keyboardShown = false;
+    QRectF m_keyboardRect;
+    QString m_typed;
+    QString m_baseline;
     QString m_confirmKey;
     QString m_message;
     bool m_busy = false;

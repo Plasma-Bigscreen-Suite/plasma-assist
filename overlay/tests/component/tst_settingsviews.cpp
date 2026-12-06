@@ -9,6 +9,8 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
+#include <QInputMethod>
+#include <QInputMethodEvent>
 #include <QJsonDocument>
 #include <QPainter>
 #include <QQuickItem>
@@ -46,6 +48,40 @@ QQuickItem *find(QQuickItem *item, const QString &name)
 QJsonObject ok(const QJsonObject &result)
 {
     return {{u"ok"_s, true}, {u"result"_s, result}};
+}
+
+// The on-screen keyboard's rectangle as KWin reports it for plasma-keyboard on a 1920x1080 screen
+// (34 % of the height, at most three times as wide as high, centred at the bottom).
+const QRectF Keyboard(474, 712, 972, 368);
+
+// Text as an input method sends it (the on-screen keyboard's keys).
+void commit(QQuickItem *field, const QString &text)
+{
+    QInputMethodEvent event;
+    event.setCommitString(text);
+    QCoreApplication::sendEvent(field, &event);
+}
+
+// With $ASSIST_SHOTS set, the window as it is now, with the simulated keyboard drawn over it.
+void keep(QQuickView &view, const QString &name, const QRectF &keyboard = QRectF())
+{
+    const QString directory = qEnvironmentVariable("ASSIST_SHOTS");
+    if (directory.isEmpty()) {
+        return;
+    }
+    QTest::qWait(400);
+    QImage image = view.grabWindow();
+    if (!keyboard.isEmpty()) {
+        QPainter painter(&image);
+        painter.fillRect(keyboard, QColor(0x3a, 0x40, 0x4c));
+        painter.setPen(Qt::white);
+        QFont font = painter.font();
+        font.setPixelSize(32);
+        painter.setFont(font);
+        painter.drawText(keyboard, Qt::AlignCenter, u"On-screen keyboard (simulated)"_s);
+    }
+    QDir().mkpath(directory);
+    QVERIFY(image.save(directory + u"/"_s + name + u".png"_s));
 }
 }
 
@@ -159,11 +195,28 @@ class TestSettingsViews : public QObject
             for (const char letter : QByteArray("https://ha.testx")) {
                 QTest::keyClick(&f.view, letter);
             }
-            // Backspace is the text field's, not Back.
+            // Backspace is the text field's, not Back; so are Left and Right, for the caret.
             f.click(Qt::Key_Backspace);
             QCOMPARE(f.model.page(), u"entry"_s);
             QCOMPARE(entry->property("text").toString(), u"https://ha.test"_s);
-            f.click(Qt::Key_Return);
+            f.click(Qt::Key_Left);
+            f.click(Qt::Key_Left);
+            QCOMPARE(entry->property("cursorPosition").toInt(), 13);
+            f.click(Qt::Key_Right);
+            QCOMPARE(entry->property("cursorPosition").toInt(), 14);
+            QCOMPARE(f.model.page(), u"entry"_s);
+            QCOMPARE(f.model.entryButton(), -1);
+            QVERIFY(!f.model.keyboardShown());
+            if (kind == QLatin1String("secret")) {
+                // Down to Save, OK.
+                f.click(Qt::Key_Down);
+                QTRY_VERIFY(f.item(u"settingsEntryButton"_s)->property("focused").toBool());
+                QVERIFY(!entry->hasActiveFocus());
+                f.click(Qt::Key_Return);
+            } else {
+                // Typed: OK (a keyboard's Enter) saves.
+                f.click(Qt::Key_Return);
+            }
             QCOMPARE(f.model.page(), u"rows"_s);
         } else if (kind == QLatin1String("hold")) {
             QTest::keyPress(&f.view, Qt::Key_Return);
@@ -240,7 +293,32 @@ private Q_SLOTS:
                 }
                 QVERIFY2(!item->property("truncated").toBool(), qPrintable(where + u": "_s + item->property("text").toString()));
             }
-            QVERIFY2(sections->mapRectToItem(root, QRectF(0, 0, sections->width(), sections->height())).bottom() <= message->y(), qPrintable(where));
+            QVERIFY2(!sections->isVisible() || sections->mapRectToItem(root, QRectF(0, 0, sections->width(), sections->height())).bottom() <= message->y(),
+                     qPrintable(where));
+            // The text entry: the field and its buttons are whole, above the message line, and
+            // above the on-screen keyboard while it is up.
+            if (f.model.page() == QLatin1String("entry")) {
+                QList<QQuickItem *> parts{f.item(u"settingsEntryBox"_s)};
+                for (QQuickItem *item : f.item(u"settingsEntryButtons"_s)->childItems()) {
+                    if (item->objectName() == QLatin1String("settingsEntryButton")) {
+                        parts.append(item);
+                    }
+                }
+                QCOMPARE(parts.size(), 1 + f.model.entryButtons().size());
+                const QRectF keyboard = f.model.keyboardRect();
+                for (QQuickItem *part : parts) {
+                    const QRectF shown = part->mapRectToItem(root, QRectF(0, 0, part->width(), part->height()));
+                    QVERIFY2(
+                        part->isVisible() && shown.left() >= -0.5 && shown.top() >= -0.5 && shown.right() <= root->width() + 0.5
+                            && shown.bottom() <= message->y() + 0.5 && (keyboard.isEmpty() || shown.bottom() <= keyboard.top() + 0.5),
+                        qPrintable(
+                            u"%1: %2 at %3,%4 %5x%6"_s.arg(where, part->objectName()).arg(shown.x()).arg(shown.y()).arg(shown.width()).arg(shown.height())));
+                }
+                for (QQuickItem *part : {message, hint}) {
+                    const QRectF shown = part->mapRectToItem(root, QRectF(0, 0, part->width(), part->height()));
+                    QVERIFY2(keyboard.isEmpty() || shown.bottom() <= keyboard.top() + 0.5, qPrintable(where + u" "_s + part->objectName()));
+                }
+            }
             for (QQuickItem *list : {sections, rows, items}) {
                 auto *current = list->property("currentItem").value<QQuickItem *>();
                 if (!list->isVisible() || !current || !current->property("focused").toBool()) {
@@ -283,6 +361,29 @@ private Q_SLOTS:
                     f.click(Qt::Key_Return);
                     QTRY_COMPARE(f.model.page(), u"entry"_s);
                     check(key + u" entry"_s);
+                    f.click(Qt::Key_Down);
+                    QCOMPARE(f.model.entryButton(), 0);
+                    check(key + u" entry buttons"_s);
+                    keep(f.view, u"margin-%1-%2-buttons"_s.arg(overscan * 100).arg(key));
+                    // The on-screen keyboard, as the input method reports it.
+                    f.click(Qt::Key_Up);
+                    f.click(Qt::Key_Return);
+                    QVERIFY(f.model.keyboardShown());
+                    f.model.setKeyboardRect(Keyboard);
+                    QTRY_VERIFY(!sections->isVisible());
+                    check(key + u" entry keyboard"_s);
+                    keep(f.view, u"margin-%1-%2-keyboard"_s.arg(overscan * 100).arg(key), Keyboard);
+                    // Refused (nothing typed): the message shows above the keyboard too.
+                    f.item(u"settingsEntry"_s)->setProperty("text", u" "_s);
+                    f.click(Qt::Key_Return);
+                    QVERIFY(!f.model.message().isEmpty());
+                    QCOMPARE(f.model.page(), u"entry"_s);
+                    check(key + u" entry keyboard refused"_s);
+                    // Back hides the keyboard: the window as before; Back again leaves.
+                    f.click(Qt::Key_Escape);
+                    QVERIFY(!f.model.keyboardShown());
+                    QTRY_VERIFY(sections->isVisible());
+                    check(key + u" entry keyboard hidden"_s);
                     f.click(Qt::Key_Escape);
                 }
                 QCOMPARE(f.model.page(), u"rows"_s);
@@ -373,6 +474,65 @@ private Q_SLOTS:
         QTRY_VERIFY(f.focused(u"row1"_s));
     }
 
+    // The text entry: a keyboard types straight in, OK brings up the on-screen keyboard (through Qt's
+    // input method), and the buttons under the field save, clear or cancel.
+    void theTextEntryKeepsTheOnScreenKeyboardForOk()
+    {
+        Fixture f;
+        QVERIFY(f.show());
+        QInputMethod *inputMethod = QGuiApplication::inputMethod();
+        // Your own colours: Look, Colours, the last value.
+        for (int i = 0; i < 4; ++i) {
+            f.click(Qt::Key_Down);
+        }
+        f.click(Qt::Key_Right);
+        f.click(Qt::Key_Return);
+        for (int i = 0; i < 12; ++i) {
+            f.click(Qt::Key_Down);
+        }
+        f.click(Qt::Key_Return);
+        QCOMPARE(f.model.page(), u"entry"_s);
+        QQuickItem *entry = f.item(u"settingsEntry"_s);
+        QTRY_VERIFY(entry->hasActiveFocus());
+        QVERIFY(f.item(u"settingsEntryBox"_s)->property("focused").toBool());
+        QVERIFY(!f.model.keyboardShown());
+        const QString start = entry->property("text").toString();
+        // OK: the on-screen keyboard is asked for; the input method closing it is followed.
+        f.click(Qt::Key_Return);
+        QVERIFY(f.model.keyboardShown());
+        Q_EMIT inputMethod->keyboardRectangleChanged();
+        QCOMPARE(f.model.keyboardRect(), inputMethod->keyboardRectangle());
+        Q_EMIT inputMethod->visibleChanged();
+        QVERIFY(!f.model.keyboardShown());
+        // Its keys type into the field; its Enter saves.
+        f.click(Qt::Key_Return);
+        f.model.setKeyboardRect(Keyboard);
+        commit(entry, u", #000000"_s);
+        QCOMPARE(entry->property("text").toString(), start + u", #000000"_s);
+        QVERIFY(f.model.hint().contains(u"Enter: save"_s));
+        keep(f.view, u"entry-colours-keyboard"_s, Keyboard);
+        f.click(Qt::Key_Escape);
+        // Clear: an empty field with the focus, nothing saved.
+        f.click(Qt::Key_Down);
+        f.click(Qt::Key_Right);
+        QTRY_VERIFY(!entry->hasActiveFocus());
+        keep(f.view, u"entry-colours-clear"_s);
+        f.click(Qt::Key_Return);
+        QTRY_VERIFY(entry->hasActiveFocus());
+        QCOMPARE(entry->property("text").toString(), QString());
+        QVERIFY(f.take().isEmpty());
+        for (const char letter : QByteArray("#123456")) {
+            QTest::keyClick(&f.view, letter);
+        }
+        // Cancel leaves without saving.
+        f.click(Qt::Key_Down);
+        f.click(Qt::Key_Right);
+        f.click(Qt::Key_Right);
+        f.click(Qt::Key_Return);
+        QCOMPARE(f.model.page(), u"rows"_s);
+        QVERIFY(f.take().isEmpty());
+    }
+
     void thePreviewFollowsTheLook()
     {
         Fixture f;
@@ -400,7 +560,7 @@ private Q_SLOTS:
         Fixture f;
         QTemporaryDir directory;
         const QStringList written = screenshots(f.view, f.model, directory.path() + u"/shots"_s);
-        QCOMPARE(written.size(), 14);
+        QCOMPARE(written.size(), 15);
         for (const QString &file : written) {
             const QImage image(file);
             QCOMPARE(image.size(), QSize(1920, 1080));
@@ -421,7 +581,7 @@ private Q_SLOTS:
         QCOMPARE(runSettings(*qGuiApp, {u"x"_s, u"window"_s}), 2);
         QTemporaryDir directory;
         QCOMPARE(runSettings(*qGuiApp, {u"x"_s, u"--screenshot"_s, directory.path()}), 0);
-        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), 14);
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), 15);
         QFile blocker(directory.path() + u"/file"_s);
         QVERIFY(blocker.open(QIODevice::WriteOnly));
         blocker.close();

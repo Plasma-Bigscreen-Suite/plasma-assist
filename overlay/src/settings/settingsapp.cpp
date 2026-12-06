@@ -11,6 +11,7 @@
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QImage>
+#include <QInputMethod>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QQmlEngine>
@@ -39,6 +40,24 @@ bool loadSettingsView(QQuickView &view, SettingsModel *model, Look *look, const 
     view.setResizeMode(QQuickView::SizeRootObjectToView);
     view.setInitialProperties({{u"settings"_s, QVariant::fromValue<QObject *>(model)}, {u"look"_s, QVariant::fromValue<QObject *>(look)}});
     view.setSource(QUrl(root + u"Settings.qml"_s));
+    // The on-screen keyboard: shown and hidden as the model asks (OK on the text field, never the
+    // focus alone), closed by its own key, and the part of the window it covers.
+    QInputMethod *inputMethod = QGuiApplication::inputMethod();
+    QObject::connect(model, &SettingsModel::keyboardRequested, inputMethod, [inputMethod](bool shown) {
+        if (shown) {
+            inputMethod->show();
+        } else {
+            inputMethod->hide();
+        }
+    });
+    QObject::connect(inputMethod, &QInputMethod::visibleChanged, model, [model, inputMethod] {
+        if (!inputMethod->isVisible()) {
+            model->keyboardHidden();
+        }
+    });
+    QObject::connect(inputMethod, &QInputMethod::keyboardRectangleChanged, model, [model, inputMethod] {
+        model->setKeyboardRect(inputMethod->keyboardRectangle());
+    });
     for (const QQmlError &error : view.errors()) {
         errors->append(error.toString() + QLatin1Char('\n'));
     }
@@ -129,6 +148,8 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
     shot(u"colour-choices"_s);
     keys({Back, Back, Up, Up, Up, Up, Right, Up, Up, Up, Ok});
     shot(u"address-entry"_s);
+    keys({Down});
+    shot(u"address-entry-buttons"_s);
     keys({Back, Down, Ok});
     if (auto *entry = view.rootObject()->findChild<QQuickItem *>(u"settingsEntry"_s)) {
         entry->setProperty("text", u"eyJhbGciOiJIUzI1NiJ9.demo"_s);

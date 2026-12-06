@@ -534,7 +534,8 @@ private Q_SLOTS:
         QCOMPARE(h.model.editText(), u"#ffffff, #b8c4d6"_s);
         QVERIFY(!h.model.editSecret());
         QCOMPARE(h.model.editHints(), int(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText));
-        QCOMPARE(h.model.hint(), u"Type with the on-screen keyboard   OK: save   Back: cancel"_s);
+        QCOMPARE(h.model.hint(), u"Type on a keyboard   OK: on-screen keyboard   Down: Save   Back: cancel"_s);
+        QCOMPARE(h.model.entryButtons(), (QStringList{u"Save"_s, u"Clear"_s, u"Cancel"_s}));
         QVERIFY(h.model.submitText(u" #000000, ,#111111 "_s));
         QCOMPARE(h.model.page(), u"rows"_s);
         QCOMPARE(h.configured(), (QJsonObject{{u"colors"_s, QJsonArray{u"#000000"_s, u"#111111"_s}}}));
@@ -669,6 +670,142 @@ private Q_SLOTS:
         QCOMPARE(h.sent.first().arguments, (QVariantList{u"https://ha.example:8124"_s, QString()}));
         h.model.key(Qt::Key_Down);
         QCOMPARE(h.value(), u"Saved"_s);
+    }
+
+    void theTextEntryFieldKeyboardAndButtons()
+    {
+        Harness h;
+        QSignalSpy requested(&h.model, &SettingsModel::keyboardRequested);
+        QSignalSpy reset(&h.model, &SettingsModel::fieldReset);
+        h.go(0, 0);
+        reset.clear();
+        h.model.edited(u"not in an entry"_s); // ignored
+        h.model.key(Qt::Key_Return);
+        QCOMPARE(h.model.page(), u"entry"_s);
+        QCOMPARE(reset.count(), 1);
+        // The field has the focus, the on-screen keyboard is not asked for.
+        QCOMPARE(h.model.entryButton(), -1);
+        QCOMPARE(h.model.entryButtons(), (QStringList{u"Save"_s, u"Cancel"_s}));
+        QVERIFY(!h.model.keyboardShown());
+        QVERIFY(requested.isEmpty());
+        QCOMPARE(h.model.hint(), u"Type on a keyboard   OK: on-screen keyboard   Down: Save   Back: cancel"_s);
+        // Letters, the caret and Backspace are the field's; Up stays in it.
+        for (int key : {int(Qt::Key_A), int(Qt::Key_Left), int(Qt::Key_Right), int(Qt::Key_Backspace), int(Qt::Key_Home)}) {
+            QVERIFY(!h.model.key(key));
+        }
+        QVERIFY(h.model.key(Qt::Key_Up));
+        QCOMPARE(h.model.page(), u"entry"_s);
+        // OK, unchanged: the on-screen keyboard; OK again or Back hides it, the entry stays.
+        h.model.key(Qt::Key_Return);
+        QVERIFY(h.model.keyboardShown());
+        QCOMPARE(requested.takeFirst(), QVariantList{true});
+        QCOMPARE(h.model.hint(), u"Type on the on-screen keyboard   Back: hide the keyboard"_s);
+        QCOMPARE(h.model.keyboardRect(), QRectF());
+        h.model.setKeyboardRect(QRectF(474, 712, 972, 368));
+        QCOMPARE(h.model.keyboardRect(), QRectF(474, 712, 972, 368));
+        h.model.key(Qt::Key_Select);
+        QVERIFY(!h.model.keyboardShown());
+        QCOMPARE(requested.takeFirst(), QVariantList{false});
+        QCOMPARE(h.model.keyboardRect(), QRectF()); // only while it is shown
+        h.model.key(Qt::Key_Enter);
+        QVERIFY(h.model.keyboardShown());
+        h.model.key(Qt::Key_Back);
+        QVERIFY(!h.model.keyboardShown());
+        QCOMPARE(h.model.page(), u"entry"_s);
+        // Closed by its own key: the model follows.
+        h.model.key(Qt::Key_Select);
+        h.model.keyboardHidden();
+        QVERIFY(!h.model.keyboardShown());
+        h.model.keyboardHidden(); // already hidden
+        requested.clear();
+        // Typed: OK (the on-screen keyboard's Enter, a keyboard's Enter) saves.
+        h.model.key(Qt::Key_Select);
+        h.model.edited(u"https://ha.example:8125"_s);
+        QCOMPARE(h.model.hint(), u"Type on the on-screen keyboard   Enter: save   Back: hide the keyboard"_s);
+        h.model.edited(u"https://ha.example:8124"_s);
+        h.model.key(Qt::Key_Select);
+        QCOMPARE(h.model.hint(), u"Type on a keyboard   OK: save   Down: Save   Back: cancel"_s);
+        h.model.key(Qt::Key_Select);
+        requested.clear();
+        h.model.key(Qt::Key_Return);
+        QCOMPARE(h.methods(), QStringList{u"SaveCredentials"_s});
+        QCOMPARE(h.sent.first().arguments, (QVariantList{u"https://ha.example:8124"_s, QString()}));
+        QCOMPARE(h.model.page(), u"rows"_s);
+        QCOMPARE(requested.takeFirst(), QVariantList{false}); // leaving hides it
+        QVERIFY(!h.model.keyboardShown());
+
+        // Down to the buttons: the keyboard goes; Left/Right choose and stop at the ends.
+        h.sent.clear();
+        h.model.key(Qt::Key_Return);
+        h.model.key(Qt::Key_Select);
+        h.model.edited(u" "_s);
+        QVERIFY(h.model.key(Qt::Key_Down));
+        QVERIFY(!h.model.keyboardShown());
+        QCOMPARE(h.model.entryButton(), 0);
+        QCOMPARE(h.model.hint(), u"Left/Right: choose   OK: save   Up: text field   Back: cancel"_s);
+        QVERIFY(h.model.key(Qt::Key_Left));
+        QCOMPARE(h.model.entryButton(), 0);
+        QVERIFY(h.model.key(Qt::Key_Right));
+        QVERIFY(h.model.key(Qt::Key_Tab));
+        QCOMPARE(h.model.entryButton(), 1);
+        QCOMPARE(h.model.hint(), u"Left/Right: choose   OK: cancel   Up: text field   Back: cancel"_s);
+        QVERIFY(h.model.key(Qt::Key_Down));
+        QVERIFY(!h.model.key(Qt::Key_A));
+        QVERIFY(h.model.key(Qt::Key_Left));
+        // Save refuses an empty text: the message, the entry stays, OK on the field then opens the
+        // keyboard again.
+        h.model.key(Qt::Key_Return);
+        QCOMPARE(h.model.message(), u"Nothing was typed"_s);
+        QCOMPARE(h.model.page(), u"entry"_s);
+        QVERIFY(h.sent.isEmpty());
+        QVERIFY(h.model.key(Qt::Key_Up));
+        QCOMPARE(h.model.entryButton(), -1);
+        h.model.key(Qt::Key_Return);
+        QVERIFY(h.model.keyboardShown());
+        h.model.key(Qt::Key_Tab);
+        QVERIFY(h.model.key(Qt::Key_Backtab));
+        QCOMPARE(h.model.entryButton(), -1);
+        // Back on a button, and Cancel, leave without saving.
+        h.model.key(Qt::Key_Down);
+        QVERIFY(h.model.key(Qt::Key_Escape));
+        QCOMPARE(h.model.page(), u"rows"_s);
+        h.model.key(Qt::Key_Return);
+        h.model.edited(u"https://elsewhere"_s);
+        h.keys({Qt::Key_Down, Qt::Key_Right, Qt::Key_Return});
+        QCOMPARE(h.model.page(), u"rows"_s);
+        // Escape on the field leaves too.
+        h.model.key(Qt::Key_Return);
+        h.model.edited(u"https://elsewhere"_s);
+        h.model.key(Qt::Key_Escape);
+        QCOMPARE(h.model.page(), u"rows"_s);
+        QVERIFY(h.sent.isEmpty());
+    }
+
+    void clearEmptiesTheColoursField()
+    {
+        Harness h(snapshot({{u"colors"_s, QJsonArray{u"#ffffff"_s, u"#b8c4d6"_s}}}));
+        QSignalSpy reset(&h.model, &SettingsModel::fieldReset);
+        h.go(4, 0);
+        h.keys({Qt::Key_Return});
+        for (int i = 0; i < 8; ++i) {
+            h.model.key(Qt::Key_Down);
+        }
+        h.model.key(Qt::Key_Return);
+        QCOMPARE(h.model.page(), u"entry"_s);
+        QCOMPARE(h.model.editText(), u"#ffffff, #b8c4d6"_s);
+        reset.clear();
+        h.keys({Qt::Key_Down, Qt::Key_Right});
+        QCOMPARE(h.model.hint(), u"Left/Right: choose   OK: clear   Up: text field   Back: cancel"_s);
+        h.model.key(Qt::Key_Return);
+        // The field is empty and has the focus; nothing is saved yet.
+        QCOMPARE(reset.count(), 1);
+        QCOMPARE(h.model.editText(), QString());
+        QCOMPARE(h.model.entryButton(), -1);
+        QVERIFY(h.sent.isEmpty());
+        QCOMPARE(h.model.hint(), u"Type on a keyboard   OK: on-screen keyboard   Down: Save   Back: cancel"_s);
+        // Save then: the default colours.
+        h.keys({Qt::Key_Down, Qt::Key_Return});
+        QCOMPARE(h.methods(), QStringList{u"Reset"_s});
     }
 
     void testingTheConnection()

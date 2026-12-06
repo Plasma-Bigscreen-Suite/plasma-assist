@@ -17,7 +17,8 @@ concurrency:
 permissions: {}
 
 jobs:
-  python:
+  # The Python service: checks `ci / lint`, `ci / unit` and so on.
+  ci:
     permissions:
       contents: read
     uses: shreyasajj/ci/.github/workflows/python.yml@latest
@@ -37,156 +38,85 @@ jobs:
         ruff check: ruff check .
         ruff format: ruff format --check .
 
-  overlay-lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  # The C++/QML overlay through the shared C++ workflow, in ubuntu:24.04 with the KDE neon
+  # packages from packaging/ci/setup.sh: checks `overlay / lint`, `overlay / unit` and so on.
+  # The cpp.yml references move to @latest once shreyasajj/ci releases it, before this merges.
+  overlay:
     permissions:
       contents: read
-    container:
-      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the build dependencies
-        run: sh packaging/ci/setup.sh
-      - uses: shreyasajj/ci/actions/run-checks@latest
-        with:
-          title: Overlay lint
-          checks: |
-            clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
-            qmllint: /usr/lib/qt6/bin/qmllint overlay/qml/*.qml
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
+    with:
+      name: overlay
+      container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+      setup-lint: sh packaging/ci/setup.sh
+      setup: >-
+        sh packaging/ci/setup.sh
+        && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
+      # Also the service, for the overlay's test against it.
+      setup-integration: >-
+        sh packaging/ci/setup.sh
+        && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
+        && python3 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
+      lint: |
+        clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
+        qmllint: /usr/lib/qt6/bin/qmllint overlay/qml/*.qml
+      unit: >-
+        set +e;
+        QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -L unit --output-on-failure
+        --output-junit "$CI_RESULTS_DIR/junit.xml";
+        status=$?;
+        gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+        --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+        exit $status
+      component: >-
+        set +e;
+        QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -L component --output-on-failure
+        --output-junit "$CI_RESULTS_DIR/junit.xml";
+        status=$?;
+        gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+        --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+        exit $status
+      integration: >-
+        set +e;
+        ASSIST_PYTHON=/tmp/assist/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -L integration --output-on-failure
+        --output-junit "$CI_RESULTS_DIR/junit.xml";
+        status=$?;
+        gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+        --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+        exit $status
+      # A skip (ASSIST_PYTHON missing) would leave no result: fail instead.
+      expected-integration: tst_with_service
 
-  overlay-unit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    outputs:
-      test-levels: unit
-    container:
-      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the build dependencies
-        run: sh packaging/ci/setup.sh
-      - name: Build with coverage
-        run: cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-      - uses: shreyasajj/ci/actions/test-level@latest
-        with:
-          level: unit
-          id: overlay-unit
-          command: >-
-            set +e;
-            QT_QPA_PLATFORM=offscreen dbus-run-session --
-            ctest --test-dir build/overlay -L unit --output-on-failure
-            --output-junit "$CI_RESULTS_DIR/junit.xml";
-            status=$?;
-            gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
-            --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
-            exit $status
-
-  overlay-component:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    outputs:
-      test-levels: component
-    container:
-      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the build dependencies
-        run: sh packaging/ci/setup.sh
-      - name: Build with coverage
-        run: cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-      - uses: shreyasajj/ci/actions/test-level@latest
-        with:
-          level: component
-          id: overlay-component
-          command: >-
-            set +e;
-            QT_QPA_PLATFORM=offscreen dbus-run-session --
-            ctest --test-dir build/overlay -L component --output-on-failure
-            --output-junit "$CI_RESULTS_DIR/junit.xml";
-            status=$?;
-            gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
-            --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
-            exit $status
-
-  overlay-integration:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    outputs:
-      test-levels: integration
-    container:
-      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the build dependencies
-        run: sh packaging/ci/setup.sh
-      - name: Build with coverage
-        run: cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-      - name: Install the service for the test against it
-        run: python3 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
-      - uses: shreyasajj/ci/actions/test-level@latest
-        with:
-          level: integration
-          id: overlay-integration
-          # A skip (ASSIST_PYTHON missing) would leave no result: fail instead.
-          expected: tst_with_service
-          command: >-
-            set +e;
-            ASSIST_PYTHON=/tmp/assist/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session --
-            ctest --test-dir build/overlay -L integration --output-on-failure
-            --output-junit "$CI_RESULTS_DIR/junit.xml";
-            status=$?;
-            gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
-            --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
-            exit $status
-
+  # The suite's contract checks against the real service, with a fake Home Assistant and the stub
+  # audio tools (tests/contract_launch.py), on the kit's private bus: integration level, its own id.
+  # Ubuntu 24.04's Python 3.12, the television's; coverage.py's relative_files keeps the paths the
+  # same as the `ci` jobs' on the runner.
   contract:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
     permissions:
       contents: read
-    outputs:
-      test-levels: integration
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: shreyasajj/ci/actions/python-setup@latest
-        with:
-          python-version: "3.12"
-          apt-packages: dbus-daemon
-          install: >-
-            pip install -e ".[test]"
-            "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@main"
-      # The suite's contract checks against the real service, with a fake Home Assistant and the
-      # stub audio tools (tests/contract_launch.py), on the kit's private bus.
-      - uses: shreyasajj/ci/actions/test-level@latest
-        with:
-          level: integration
-          id: contract
-          command: >-
-            set +e;
-            bigscreen-contract check assist
-            --launch "python -m coverage run --rcfile=$PWD/pyproject.toml -m tests.contract_launch"
-            --env "PYTHONPATH=$PWD" --env "COVERAGE_FILE=$PWD/.coverage"
-            --junitxml "$CI_RESULTS_DIR/contract.xml";
-            status=$?;
-            coverage combine && coverage xml -o "$CI_COVERAGE_DIR/contract.xml" || exit 1;
-            exit $status
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
+    with:
+      name: contract
+      container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+      setup: >-
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dbus-daemon python3-venv
+        && python3 -m venv /opt/contract-venv
+        && /opt/contract-venv/bin/pip install --quiet -e ".[test]"
+        "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@main"
+        && echo /opt/contract-venv/bin >> "$GITHUB_PATH"
+      integration: >-
+        set +e;
+        bigscreen-contract check assist
+        --launch "python -m coverage run --rcfile=$PWD/pyproject.toml -m tests.contract_launch"
+        --env "PYTHONPATH=$PWD" --env "COVERAGE_FILE=$PWD/.coverage"
+        --junitxml "$CI_RESULTS_DIR/contract.xml";
+        status=$?;
+        coverage combine && coverage xml -o "$CI_COVERAGE_DIR/contract.xml" || exit 1;
+        exit $status
+      timeout-minutes: 15
 
   # The release build of every pull request, in the release job's container, then installed from
   # its files as an ordinary user and started: what a television gets, before it is released.
@@ -216,7 +146,7 @@ jobs:
         run: sh packaging/ci/verify-package.sh out 0.0.0
 
   report:
-    needs: [python, overlay-lint, overlay-unit, overlay-component, overlay-integration, contract, package]
+    needs: [ci, overlay, contract, package]
     if: always()
     permissions:
       contents: read

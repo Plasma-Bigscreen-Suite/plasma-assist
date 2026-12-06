@@ -193,6 +193,102 @@ private Q_SLOTS:
 
     void cleanup() { QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n')))); }
 
+    void nothingIsCutOffAtAnyEdgeMargin_data()
+    {
+        QTest::addColumn<double>("overscan");
+        QTest::newRow("no margin") << 0.0;
+        QTest::newRow("default") << 0.05;
+        QTest::newRow("largest margin") << 0.15;
+    }
+
+    // On every page, from no edge margin to the largest: no text is cut short (the hint bar and
+    // the message line may be), the focused item (outline and larger size) is whole inside its
+    // list, and the sections stay clear of the message line.
+    void nothingIsCutOffAtAnyEdgeMargin()
+    {
+        QFETCH(double, overscan);
+        Fixture f;
+        QJsonObject reply = demoSettings();
+        QJsonObject result = reply[u"result"_s].toObject();
+        QJsonObject settings = result[u"settings"_s].toObject();
+        settings[u"overscan"_s] = overscan;
+        settings[u"motion"_s] = u"none"_s;
+        result[u"settings"_s] = settings;
+        reply[u"result"_s] = result;
+        f.model.replied(u"GetSettings"_s, reply);
+        QVERIFY(f.show());
+        QQuickItem *root = f.view.rootObject();
+        QQuickItem *sections = f.item(u"settingsSections"_s);
+        QQuickItem *rows = f.item(u"settingsRows"_s);
+        QQuickItem *items = f.item(u"settingsItems"_s);
+        QQuickItem *message = f.item(u"settingsMessage"_s);
+        QQuickItem *hint = f.item(u"settingsHint"_s);
+        int checks = 0;
+        const auto check = [&](const QString &where) {
+            QTest::qWait(30);
+            ++checks;
+            const QList<QQuickItem *> all = root->findChildren<QQuickItem *>();
+            for (QQuickItem *item : all) {
+                if (!item->inherits("QQuickText") || !item->isVisible() || item == message || item->parentItem() == hint) {
+                    continue;
+                }
+                QVERIFY2(!item->property("truncated").toBool(), qPrintable(where + u": "_s + item->property("text").toString()));
+            }
+            QVERIFY2(sections->mapRectToItem(root, QRectF(0, 0, sections->width(), sections->height())).bottom() <= message->y(), qPrintable(where));
+            for (QQuickItem *list : {sections, rows, items}) {
+                auto *current = list->property("currentItem").value<QQuickItem *>();
+                if (!list->isVisible() || !current || !current->property("focused").toBool()) {
+                    continue;
+                }
+                const QRectF shown = current->mapRectToItem(list, QRectF(0, 0, current->width(), current->height()));
+                QVERIFY2(shown.left() >= -0.5 && shown.top() >= -0.5 && shown.right() <= list->width() + 0.5 && shown.bottom() <= list->height() + 0.5,
+                         qPrintable(u"%1: focused item %2,%3 %4x%5 outside its list %6x%7"_s.arg(where)
+                                        .arg(shown.x())
+                                        .arg(shown.y())
+                                        .arg(shown.width())
+                                        .arg(shown.height())
+                                        .arg(list->width())
+                                        .arg(list->height())));
+            }
+        };
+        for (int section = 0; section < f.model.sections().size(); ++section) {
+            check(u"section %1"_s.arg(section));
+            f.click(Qt::Key_Right);
+            for (int row = 0; row < f.model.rows().size(); ++row) {
+                const QVariantMap spec = f.model.rows().at(row).toMap();
+                const QString key = spec.value(u"key"_s).toString();
+                const QString kind = spec.value(u"kind"_s).toString();
+                check(key);
+                // Every page a row opens, and its items (the first ones and the last).
+                if (kind == QLatin1String("stepper") || kind == QLatin1String("choice") || kind == QLatin1String("danger")) {
+                    f.click(Qt::Key_Return);
+                    const int count = int(f.model.items().size());
+                    while (f.model.item() > 0) {
+                        f.click(Qt::Key_Up);
+                    }
+                    for (int item = 0; item < count; ++item) {
+                        if (item < 6 || item == count - 1) {
+                            check(u"%1 item %2"_s.arg(key).arg(item));
+                        }
+                        f.click(Qt::Key_Down);
+                    }
+                    f.click(Qt::Key_Escape);
+                } else if (kind == QLatin1String("text") || kind == QLatin1String("secret")) {
+                    f.click(Qt::Key_Return);
+                    QTRY_COMPARE(f.model.page(), u"entry"_s);
+                    check(key + u" entry"_s);
+                    f.click(Qt::Key_Escape);
+                }
+                QCOMPARE(f.model.page(), u"rows"_s);
+                f.click(Qt::Key_Down);
+            }
+            f.click(Qt::Key_Escape);
+            f.click(Qt::Key_Down);
+        }
+        QVERIFY(checks > 80);
+        f.take();
+    }
+
     void everyItemGetsTheFocusAndEverySettingChangesByKeysAlone()
     {
         Fixture f;

@@ -542,7 +542,6 @@ private Q_SLOTS:
         h.keys({Qt::Key_Down, Qt::Key_Down, Qt::Key_Return});
         QCOMPARE(h.configured(), (QJsonObject{{u"pipeline"_s, u"p2"_s}}));
         QCOMPARE(h.value(), u"Kitchen"_s);
-        QCOMPARE(h.model.status().value(4).toMap().value(u"value"_s).toString(), u"Kitchen"_s);
         // A pipeline Home Assistant does not list now is still shown and kept.
         Harness gone(snapshot({{u"pipeline"_s, u"old"_s}}));
         gone.model.replied(u"Pipelines"_s, ok({{u"pipelines"_s, QJsonArray()}, {u"preferred"_s, u"x"_s}}));
@@ -791,7 +790,7 @@ private Q_SLOTS:
         h.model.setServiceRunning(false);
         QVERIFY(!h.model.testing());
         QCOMPARE(h.model.message(), u"The assistant is not running"_s);
-        QCOMPARE(h.model.status().value(0).toMap().value(u"value"_s).toString(), u"–"_s);
+        QCOMPARE(h.model.status().value(0).toMap().value(u"value"_s).toString(), u"Unknown"_s);
         QCOMPARE(h.model.status().value(2).toMap().value(u"value"_s).toString(), u"Not running"_s);
         h.model.setBridgePresent(true);
         QCOMPARE(h.model.status().value(2).toMap().value(u"value"_s).toString(), u"Running"_s);
@@ -806,16 +805,11 @@ private Q_SLOTS:
             s[key] = value;
             return s;
         };
-        QTest::newRow("connected") << state() << QStringList{u"Connected"_s, u"Preferred"_s, u"Ready"_s, u"Okay Nabu"_s, u"Done"_s};
+        QTest::newRow("connected") << state() << QStringList{u"1.2.3"_s, u"Connected"_s, u"Ready"_s};
         QTest::newRow("away") << state(false) << QStringList{u"Not reachable"_s};
         QTest::newRow("not set up") << with(u"home_assistant"_s, QJsonObject{}) << QStringList{u"Not set up"_s};
         QTest::newRow("muted") << with(u"microphone"_s, QJsonObject{{u"muted"_s, true}}) << QStringList{u"Muted"_s};
         QTest::newRow("no microphone") << with(u"microphone"_s, QJsonObject{{u"available"_s, false}}) << QStringList{u"Not found"_s};
-        QTest::newRow("streaming") << with(u"wake_word"_s, QJsonObject{{u"mode"_s, u"home_assistant"_s}}) << QStringList{u"Streaming"_s};
-        QTest::newRow("no wake word") << with(u"wake_word"_s, QJsonObject{}) << QStringList{u"Off"_s};
-        QTest::newRow("failed") << with(u"last_outcome"_s, u"error"_s) << QStringList{u"Failed"_s};
-        QTest::newRow("cancelled") << with(u"last_outcome"_s, u"cancelled"_s) << QStringList{u"Cancelled"_s};
-        QTest::newRow("nothing yet") << with(u"last_outcome"_s, QJsonValue::Null) << QStringList{u"None yet"_s};
     }
 
     void status()
@@ -827,7 +821,7 @@ private Q_SLOTS:
         for (const QVariant &item : h.model.status()) {
             values.append(item.toMap().value(u"value"_s).toString());
         }
-        QCOMPARE(values.size(), 8);
+        QCOMPARE(values.size(), 5);
         for (const QString &text : shown) {
             QVERIFY2(values.contains(text), qPrintable(values.join(u" | "_s)));
         }

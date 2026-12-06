@@ -179,6 +179,8 @@ async def test_local_methods(with_local, watcher):
         (proxy.call_pipelines(), ("pipelines",)),
         (proxy.call_microphones(), ("microphones",)),
         (proxy.call_test_microphone(True), ("test_microphone", True)),
+        (proxy.call_update_now(), ("update_now",)),
+        (proxy.call_set_automatic_updates(False), ("set_automatic_updates", False)),
     ]:
         assert json.loads(await call)["ok"]
         assert fake.calls[-1] == expected

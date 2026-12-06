@@ -226,3 +226,50 @@ async def test_open_settings(world):
 )
 def test_explain(failure, text):
     assert text in explain(failure)
+
+
+async def test_get_settings_says_how_updates_stand(world):
+    result = answer(await local(world).get_settings())["result"]
+    assert result["updates"] == {
+        "installed": world.service.version,
+        "staged": None,
+        "checked": None,
+        "result": None,
+        "message": None,
+        "automatic": True,
+    }
+    world.updates.staged = {"version": "9.0.0", "reason": "busy"}
+    world.updates.automatic_on = False
+    result = answer(await local(world).get_settings())["result"]
+    assert result["updates"]["staged"] == {"version": "9.0.0", "reason": "busy"}
+    assert result["updates"]["automatic"] is False
+    # systemd not answering: automatic updates are not known.
+    world.updates.broken = True
+    world.updates.automatic_on = True
+    result = answer(await local(world).get_settings())["result"]
+    assert result["updates"]["automatic"] is None
+
+
+async def test_update_now_starts_the_update_unit(world):
+    api = local(world)
+    assert answer(await api.update_now()) == {"ok": True, "result": {}}
+    assert world.updates.starts == 1
+    # Even with automatic updates off: the person asked for it.
+    world.updates.automatic_on = False
+    assert answer(await api.update_now())["ok"] is True
+    assert world.updates.starts == 2
+    world.updates.broken = True
+    reply = answer(await api.update_now())
+    assert reply["error"]["code"] == "unavailable"
+    assert world.updates.starts == 2
+
+
+async def test_automatic_updates_on_and_off(world):
+    api = local(world)
+    assert answer(await api.set_automatic_updates(False))["ok"] is True
+    assert world.updates.switches == [False]
+    assert answer(await api.set_automatic_updates(True))["ok"] is True
+    assert world.updates.switches == [False, True]
+    world.updates.broken = True
+    reply = answer(await api.set_automatic_updates(False))
+    assert reply["error"]["code"] == "unavailable"

@@ -136,23 +136,41 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
     return written.size() == asked ? written : QStringList();
 }
 
-int runSettings(QGuiApplication &app, const QStringList &arguments, const QString &root)
+namespace
+{
+// The program's options, on `parser`; true when the command line can be used.
+bool parseSettingsOptions(QCommandLineParser &parser, const QStringList &arguments)
+{
+    parser.addOption(QCommandLineOption(u"self-test"_s, u"Load the view, show nothing, exit 0 when it works."_s));
+    parser.addOption(QCommandLineOption(u"version"_s, u"Print the version."_s));
+    parser.addOption(QCommandLineOption(u"screenshot"_s, u"Render every page into this folder (offscreen) and exit."_s, u"folder"_s));
+    return parser.parse(arguments) && parser.positionalArguments().isEmpty();
+}
+}
+
+std::optional<int> answerSettingsWithoutWindows(const QStringList &arguments)
 {
     QCommandLineParser parser;
-    const QCommandLineOption selfTest(u"self-test"_s, u"Load the view, show nothing, exit 0 when it works."_s);
-    const QCommandLineOption version(u"version"_s, u"Print the version."_s);
-    const QCommandLineOption screenshot(u"screenshot"_s, u"Render every page into this folder (offscreen) and exit."_s, u"folder"_s);
-    parser.addOptions({selfTest, version, screenshot});
-    if (!parser.parse(arguments) || !parser.positionalArguments().isEmpty()) {
+    if (!parseSettingsOptions(parser, arguments)) {
         std::fprintf(
             stderr, "plasma-assist-settings: %s\n",
             qPrintable(parser.positionalArguments().isEmpty() ? parser.errorText() : u"unexpected argument: "_s + parser.positionalArguments().first()));
         return 2;
     }
-    if (parser.isSet(version)) {
+    if (parser.isSet(u"version"_s)) {
         std::printf("%s\n", ASSIST_VERSION);
         return 0;
     }
+    return std::nullopt;
+}
+
+int runSettings(QGuiApplication &app, const QStringList &arguments, const QString &root)
+{
+    if (const auto answer = answerSettingsWithoutWindows(arguments)) {
+        return *answer;
+    }
+    QCommandLineParser parser;
+    parseSettingsOptions(parser, arguments);
     SettingsModel model;
     Look look;
     QQuickView view;
@@ -161,12 +179,12 @@ int runSettings(QGuiApplication &app, const QStringList &arguments, const QStrin
         std::fprintf(stderr, "plasma-assist-settings: the view cannot be loaded:\n%s", qPrintable(errors));
         return 1;
     }
-    if (parser.isSet(selfTest)) {
+    if (parser.isSet(u"self-test"_s)) {
         std::printf("plasma-assist-settings %s: the view loads\n", ASSIST_VERSION);
         return 0;
     }
-    if (parser.isSet(screenshot)) {
-        const QStringList written = screenshots(view, model, parser.value(screenshot));
+    if (parser.isSet(u"screenshot"_s)) {
+        const QStringList written = screenshots(view, model, parser.value(u"screenshot"_s));
         for (const QString &file : written) {
             std::printf("%s\n", qPrintable(file));
         }

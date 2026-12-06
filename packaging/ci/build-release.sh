@@ -19,7 +19,8 @@ out=$2
 case "$version" in
     ''|*[!0-9A-Za-z.-]*) echo "Not a version: $version" >&2; exit 2 ;;
 esac
-root=$(git rev-parse --show-toplevel)
+# In a container the checkout belongs to another user; git refuses it unless told it is safe.
+root=$(git -c "safe.directory=*" rev-parse --show-toplevel)
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
 if [ -n "$(ls -A "$out")" ]; then

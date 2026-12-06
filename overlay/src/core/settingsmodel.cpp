@@ -475,7 +475,6 @@ QVariantList SettingsModel::status() const
     };
     const QJsonObject ha = m_state.value(u"home_assistant"_s).toObject();
     const QJsonObject microphone = m_state.value(u"microphone"_s).toObject();
-    const QJsonObject wake = m_state.value(u"wake_word"_s).toObject();
     QString haText = u"Not set up"_s;
     if (ha.value(u"connected"_s).toBool()) {
         haText = u"Connected"_s;
@@ -488,30 +487,14 @@ QVariantList SettingsModel::status() const
     } else if (!microphone.value(u"available"_s).toBool()) {
         micText = u"Not found"_s;
     }
-    const QString mode = wake.value(u"mode"_s).toString();
-    QString wakeText = u"Off"_s;
-    if (mode == QLatin1String("local")) {
-        wakeText = wake.value(u"phrases"_s).toArray().first().toString();
-    } else if (mode == QLatin1String("home_assistant")) {
-        wakeText = u"Streaming"_s;
-    }
-    QString pipeline = u"Preferred"_s;
-    for (const QJsonValue &each : m_pipelines) {
-        if (each[u"id"_s] == value(u"pipeline"_s)) {
-            pipeline = each[u"name"_s].toString();
-        }
-    }
-    const QString outcome = m_state.value(u"last_outcome"_s).toString();
-    const QHash<QString, QString> outcomes{{u"done"_s, u"Done"_s}, {u"cancelled"_s, u"Cancelled"_s}, {u"error"_s, u"Failed"_s}};
+    // Five, as in the other Bigscreen windows: the wake word, the voice assistant and the last
+    // request are on their own rows.
     return {
-        item(u"Version"_s, m_state.value(u"version"_s).toString(u"–"_s)),
+        item(u"Version"_s, m_state.value(u"version"_s).toString(u"Unknown"_s)),
         item(u"Service"_s, m_running ? u"Running"_s : u"Not running"_s),
         item(u"Bridge"_s, m_bridge ? u"Running"_s : u"Not running"_s),
         item(u"Home Assistant"_s, haText),
-        item(u"Voice assistant"_s, pipeline),
         item(u"Microphone"_s, micText),
-        item(u"Wake word"_s, wakeText),
-        item(u"Last time"_s, outcomes.value(outcome, u"None yet"_s)),
     };
 }
 

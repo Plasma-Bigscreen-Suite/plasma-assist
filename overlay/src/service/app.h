@@ -48,6 +48,10 @@ private:
     std::unique_ptr<QQuickView> m_dot;
 };
 
+// SIGTERM (systemd, or the service closing the settings window) and SIGINT quit the event loop, so
+// the program ends through its normal exit path.
+void quitOnSignals(QGuiApplication &app);
+
 // What the program answers before QGuiApplication exists, as there may be no display to start one
 // on (Qt aborts then): the version (0) and a bad command line (2, said on stderr). Nothing when the
 // command line asks for the views.

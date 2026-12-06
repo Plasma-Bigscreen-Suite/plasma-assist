@@ -8,6 +8,7 @@
 #include <QDBusMessage>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -16,6 +17,30 @@
 #include <QTest>
 
 #include <csignal>
+
+namespace
+{
+// The settings windows running now: processes of the built program.
+QList<qint64> settingsWindows()
+{
+    QList<qint64> found;
+    const QString program = QFileInfo(QStringLiteral(ASSIST_SETTINGS_BINARY)).canonicalFilePath();
+    for (const QString &entry : QDir(QStringLiteral("/proc")).entryList(QDir::Dirs)) {
+        bool number = false;
+        const qint64 pid = entry.toLongLong(&number);
+        if (number && QFileInfo(QStringLiteral("/proc/%1/exe").arg(entry)).canonicalFilePath() == program) {
+            found.append(pid);
+        }
+    }
+    return found;
+}
+
+QDBusMessage openSettings()
+{
+    return QDBusConnection::sessionBus().call(QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),
+                                                                             QStringLiteral("org.bigscreen.Assist.Local"), QStringLiteral("OpenSettings")));
+}
+}
 
 namespace
 {
@@ -69,6 +94,8 @@ private Q_SLOTS:
         m_environment.insert(QStringLiteral("PYTHONPATH"), Source + QStringLiteral("/src:") + Source);
         m_environment.insert(QStringLiteral("STUB_AUDIO"), Source + QStringLiteral("/tests/fixtures/audio/command.wav"));
         m_environment.insert(QStringLiteral("STUB_PW_STATE"), home + QStringLiteral("/pipewire.json"));
+        // The real settings window, which the service starts (offscreen, as this test runs).
+        m_environment.insert(QStringLiteral("PLASMA_ASSIST_SETTINGS"), QStringLiteral(ASSIST_SETTINGS_BINARY));
         QFile state(home + QStringLiteral("/pipewire.json"));
         QVERIFY(state.open(QIODevice::WriteOnly));
         state.write(R"({"volumes": {}, "nodes": [], "sources": ["@DEFAULT_AUDIO_SOURCE@"]})");
@@ -139,6 +166,26 @@ private Q_SLOTS:
         QCOMPARE(model.transcript(), QStringLiteral("turn on the lights"));
         QVERIFY(model.transcriptFinal());
         QTRY_COMPARE_WITH_TIMEOUT(model.state(), QStringLiteral("idle"), 20000);
+    }
+
+    // Last: it stops the service.
+    void theSettingsWindowOpensOnceAndClosesWithTheService()
+    {
+        QVERIFY(settingsWindows().isEmpty());
+        QDBusMessage reply = openSettings();
+        QVERIFY2(reply.type() == QDBusMessage::ReplyMessage, qPrintable(reply.errorMessage()));
+        QTRY_COMPARE_WITH_TIMEOUT(settingsWindows().size(), 1, 20000);
+        const qint64 window = settingsWindows().first();
+        // It reads the settings through Local and stays up.
+        QTest::qWait(1500);
+        // Asked again: the same window is raised.
+        reply = openSettings();
+        QVERIFY2(reply.type() == QDBusMessage::ReplyMessage, qPrintable(reply.errorMessage()));
+        QTest::qWait(1000);
+        QCOMPARE(settingsWindows(), QList<qint64>{window});
+        // The service stops: the window goes with it, through its normal exit.
+        stop(m_service);
+        QTRY_VERIFY_WITH_TIMEOUT(settingsWindows().isEmpty(), 15000);
     }
 };
 

@@ -16,7 +16,54 @@ systemctl --user restart plasma-assist
 ```
 
 `plasma-assist wake-word on|off` and `plasma-assist mute|unmute` change the file themselves; no
-restart is needed for those.
+restart is needed for those. Neither is it for the settings window below.
+
+## The settings window
+
+**Assist Settings** in the application launcher, `plasma-assist settings`, or
+`OpenSettings()` on `org.bigscreen.Assist.Local` opens it. The assistant starts it, so there is
+only one: opening it again brings the open one to the front. It does not open while the session
+is locked, and closes when the session locks or the assistant stops. `plasma-assist setup` still
+works in a terminal.
+
+It is made for the remote and needs six keys:
+
+| Key | Sections | Rows | A list or a question | Typing |
+| --- | --- | --- | --- | --- |
+| Up, Down | the section | the row | the item | |
+| Left, Right | | change the value (held: faster) | | |
+| OK | open the section | switch, or open all values (the first is the default), or start | choose | save |
+| Back | close the window | back to the sections | cancel | cancel |
+
+On top the status: version, whether the assistant and the bridge run, Home Assistant and the
+microphone. At the bottom a line says what the keys do on the focused row and its default.
+Nothing is cut short at any edge margin: long text wraps and its row grows, a wide value goes
+under its row's text, the focused item is always whole on the screen, and the sections scroll
+with the focus when a large margin leaves too little room for all six. The preview of the look
+gives way when it would leave the rows too little room.
+
+| Section | Rows |
+| --- | --- |
+| Home Assistant | Address, Access token (typed, never shown), Test connection, Voice assistant (`pipeline`), Speak answers (`tts`), Forget Home Assistant |
+| Wake word | Wake word (off, on this TV, Home Assistant: `wake_word_enabled` and `wake_word_mode`), Phrase (`wake_word_model`), Sound before the wake word (`wake_word_lead_ms`), Sound kept while waiting (`preroll_ms`) |
+| Microphone | Mute the microphone (`muted`), Device (`microphone`), Test microphone (hold OK), Try it now |
+| Listening | Wait for speech (`listen_timeout`), Wait for the answer (`response_timeout`), Follow-up time (`conversation_window`), Turn other sound down (`ducking`), Turned down to (`ducking_level`) |
+| Look | Colours (`colors`: a palette, or typed), Glow strength (`intensity`), Text size (`text_scale`), Motion (`motion`), Edge margin (`overscan`), Live captions (`captions`), with a preview |
+| Reset | Reset all settings |
+
+A change is checked like the file (the same rules), saved and applied at once: the overlay starts
+again with a new look, the microphone or the wake word restarts with a new device, phrase or
+voice assistant. A refused change says why and shows what is really set.
+
+- **Credentials.** The address and the token are saved only after Home Assistant accepted them
+  ("Test connection" logs in without saving). The saved token is only ever sent to the saved
+  address. Plain `http://` gets the same checks and warning as in setup.
+- **Test microphone** shows how loud the microphone hears you while OK is held; nothing is
+  recorded or sent, and the microphone closes 2 s after the window stops asking.
+- **Forget Home Assistant** and **Reset all settings** ask first, with Cancel selected. Reset
+  all puts every setting back to its default except `muted`: a muted microphone stays muted.
+- `plasma-assist-settings --screenshot FOLDER` renders every page at 1920x1080 with made-up
+  values, without a display, and exits.
 
 A unit test compares this table with the code and fails when they differ.
 

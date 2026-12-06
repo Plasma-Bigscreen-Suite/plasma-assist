@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Assist Settings
+Comment=Home Assistant, wake word, microphone and look of the voice assistant
+Icon=audio-input-microphone
+Exec=@LAUNCHER@ settings
+Terminal=false
+Categories=Settings;

@@ -17,14 +17,22 @@ class Conditions:
     wake_word: str = "off"  # "off", "local" or "home_assistant"
 
 
-def activation_refusal(conditions: Conditions) -> Refusal | None:
-    """Why a turn cannot start now, or None. The order is what the person can fix first."""
+def microphone_refusal(conditions: Conditions) -> Refusal | None:
+    """Why the microphone cannot be tested now, or None."""
     if conditions.locked:
         return Refusal("locked", "the session is locked")
     if conditions.muted:
         return Refusal("unavailable", "the microphone is muted")
     if not conditions.microphone:
         return Refusal("unavailable", "no microphone is available")
+    return None
+
+
+def activation_refusal(conditions: Conditions) -> Refusal | None:
+    """Why a turn cannot start now, or None. The order is what the person can fix first."""
+    refusal = microphone_refusal(conditions)
+    if refusal is not None:
+        return refusal
     if not conditions.configured:
         return Refusal("unavailable", "Home Assistant is not set up: run plasma-assist setup")
     if not conditions.connected:

@@ -90,6 +90,10 @@ class FakeHomeAssistant:
         self.refuse: str | None = None
         self.pokes = 0
         self.fetched: list[str] = []
+        self.version: str | None = "2025.12.0"
+        self.pipeline_list: list[dict[str, Any]] = [{"id": "p1", "name": "Home"}]
+        self.preferred: str | None = "p1"
+        self.reloads = 0
 
     async def run(
         self, start_stage, end_stage, *, pipeline, conversation_id, wake_word_phrase=None, buffer_seconds=0
@@ -117,6 +121,14 @@ class FakeHomeAssistant:
     def poke(self) -> None:
         self.pokes += 1
 
+    async def pipelines(self):
+        if self.refuse:
+            raise Unreachable(self.refuse)
+        return self.pipeline_list, self.preferred
+
+    async def reload(self) -> None:
+        self.reloads += 1
+
     @property
     def audio(self) -> bytes:
         return b"".join(b"".join(run.audio) for run in self.runs)
@@ -124,6 +136,7 @@ class FakeHomeAssistant:
 
 class FakeCapture:
     def __init__(self) -> None:
+        self.target: str | None = None
         self.running = False
         self.starts = 0
         self._on_audio = None
@@ -203,6 +216,28 @@ class FakeOverlay:
 
     async def stop(self) -> None:
         self.stopped = True
+
+
+class FakeWindow:
+    def __init__(self) -> None:
+        self.running = False
+        self.opens = 0
+        self.raises = 0
+        self.closes = 0
+        self.missing = False
+
+    async def open(self) -> None:
+        if self.missing:
+            raise FileNotFoundError(2, "No such file or directory")
+        if self.running:
+            self.raises += 1
+        else:
+            self.opens += 1
+            self.running = True
+
+    async def close(self) -> None:
+        self.closes += 1
+        self.running = False
 
 
 @dataclass
@@ -297,6 +332,7 @@ class World:
         self.ducker = FakeDucker()
         self.lock = FakeLock()
         self.overlay = FakeOverlay()
+        self.window = FakeWindow()
         self.publisher = RecordingPublisher(clock=self.clock)
         self.detector = FakeDetector() if detector else None
         self.partials = FakePartials() if partials else None
@@ -319,6 +355,7 @@ class World:
             lock=self.lock,
             overlay=self.overlay,
             publisher=self.publisher,
+            window=self.window,
             wake_word=lambda model: self.detector,
             partials=lambda: self.partials,
             microphone_present=present,

@@ -129,6 +129,15 @@ def test_extras(tmp_path):
     assert extras.path.read_text() == "partials\nwakeword\n"
 
 
+def test_forget_removes_the_credentials(tmp_path):
+    store = CredentialsFile(tmp_path / "plasma-assist" / "credentials.json")
+    store.forget()  # nothing to forget: no error
+    store.save("https://ha.example", "t" * 40)
+    assert store.load() is not None
+    store.forget()
+    assert not store.path.exists() and store.load() is None
+
+
 @pytest.mark.parametrize("save", ["settings", "credentials", "extras"])
 def test_the_folder_is_created_private_whatever_the_umask(tmp_path, save):
     folder = tmp_path / "config" / "plasma-assist"

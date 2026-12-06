@@ -143,6 +143,37 @@ RULES = {
 }
 
 
+class Refused(ValueError):
+    """A change that is not made; the text names the setting and what it must be."""
+
+
+def changed(current: Settings, values: object) -> Settings:
+    """`current` with `values` (setting names and new values) applied, each checked by the same rule
+    as the file. Unlike the file, a bad name or value is refused (Refused) and nothing changes."""
+    if not isinstance(values, dict) or not values:
+        raise Refused("the change must be a JSON object with at least one setting")
+    accepted: dict[str, Any] = {}
+    for name, value in values.items():
+        if name not in RULES:
+            raise Refused(f"{str(name)[:64]}: unknown setting")
+        check, expected = RULES[name]
+        if not check(value):
+            raise Refused(f"{name}: must be {expected}")
+        accepted[name] = tuple(value) if name == "colors" else value
+    return replace(current, **accepted)
+
+
+def reset(current: Settings, names: object) -> Settings:
+    """`current` with the settings in `names` (a list of names) back at their defaults."""
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Refused("the names must be a JSON list of setting names")
+    unknown = [name for name in names if name not in RULES]
+    if unknown:
+        raise Refused(f"{unknown[0][:64]}: unknown setting")
+    defaults = Settings()
+    return replace(current, **{name: getattr(defaults, name) for name in names})
+
+
 def from_mapping(mapping: object) -> Settings:
     """The settings in `mapping` (the decoded settings file); see the module text for bad values."""
     if not isinstance(mapping, dict):

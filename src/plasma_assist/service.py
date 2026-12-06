@@ -10,6 +10,8 @@ in the unit tests. The rules, from the plan's decisions:
 - The detector is fed only while `Session.accepts_wake_word` (D9) and is reset whenever feeding
   resumes, so the assistant's own voice never reaches it.
 - Every session call is followed by `_apply(effects)` in order, then `_reconcile()`.
+- The settings window changes settings through `configure` and `reset_settings`, which check
+  every value with the settings file's own rules and apply it at once (no restart).
 """
 
 import asyncio
@@ -21,6 +23,7 @@ from dataclasses import replace
 from typing import Any
 
 from .core import events, policy, protocol, session
+from .core import settings as rules
 from .core.audio import LevelMeter, PreRoll, bytes_for
 from .core.protocol import Refusal, ReplyCache
 from .core.session import Session
@@ -36,6 +39,7 @@ from .ports import (
     Player,
     Publisher,
     SettingsStore,
+    SettingsWindow,
     WakeWord,
 )
 
@@ -45,6 +49,11 @@ MUTATING = ("activate", "cancel", "set_wake_word", "set_muted")
 WAKE_BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 # Home Assistant cannot listen for a wake word with this pipeline: stop trying.
 WAKE_UNSUPPORTED = ("wake-engine-missing", "wake-provider-missing")
+# A microphone test ends this long after the last request to keep it going, so a settings window
+# that went away never leaves the microphone open.
+MICROPHONE_TEST_HOLD = 2.0
+# Reset to defaults leaves these alone: a muted microphone stays muted.
+KEPT_ON_RESET = ("muted",)
 
 
 class Service:
@@ -59,6 +68,7 @@ class Service:
         lock: Lock,
         overlay: Overlay,
         publisher: Publisher,
+        window: SettingsWindow,
         wake_word: Callable[[str], WakeWord | None],
         partials: Callable[[], Partials | None],
         microphone_present: Callable[[str | None], Awaitable[bool]],
@@ -75,6 +85,7 @@ class Service:
         self.lock = lock
         self.overlay = overlay
         self.publisher = publisher
+        self.window = window
         self._make_wake_word = wake_word
         self._make_partials = partials
         self._microphone_present = microphone_present
@@ -98,6 +109,8 @@ class Service:
         self._capturing: asyncio.Task[None] | None = None
         self._queue: asyncio.Queue[bytes] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
+        self._testing_until: float | None = None
+        self._test_task: asyncio.Task[None] | None = None
 
         # Audio.
         self._ring = PreRoll(bytes_for(self.settings.preroll_ms))
@@ -138,18 +151,18 @@ class Service:
             await self._quietly(run.cancel())
         self._apply(self.session.cancel(self.clock()))
         await self._close_wake_run()
-        for task in [self._timer, self._pump, *self._tasks]:
+        tasks = [self._timer, self._pump, self._test_task, *self._tasks]
+        for task in tasks:
             if task is not None:
                 task.cancel()
-        await asyncio.gather(
-            *[t for t in [self._timer, self._pump, *self._tasks] if t], return_exceptions=True
-        )
+        await asyncio.gather(*[t for t in tasks if t], return_exceptions=True)
         if self._capturing is not None:
             await asyncio.gather(self._capturing, return_exceptions=True)
         await self.capture.stop()
         await self.player.stop()
         await self.ducker.restore()
         await self.overlay.stop()
+        await self.window.close()
         self._threads.shutdown(wait=False, cancel_futures=True)
 
     async def _thread(self, work: Callable[[], Any]) -> Any:
@@ -234,12 +247,128 @@ class Service:
         self._save(settings)
         return self.get_state()["wake_word"]
 
-    def _save(self, settings: Settings) -> None:
+    def _save(self, settings: Settings, *, announce: bool = True) -> None:
         self.settings = settings
         self.session.settings = settings
         self.store.save(settings)
+        if announce:
+            self.publisher.changed()
+        self._reconcile()
+
+    # The settings window (org.bigscreen.Assist.Local).
+
+    async def configure(self, values: object) -> dict[str, Any]:
+        """Change the settings in `values` (names and values, as in the file) and apply them now.
+        Refusal `invalid_request` when one is unknown or out of range: then nothing changes."""
+        if isinstance(values, dict) and "muted" in values:
+            raise Refusal("invalid_request", "muted is changed with set_muted")
+        try:
+            settings = rules.changed(self.settings, values)
+        except rules.Refused as refused:
+            raise Refusal("invalid_request", str(refused)) from None
+        await self._change(settings)
+        return self.settings.to_mapping()
+
+    async def reset_settings(self, names: object) -> dict[str, Any]:
+        """Put the settings in `names` back to their defaults; an empty list means all of them but
+        `muted`, which only set_muted changes."""
+        if names == []:
+            names = [name for name in rules.RULES if name not in KEPT_ON_RESET]
+        if isinstance(names, list) and any(name in KEPT_ON_RESET for name in names):
+            raise Refusal("invalid_request", "muted is changed with set_muted")
+        try:
+            settings = rules.reset(self.settings, names)
+        except rules.Refused as refused:
+            raise Refusal("invalid_request", str(refused)) from None
+        await self._change(settings)
+        return self.settings.to_mapping()
+
+    async def _change(self, settings: Settings) -> None:
+        before = self.settings
+        wake_word = (settings.wake_word_enabled, settings.wake_word_mode, settings.wake_word_model)
+        if wake_word != (before.wake_word_enabled, before.wake_word_mode, before.wake_word_model):
+            local = settings.wake_word_enabled and settings.wake_word_mode == "local"
+            if local and self._wake_detector(settings) is None:
+                raise Refusal("unsupported", "the local wake word needs the wakeword extra")
+            if settings.wake_word_mode == "home_assistant":
+                self._ha_wake_unsupported = False
+                self._wake_failures = 0
+        state = self.get_state()
+        self._save(settings, announce=False)
+        if self.get_state() != state:
+            self.publisher.changed()
+        if settings.preroll_ms != before.preroll_ms:
+            self._ring = PreRoll(bytes_for(settings.preroll_ms))
+        if (settings.pipeline, settings.tts, settings.wake_word_lead_ms) != (
+            before.pipeline,
+            before.tts,
+            before.wake_word_lead_ms,
+        ) and self._wake_task is not None:
+            # Home Assistant's wake run was started with the old values: start it again.
+            await self._close_wake_run()
+            self._reconcile()
+        if settings.microphone != before.microphone:
+            await self._use_microphone(settings.microphone)
+        if settings.appearance() != before.appearance():
+            await self.overlay.start(settings.appearance())
+
+    async def _use_microphone(self, target: str | None) -> None:
+        """Record from `target` from now on; a turn that records from the old one ends."""
+        self.capture.target = target
+        while self._capturing is not None:
+            await asyncio.gather(self._capturing, return_exceptions=True)
+        if self.capture.running:
+            if self.session.state != session.IDLE:
+                self._apply(self.session.cancel(self.clock()))
+            await self.capture.stop()
+        self.microphone = await self._microphone_present(target)
         self.publisher.changed()
         self._reconcile()
+
+    @property
+    def testing(self) -> bool:
+        """Whether the settings window's microphone test runs."""
+        return self._testing_until is not None
+
+    def test_microphone(self, on: bool) -> dict[str, Any]:
+        """Start (or keep going) or end the microphone test: the microphone opens and `Level` is
+        sent while idle, and nothing goes anywhere. It ends by itself MICROPHONE_TEST_HOLD seconds
+        after the last start, so the window asks again while the button is held."""
+        if on:
+            refusal = policy.microphone_refusal(self.conditions())
+            if refusal is not None:
+                raise refusal
+            self._testing_until = self.clock() + MICROPHONE_TEST_HOLD
+            if self._test_task is None:
+                self._test_task = asyncio.create_task(self._end_test_later())
+        else:
+            self._end_test()
+        self._reconcile()
+        return {"testing": self.testing}
+
+    async def _end_test_later(self) -> None:
+        while self._testing_until is not None and self.clock() < self._testing_until:
+            await self.sleep(self._testing_until - self.clock())
+        self._test_task = None
+        self._testing_until = None
+        self._reconcile()
+
+    def _end_test(self) -> None:
+        task, self._test_task = self._test_task, None
+        self._testing_until = None
+        if task is not None:
+            task.cancel()
+
+    async def open_settings(self) -> None:
+        """Show the settings window, or raise it. Refusal `locked` while the session is locked,
+        `unavailable` when the window is not installed."""
+        if self.locked:
+            raise Refusal("locked", "the session is locked")
+        try:
+            await self.window.open()
+        except OSError as error:
+            reason = f"the settings window cannot be started ({error.strerror})"
+            raise Refusal("unavailable", reason) from None
 
     def get_state(self) -> dict[str, Any]:
         now = self.clock()
@@ -269,9 +398,12 @@ class Service:
     async def _on_lock(self, locked: bool) -> None:
         self.locked = locked
         if locked:
+            self._end_test()
             self._apply(self.session.cancel(self.clock()))
         self.publisher.changed()
         self._reconcile()
+        if locked:
+            await self.window.close()
 
     # Turns.
 
@@ -375,7 +507,7 @@ class Service:
     def _reconcile(self) -> None:
         state = self.session.state
         conditions = self.conditions()
-        wanted = policy.capture_wanted(conditions, active=state != session.IDLE)
+        wanted = policy.capture_wanted(conditions, active=state != session.IDLE or self.testing)
         if wanted != self.capture.running and self._capturing is None:
             self._capturing = asyncio.create_task(self._set_capture(wanted))
         streaming = self.session.streaming or (self._wake_ready and state == session.IDLE)
@@ -435,7 +567,7 @@ class Service:
     async def _route(self, chunk: bytes) -> None:
         state = self.session.state
         now = self.clock()
-        if state in (session.WAKE, session.LISTENING):
+        if state in (session.WAKE, session.LISTENING) or (state == session.IDLE and self.testing):
             reading = self._meter.feed(chunk)
             if reading is not None:
                 self.publisher.level(reading)

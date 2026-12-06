@@ -44,6 +44,7 @@ def parser() -> argparse.ArgumentParser:
     wake = commands.add_parser("wake-word", help="listen for the wake word, or stop")
     wake.add_argument("switch", choices=["on", "off"])
     wake.add_argument("--mode", choices=["local", "home_assistant"])
+    commands.add_parser("settings", help="open the settings window on the television")
     setup = commands.add_parser("setup", help="enter the Home Assistant address and access token")
     setup.add_argument("--url", help="for example https://homeassistant.local:8123")
     setup.add_argument("--captions", action="store_true", help="also install live captions")
@@ -95,12 +96,26 @@ def main(argv: list[str] | None = None) -> int:
         return setup(arguments.url, arguments.captions, sys.stdin)
     if arguments.command == "update":
         return update()
+    if arguments.command == "settings":
+        return open_settings()
     try:
         request = request_for(arguments)
     except Refusal as refusal:
         print(f"plasma-assist: {refusal.message}", file=sys.stderr)
         return USAGE
     return send(request, pretty=arguments.command == "state")
+
+
+def open_settings() -> int:
+    try:
+        asyncio.run(client.open_settings())
+    except client.Refused as refused:
+        print(f"plasma-assist: {refused}", file=sys.stderr)
+        return REFUSED
+    except client.Unreachable as error:
+        print(f"plasma-assist: {error}", file=sys.stderr)
+        return UNREACHABLE
+    return OK
 
 
 # Update.
@@ -202,26 +217,36 @@ def install_captions() -> int:
 # The service.
 
 
-def overlay_program() -> str:
-    """$PLASMA_ASSIST_OVERLAY (set by the systemd unit), else the overlay installed beside this
-    release's environment, else the one on PATH."""
-    named = os.environ.get("PLASMA_ASSIST_OVERLAY")
+def program(name: str, variable: str) -> str:
+    """$variable (set by the systemd unit), else the program `name` installed beside this release's
+    environment, else the one on PATH."""
+    named = os.environ.get(variable)
     if named:
         return named
-    beside = Path(sys.prefix).parent / "bin" / "plasma-assist-overlay"
+    beside = Path(sys.prefix).parent / "bin" / name
     if beside.is_file():
         return str(beside)
-    return shutil.which("plasma-assist-overlay") or "plasma-assist-overlay"
+    return shutil.which(name) or name
+
+
+def overlay_program() -> str:
+    return program("plasma-assist-overlay", "PLASMA_ASSIST_OVERLAY")
+
+
+def settings_program() -> str:
+    return program("plasma-assist-settings", "PLASMA_ASSIST_SETTINGS")
 
 
 async def run_service() -> int:
     from dbus_next.aio import MessageBus
 
     from .adapters import pipewire
-    from .adapters.dbus_api import AlreadyRunning, AssistObject, serve
+    from .adapters.dbus_api import AlreadyRunning, AssistObject, LocalObject, serve
     from .adapters.homeassistant import Client
     from .adapters.lock import ScreenSaverLock
     from .adapters.overlay import OverlayProcess
+    from .adapters.window import SettingsProcess
+    from .local import Local
     from .service import Service
 
     store = files.SettingsFile()
@@ -234,9 +259,10 @@ async def run_service() -> int:
         return await holder[0].execute(request)
 
     assist = AssistObject(__version__, execute)
+    local = LocalObject()
     try:
         # The name first: it is the single-instance lock, and the bridge looks for it.
-        await serve(bus, assist)
+        await serve(bus, assist, local)
     except AlreadyRunning as error:
         log.error("%s", error)
         bus.disconnect()
@@ -252,12 +278,20 @@ async def run_service() -> int:
         lock=ScreenSaverLock(bus),
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,
+        window=SettingsProcess(settings_program(), on_raise=local.Raise),
         wake_word=recognisers.wake_word,
         partials=lambda: recognisers.captions(models / recognisers.CAPTIONS.name),
         microphone_present=pipewire.microphone_present,
         version=__version__,
     )
     holder.append(service)
+    local.local = Local(
+        service,
+        ha,
+        keys,
+        check=lambda target, token: Client(lambda: None).check(target, token),
+        microphones=pipewire.sources,
+    )
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):

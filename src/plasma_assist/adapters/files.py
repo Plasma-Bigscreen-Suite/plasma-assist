@@ -119,6 +119,10 @@ class CredentialsFile:
         os.chmod(self.path.parent, 0o700)
         _write(self.path, json.dumps({"url": target.base, "token": value}) + "\n", 0o600)
 
+    def forget(self) -> None:
+        """Remove the address and token (the settings window's "Forget Home Assistant")."""
+        self.path.unlink(missing_ok=True)
+
 
 class ExtrasFile:
     """The optional parts installed with the program (one name per line), kept across updates."""

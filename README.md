@@ -46,7 +46,12 @@ plasma-assist cancel            # stop listening or speaking
 plasma-assist mute | unmute     # close or open the microphone
 plasma-assist wake-word on [--mode local|home_assistant] | off
 plasma-assist state             # everything, as JSON
+plasma-assist settings          # the settings window, for the remote
 ```
+
+**Settings window.** *Assist Settings* in the launcher (or `plasma-assist settings`) shows the
+status and every setting, the Home Assistant address and token included, and works with the
+six keys of a remote; see [settings.md](docs/settings.md#the-settings-window).
 
 Links do the same from anywhere that opens URLs: `plasma-assist://activate`, `://cancel`,
 `://mute`, `://unmute`, `://wake-word/on`, `://wake-word/off`.

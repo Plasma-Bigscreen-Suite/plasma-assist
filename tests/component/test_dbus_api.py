@@ -5,9 +5,20 @@ import json
 
 import pytest
 from dbus_next.aio import MessageBus
+from dbus_next.errors import DBusError
 
 from plasma_assist.adapters import client
-from plasma_assist.adapters.dbus_api import NAME, PATH, AlreadyRunning, AssistObject, serve
+from plasma_assist.adapters.dbus_api import (
+    LOCAL,
+    NAME,
+    PATH,
+    AlreadyRunning,
+    AssistObject,
+    LocalObject,
+    error_name,
+    serve,
+)
+from plasma_assist.core.protocol import Refusal
 from tests.helpers import until
 
 
@@ -120,3 +131,80 @@ async def test_client_without_a_bus():
 
     with pytest.raises(client.Unreachable, match="session bus"):
         await client.call({"id": "a", "command": "get_state"}, connect=no_bus)
+
+
+class FakeLocal:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+        self.refusal: Refusal | None = None
+
+    async def open_settings(self) -> None:
+        self.calls.append(("open_settings",))
+        if self.refusal:
+            raise self.refusal
+
+    def __getattr__(self, name):
+        async def answer(*arguments):
+            self.calls.append((name, *arguments))
+            return json.dumps({"ok": True, "result": {"method": name}})
+
+        return answer
+
+
+@pytest.fixture
+async def with_local():
+    bus = await MessageBus().connect()
+    local = LocalObject()
+    await serve(bus, AssistObject("1.2.3", echo), local)
+    yield local
+    bus.disconnect()
+    await bus.wait_for_disconnect()
+
+
+async def test_local_methods(with_local, watcher):
+    fake = FakeLocal()
+    proxy = watcher.get_interface(LOCAL)
+    # Before the service is wired up: not ready.
+    with pytest.raises(DBusError) as error:
+        await proxy.call_get_settings()
+    assert error.value.type == "org.bigscreen.Assist.Error.NotReady"
+    with_local.local = fake
+    for call, expected in [
+        (proxy.call_get_settings(), ("get_settings",)),
+        (proxy.call_configure('{"tts": false}'), ("configure", '{"tts": false}')),
+        (proxy.call_reset("[]"), ("reset", "[]")),
+        (proxy.call_test_connection("https://ha", "x"), ("test_connection", "https://ha", "x")),
+        (proxy.call_save_credentials("https://ha", "x"), ("save_credentials", "https://ha", "x")),
+        (proxy.call_forget_home_assistant(), ("forget",)),
+        (proxy.call_pipelines(), ("pipelines",)),
+        (proxy.call_microphones(), ("microphones",)),
+        (proxy.call_test_microphone(True), ("test_microphone", True)),
+    ]:
+        assert json.loads(await call)["ok"]
+        assert fake.calls[-1] == expected
+
+
+async def test_open_settings_and_its_errors(with_local, watcher):
+    fake = FakeLocal()
+    with_local.local = fake
+    raised = []
+    proxy = watcher.get_interface(LOCAL)
+    proxy.on_raise(lambda: raised.append(1))
+    await asyncio.sleep(0.05)
+    await client.open_settings()
+    assert fake.calls == [("open_settings",)]
+    with_local.Raise()
+    await until(lambda: raised == [1])
+    fake.refusal = Refusal("locked", "the session is locked")
+    with pytest.raises(client.Refused, match="the session is locked"):
+        await client.open_settings()
+
+
+async def test_open_settings_without_a_service():
+    with pytest.raises(client.Unreachable, match="not running"):
+        await client.open_settings()
+
+
+def test_error_names():
+    assert error_name("locked") == "org.bigscreen.Assist.Error.Locked"
+    assert error_name("not_ready") == "org.bigscreen.Assist.Error.NotReady"

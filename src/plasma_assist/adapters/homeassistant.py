@@ -224,6 +224,14 @@ class Client:
         """Try to connect now instead of after the back-off (after setup, or on activation)."""
         self._wake.set()
 
+    async def reload(self) -> None:
+        """The credentials changed (in the settings window): close the connection, and `serve`
+        reads them again at once and connects with the new ones, or not at all."""
+        self._wake.set()
+        connection = self._connection
+        if connection is not None:
+            await connection.ws.close()
+
     async def serve(self) -> None:
         """Connect, stay connected, reconnect with back-off. Runs until cancelled."""
         failures = 0

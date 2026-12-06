@@ -45,9 +45,21 @@ class HomeAssistant(Protocol):
 
     def poke(self) -> None: ...
 
+    @property
+    def version(self) -> str | None:
+        """Home Assistant's version, from the last login."""
+
+    async def pipelines(self) -> tuple[list[dict[str, Any]], str | None]:
+        """The pipelines and the id of the preferred one; raises when not connected."""
+
+    async def reload(self) -> None:
+        """The credentials changed: drop the connection and read them again now."""
+
 
 class Capture(Protocol):
     """The microphone: raw 16 kHz mono s16 audio while running."""
+
+    target: str | None  # the PipeWire node recorded from at the next start; None: the default
 
     @property
     def running(self) -> bool: ...
@@ -123,3 +135,12 @@ class SettingsStore(Protocol):
     def load(self) -> Settings: ...
 
     def save(self, settings: Settings) -> None: ...
+
+
+class SettingsWindow(Protocol):
+    """The settings program: one at a time."""
+
+    async def open(self) -> None:
+        """Start it, or raise the one that runs. OSError when it cannot be started."""
+
+    async def close(self) -> None: ...

@@ -235,3 +235,34 @@ async def test_recover_in_the_same_run_restores_what_it_ducked(stubs):
     await ducker.duck(0.5)
     await ducker.recover()
     assert stubs.state()["volumes"] == {"41": 0.5}
+
+
+async def test_sources_lists_the_microphones_only(stubs):
+    def node(number, media_class, name, description=None):
+        props = {"media.class": media_class, "node.name": name}
+        if description is not None:
+            props["node.description"] = description
+        return {"id": number, "props": props}
+
+    stubs.state(
+        nodes=[
+            node(1, "Audio/Source", "alsa_input.usb", "USB microphone"),
+            node(2, "Audio/Sink", "alsa_output.hdmi", "HDMI"),
+            node(3, "Audio/Source", "alsa_input.pci", 7),
+            node(4, "Audio/Source", "plasma-assist-capture", "ours"),
+            node(5, "Audio/Source", "bad\nname"),
+            node(6, "Audio/Source", ""),
+            {"id": 7, "props": {"media.class": "Audio/Source", "node.name": 9}},
+        ]
+    )
+    assert await pipewire.sources() == [
+        {"name": "alsa_input.usb", "description": "USB microphone"},
+        {"name": "alsa_input.pci", "description": "alsa_input.pci"},
+    ]
+
+
+async def test_sources_without_pipewire(stubs, monkeypatch):
+    stubs.state(dump="not json")
+    assert await pipewire.sources() == []
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert await pipewire.sources() == []

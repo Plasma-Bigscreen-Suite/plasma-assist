@@ -144,3 +144,18 @@ class SettingsWindow(Protocol):
         """Start it, or raise the one that runs. OSError when it cannot be started."""
 
     async def close(self) -> None: ...
+
+
+class Updates(Protocol):
+    """The nightly update unit and its timer (the timer enabled: automatic updates are on)."""
+
+    def status(self) -> dict[str, Any]:
+        """What the last update run did (update.status)."""
+
+    async def automatic(self) -> bool: ...
+
+    async def set_automatic(self, on: bool) -> None:
+        """Enable or disable the timer. OSError when systemd refuses."""
+
+    async def start(self) -> None:
+        """Start one update run now. OSError when systemd refuses."""

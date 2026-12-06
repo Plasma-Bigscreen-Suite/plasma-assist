@@ -12,12 +12,15 @@ class TestSettingsProcess : public QObject
 {
     Q_OBJECT
 
-    static int run(const QStringList &arguments, QByteArray *out = nullptr, QByteArray *err = nullptr)
+    // Under the offscreen platform, or with no display of any kind.
+    static int run(const QStringList &arguments, QByteArray *out = nullptr, QByteArray *err = nullptr, bool display = true)
     {
         QProcess process;
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
-        environment.remove(QStringLiteral("WAYLAND_DISPLAY"));
+        for (const char *name : {"WAYLAND_DISPLAY", "DISPLAY", display ? "" : "QT_QPA_PLATFORM"}) {
+            environment.remove(QLatin1String(name));
+        }
         process.setProcessEnvironment(environment);
         process.start(QStringLiteral(ASSIST_SETTINGS_BINARY), arguments);
         if (!process.waitForFinished(60000)) {
@@ -39,6 +42,18 @@ private Q_SLOTS:
         QByteArray out;
         QCOMPARE(run({QStringLiteral("--version")}, &out), 0);
         QCOMPARE(out.trimmed(), QByteArray(ASSIST_VERSION));
+    }
+
+    // Where there is no display Qt cannot start a window system and aborts: the version and a bad
+    // command line are answered before it is started.
+    void versionWithoutADisplay()
+    {
+        QByteArray out;
+        QCOMPARE(run({QStringLiteral("--version")}, &out, nullptr, false), 0);
+        QCOMPARE(out.trimmed(), QByteArray(ASSIST_VERSION));
+        QByteArray err;
+        QCOMPARE(run({QStringLiteral("--fly")}, nullptr, &err, false), 2);
+        QVERIFY2(err.contains("fly"), err.constData());
     }
 
     void selfTest()

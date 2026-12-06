@@ -364,7 +364,7 @@ QString SettingsModel::display(const QString &key) const
 QString SettingsModel::updateText(const QString &key) const
 {
     if (key == QLatin1String("installed")) {
-        return m_updates.value(u"installed"_s).toString(u"–"_s);
+        return m_updates.value(u"installed"_s).toString(u"Unknown"_s);
     }
     if (key == QLatin1String("staged")) {
         return m_updates.value(u"staged"_s)[u"version"_s].toString(u"None"_s);
@@ -379,10 +379,12 @@ QString SettingsModel::updateText(const QString &key) const
                                               {u"deferred"_s, u"Waiting"_s},
                                               {u"skipped-bad"_s, u"Skipped a release that failed here"_s},
                                               {u"failed"_s, u"Failed"_s}};
-        return QLocale().toString(checked.toLocalTime(), u"d MMM HH:mm"_s) + u" · "_s + results.value(m_updates.value(u"result"_s).toString(), u"–"_s);
+        const QString when = QLocale().toString(checked.toLocalTime(), u"d MMM HH:mm"_s);
+        const QString result = results.value(m_updates.value(u"result"_s).toString());
+        return result.isEmpty() ? when : when + u" · "_s + result;
     }
     const QJsonValue automatic = value(key);
-    return automatic.isBool() ? label(key, automatic) : u"Not known"_s;
+    return automatic.isBool() ? label(key, automatic) : u"Unknown"_s;
 }
 
 QVariantList SettingsModel::rows() const
@@ -408,6 +410,13 @@ QString SettingsModel::hintOf(const QString &key, const QString &help) const
     const QString reason = m_updates.value(u"staged"_s)[u"reason"_s].toString();
     if (key == QLatin1String("staged") && !reason.isEmpty()) {
         return reason == QLatin1String("busy") ? u"Waiting until nothing is showing"_s : u"Could not be switched to; tried again at the next check"_s;
+    }
+    // What is not known yet, and why.
+    if (key == QLatin1String("installed") && !m_updates.value(u"installed"_s).isString()) {
+        return u"The assistant has not said which version it runs"_s;
+    }
+    if (key == QLatin1String("automatic_updates") && !m_updates.value(u"automatic"_s).isBool()) {
+        return u"systemd has not said whether the update timer is on"_s;
     }
     const QString said = m_updates.value(u"message"_s).toString();
     return key == QLatin1String("last_check") && !said.isEmpty() ? said : help;

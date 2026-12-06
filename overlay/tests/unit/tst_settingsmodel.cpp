@@ -796,16 +796,16 @@ private Q_SLOTS:
     {
         QTest::addColumn<QJsonObject>("updates");
         QTest::addColumn<QStringList>("shown");
-        QTest::newRow("nothing known") << QJsonObject() << QStringList{u"–"_s, u"None"_s, u"Never"_s, u"Not known"_s};
+        QTest::newRow("nothing known") << QJsonObject() << QStringList{u"Unknown"_s, u"None"_s, u"Never"_s, u"Unknown"_s};
         QJsonObject failed = updates();
         failed[u"staged"_s] = QJsonObject{{u"version"_s, u"1.3.0"_s}, {u"reason"_s, u"failed"_s}};
         failed[u"automatic"_s] = false;
         failed[u"message"_s] = QJsonValue::Null;
         const QString when = QLocale().toString(QDateTime::fromString(QLatin1String(Checked), Qt::ISODate).toLocalTime(), u"d MMM HH:mm"_s);
         for (const auto &[result, text] : {std::pair{"failed", "Failed"}, std::pair{"current", "Up to date"}, std::pair{"updated", "Updated"},
-                                           std::pair{"skipped-bad", "Skipped a release that failed here"}, std::pair{"new", "–"}}) {
+                                           std::pair{"skipped-bad", "Skipped a release that failed here"}, std::pair{"new", ""}}) {
             failed[u"result"_s] = QLatin1String(result);
-            QTest::newRow(result) << failed << QStringList{u"1.2.3"_s, u"1.3.0"_s, when + u" · "_s + QString::fromUtf8(text), u"Off"_s};
+            QTest::newRow(result) << failed << QStringList{u"1.2.3"_s, u"1.3.0"_s, (*text ? when + u" · "_s + QString::fromUtf8(text) : when), u"Off"_s};
         }
     }
 
@@ -823,6 +823,13 @@ private Q_SLOTS:
             QCOMPARE(h.value(), text);
             h.keys({Qt::Key_Down});
         }
+        // What is not known says why.
+        h.go(5, 0);
+        const bool known = updates.contains(u"installed"_s);
+        QCOMPARE(h.row().value(u"hint"_s).toString(), known ? u"Plasma Assist on this TV"_s : u"The assistant has not said which version it runs"_s);
+        h.go(5, 3);
+        QCOMPARE(h.row().value(u"hint"_s).toString(),
+                 known ? u"Off: a new release is installed only when you choose Update now"_s : u"systemd has not said whether the update timer is on"_s);
         h.go(5, 1);
         const bool failed = updates.contains(u"staged"_s);
         QCOMPARE(h.row().value(u"hint"_s).toString(),

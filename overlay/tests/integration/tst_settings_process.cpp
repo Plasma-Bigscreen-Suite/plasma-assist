@@ -78,10 +78,10 @@ private Q_SLOTS:
         QByteArray out;
         QCOMPARE(run({QStringLiteral("--screenshot"), directory.path()}, &out), 0);
         const QStringList files = QDir(directory.path()).entryList({QStringLiteral("*.png")}, QDir::Files, QDir::Name);
-        QCOMPARE(files.size(), 14);
+        QCOMPARE(files.size(), 15);
         QCOMPARE(files.first(), QStringLiteral("01-sections.png"));
         QCOMPARE(QImage(directory.filePath(files.last())).size(), QSize(1920, 1080));
-        QCOMPARE(out.count('\n'), 14);
+        QCOMPARE(out.count('\n'), 15);
     }
 
     void sigtermExitsCleanly()

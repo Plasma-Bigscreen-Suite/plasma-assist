@@ -171,7 +171,7 @@ jobs:
           apt-packages: dbus-daemon
           install: >-
             pip install -e ".[test]"
-            "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@feat/contract-kit"
+            "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@main"
       # The suite's contract checks against the real service, with a fake Home Assistant and the
       # stub audio tools (tests/contract_launch.py), on the kit's private bus.
       - uses: shreyasajj/ci/actions/test-level@latest

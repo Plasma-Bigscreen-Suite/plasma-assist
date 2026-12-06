@@ -1,0 +1,352 @@
+"""Fakes of every port, for the service's unit tests. No I/O, no real time."""
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from plasma_assist.core.settings import Settings
+from plasma_assist.service import Service
+
+
+async def settle(rounds: int = 30) -> None:
+    for _ in range(rounds):
+        await asyncio.sleep(0)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self._waiters: list[tuple[float, asyncio.Future[None]]] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        future = asyncio.get_running_loop().create_future()
+        self._waiters.append((self.now + seconds, future))
+        await future
+
+    @property
+    def sleeping(self) -> list[float]:
+        return sorted(when - self.now for when, future in self._waiters if not future.done())
+
+    async def advance(self, seconds: float) -> None:
+        target = self.now + seconds
+        await settle()
+        while True:
+            due = [(when, f) for when, f in self._waiters if not f.done() and when <= target]
+            if not due:
+                break
+            when, future = min(due, key=lambda item: item[0])
+            self.now = max(self.now, when)
+            future.set_result(None)
+            await settle()
+        self.now = target
+        self._waiters = [(when, f) for when, f in self._waiters if not f.done()]
+        await settle()
+
+
+class Unreachable(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class FakeRun:
+    def __init__(self, number: int) -> None:
+        self.number = number
+        self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        self.audio: list[bytes] = []
+        self.ended = 0
+        self.cancelled = False
+
+    def emit(self, kind: str, data: Any = None) -> None:
+        self.queue.put_nowait((kind, data))
+
+    async def events(self):
+        while True:
+            kind, data = await self.queue.get()
+            yield kind, data
+            if kind in ("run-end", "error"):
+                return
+
+    async def send_audio(self, pcm: bytes) -> None:
+        self.audio.append(pcm)
+
+    async def end_audio(self) -> None:
+        self.ended += 1
+
+    async def cancel(self) -> None:
+        self.cancelled = True
+        self.queue.put_nowait(("run-end", None))
+
+
+class FakeHomeAssistant:
+    def __init__(self) -> None:
+        self.configured = True
+        self.connected = True
+        self.runs: list[FakeRun] = []
+        self.requests: list[dict[str, Any]] = []
+        self.refuse: str | None = None
+        self.pokes = 0
+        self.fetched: list[str] = []
+
+    async def run(
+        self, start_stage, end_stage, *, pipeline, conversation_id, wake_word_phrase=None, buffer_seconds=0
+    ):
+        self.requests.append(
+            {
+                "start": start_stage,
+                "end": end_stage,
+                "pipeline": pipeline,
+                "conversation_id": conversation_id,
+                "phrase": wake_word_phrase,
+                "buffer": buffer_seconds,
+            }
+        )
+        if self.refuse:
+            raise Unreachable(self.refuse)
+        run = FakeRun(len(self.runs) + 1)
+        self.runs.append(run)
+        return run
+
+    async def fetch(self, path: str) -> bytes:
+        self.fetched.append(path)
+        return b"ID3 answer"
+
+    def poke(self) -> None:
+        self.pokes += 1
+
+    @property
+    def audio(self) -> bytes:
+        return b"".join(b"".join(run.audio) for run in self.runs)
+
+
+class FakeCapture:
+    def __init__(self) -> None:
+        self.running = False
+        self.starts = 0
+        self._on_audio = None
+        self._on_stop = None
+
+    async def start(self, on_audio, on_stop) -> None:
+        self.running = True
+        self.starts += 1
+        self._on_audio, self._on_stop = on_audio, on_stop
+
+    async def stop(self) -> None:
+        self.running = False
+
+    def emit(self, pcm: bytes) -> None:
+        assert self.running, "audio from a microphone that is not open"
+        self._on_audio(pcm)
+
+    def fail(self, reason: str) -> None:
+        self.running = False
+        self._on_stop(reason)
+
+
+class FakePlayer:
+    def __init__(self) -> None:
+        self.played: list[bytes] = []
+        self.stops = 0
+        self._done = asyncio.Event()
+
+    async def play(self, audio: bytes) -> None:
+        self.played.append(audio)
+        self._done = asyncio.Event()
+        await self._done.wait()
+
+    def finish(self) -> None:
+        self._done.set()
+
+    async def stop(self) -> None:
+        self.stops += 1
+        self._done.set()
+
+
+class FakeDucker:
+    def __init__(self) -> None:
+        self.log: list[Any] = []
+
+    async def duck(self, level: float) -> None:
+        self.log.append(("duck", level))
+
+    async def restore(self) -> None:
+        self.log.append("restore")
+
+    async def recover(self) -> None:
+        self.log.append("recover")
+
+
+class FakeLock:
+    def __init__(self, locked: bool = False) -> None:
+        self.locked = locked
+        self._on_change = None
+
+    async def watch(self, on_change) -> bool:
+        self._on_change = on_change
+        return self.locked
+
+    async def set(self, locked: bool) -> None:
+        self.locked = locked
+        await self._on_change(locked)
+
+
+class FakeOverlay:
+    def __init__(self) -> None:
+        self.appearance: dict[str, Any] | None = None
+        self.stopped = False
+
+    async def start(self, appearance) -> None:
+        self.appearance = appearance
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+
+@dataclass
+class RecordingPublisher:
+    states: list[str] = field(default_factory=list)
+    changes: int = 0
+    streams: list[bool] = field(default_factory=list)
+    levels: list[tuple[float, float]] = field(default_factory=list)
+    transcripts: list[tuple[str, bool]] = field(default_factory=list)
+    responses: list[str] = field(default_factory=list)
+    clock: Any = None
+
+    def state(self, state: str) -> None:
+        self.states.append(state)
+
+    def changed(self) -> None:
+        self.changes += 1
+
+    def streaming(self, on: bool) -> None:
+        self.streams.append(on)
+
+    def level(self, value: float) -> None:
+        self.levels.append((self.clock() if self.clock else 0.0, value))
+
+    def transcript(self, text: str, final: bool) -> None:
+        self.transcripts.append((text, final))
+
+    def response(self, text: str) -> None:
+        self.responses.append(text)
+
+
+class MemoryStore:
+    def __init__(self, settings: Settings | None = None) -> None:
+        self.settings = settings or Settings()
+        self.saved: list[Settings] = []
+
+    def load(self) -> Settings:
+        return self.settings
+
+    def save(self, settings: Settings) -> None:
+        self.settings = settings
+        self.saved.append(settings)
+
+
+class FakeDetector:
+    """Fires on a chunk that starts with WAKE."""
+
+    phrase = "Okay Nabu"
+
+    def __init__(self) -> None:
+        self.fed: list[bytes] = []
+        self.resets = 0
+        self.log: list[str] = []
+
+    def feed(self, pcm: bytes) -> bool:
+        self.fed.append(pcm)
+        self.log.append("feed")
+        return pcm.startswith(b"WAKE")
+
+    def reset(self) -> None:
+        self.resets += 1
+        self.log.append("reset")
+
+
+class FakePartials:
+    def __init__(self) -> None:
+        self.heard = ""
+        self.resets = 0
+
+    def feed(self, pcm: bytes) -> str:
+        self.heard += pcm[:1].decode("latin-1")
+        return self.heard
+
+    def reset(self) -> None:
+        self.resets += 1
+        self.heard = ""
+
+
+class World:
+    """A service wired to fakes, plus handles on each fake."""
+
+    started: ClassVar[list["World"]] = []
+
+    def __init__(
+        self, settings: Settings | None = None, *, detector=True, partials=False, microphone=True
+    ) -> None:
+        self.clock = FakeClock()
+        self.store = MemoryStore(settings)
+        self.ha = FakeHomeAssistant()
+        self.capture = FakeCapture()
+        self.player = FakePlayer()
+        self.ducker = FakeDucker()
+        self.lock = FakeLock()
+        self.overlay = FakeOverlay()
+        self.publisher = RecordingPublisher(clock=self.clock)
+        self.detector = FakeDetector() if detector else None
+        self.partials = FakePartials() if partials else None
+        self.microphone = microphone
+        self.presence_checks = 0
+
+        async def present(target):
+            self.presence_checks += 1
+            return self.microphone
+
+        async def immediate(work):
+            return work()
+
+        self.service = Service(
+            store=self.store,
+            ha=self.ha,
+            capture=self.capture,
+            player=self.player,
+            ducker=self.ducker,
+            lock=self.lock,
+            overlay=self.overlay,
+            publisher=self.publisher,
+            wake_word=lambda model: self.detector,
+            partials=lambda: self.partials,
+            microphone_present=present,
+            version="0.1.0",
+            clock=self.clock,
+            sleep=self.clock.sleep,
+            executor=immediate,
+        )
+
+    async def start(self) -> None:
+        World.started.append(self)
+        await self.service.start()
+        await settle()
+
+    async def execute(self, command: str, request_id: str | None = None, **arguments) -> dict[str, Any]:
+        import json
+        import uuid
+
+        request = {"id": request_id or uuid.uuid4().hex, "command": command, **arguments}
+        reply = json.loads(await self.service.execute(json.dumps(request)))
+        await settle()
+        return reply
+
+    async def audio(self, *chunks: bytes) -> None:
+        for chunk in chunks:
+            self.capture.emit(chunk)
+            await settle()
+
+    @property
+    def state(self) -> str:
+        return self.service.session.state

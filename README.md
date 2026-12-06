@@ -1,7 +1,111 @@
 # plasma-assist
 
-System-wide voice assistant overlay for KDE Plasma Bigscreen, backed by Home Assistant Assist.
+A voice assistant for KDE Plasma Bigscreen, backed by Home Assistant Assist. Press a button (or
+say the wake word), speak, and Home Assistant carries it out and answers. A glow along the screen
+edges shows that the television listens, live captions show what you say, and the answer is
+shown and spoken.
 
-Part of the [Plasma Bigscreen Suite](https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite). The interface contracts this component implements are in that repository under `docs/contracts.md`.
+Part of the [Plasma Bigscreen Suite](https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite).
+It implements `org.bigscreen.Assist` as described in that repository's `docs/contracts.md`.
 
-Under construction: nothing is released yet.
+- [Setting up Home Assistant](docs/home-assistant.md)
+- [What leaves the television](docs/privacy.md): the wake word modes and the security model
+- [Settings](docs/settings.md)
+
+## Install
+
+For the current user, without root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Plasma-Bigscreen-Suite/plasma-assist/main/get.sh | sh
+plasma-assist setup
+```
+
+`get.sh` downloads the latest release, checks every file against the release's `SHA256SUMS`, and
+runs its installer. That puts each release in `~/.local/share/plasma-assist/releases/`, starts
+the assistant as a user service (`plasma-assist.service`), and registers the `plasma-assist://`
+links. Needs Python 3.12 or newer, PipeWire and, for the overlay, Qt 6 with LayerShellQt (as in
+Plasma 6). When the overlay cannot run on the television and cannot be built there, the
+installer says so and the assistant works by voice without visuals.
+
+Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again with
+`sh ~/.local/share/plasma-assist/current/share/plasma-assist/packaging/uninstall.sh`; your
+settings and credentials in `~/.config/plasma-assist` are kept.
+
+**Updates.** Every night between 04:40 and 05:10 (or after the next start when the television
+was off) a timer installs a newer release, if there is one. It waits until the assistant is idle,
+switches, and checks that the new version answers; when it does not, it switches back and never
+tries that version again. Turn this off with
+`systemctl --user disable --now plasma-assist-update.timer`.
+
+## Use
+
+```sh
+plasma-assist activate          # listen now (what a remote button does)
+plasma-assist cancel            # stop listening or speaking
+plasma-assist mute | unmute     # close or open the microphone
+plasma-assist wake-word on [--mode local|home_assistant] | off
+plasma-assist state             # everything, as JSON
+```
+
+Links do the same from anywhere that opens URLs: `plasma-assist://activate`, `://cancel`,
+`://mute`, `://unmute`, `://wake-word/on`, `://wake-word/off`.
+
+**Wake word.** Off by default: the assistant listens only when asked. `local` detects the wake
+word ("Okay Nabu" by default) on the television and sends nothing before it; `home_assistant`
+sends all audio to Home Assistant continuously and shows a microphone dot while it does. Details
+in [privacy.md](docs/privacy.md).
+
+**Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
+speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
+speak. Home Assistant's own transcript replaces them when you stop.
+
+### A Bigscreen Remote button
+
+[Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers this as a
+ready-made action in its settings app. Written in its config, for a button's tap:
+
+```toml
+tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote"}'] } }
+```
+
+The remote replaces `{id}` with a new id on every press. A fixed id would not work: requests with
+the same id are answered once, so every press after the first would get the first reply back and
+do nothing. A remote that cannot do this can run `plasma-assist activate` as a command instead.
+
+## Limits
+
+- Not an Assist satellite: Home Assistant shows no `assist_satellite` entity for the television
+  and cannot make it announce something.
+- Live captions are English only and need the optional extra; without them the words appear when
+  Home Assistant has understood them.
+- In the `home_assistant` wake word mode the dot is always on screen while idle. Any overlay on
+  screen takes video off the graphics card's direct path to the display, which costs some power
+  and may cost smoothness in demanding video; the other modes have that cost only during a turn.
+- One microphone turn at a time; a second `activate` during a turn is ignored.
+
+## Validation log
+
+What was checked, and how.
+
+Measured with fixtures (in CI and on the television's own Python and Qt, never with its
+microphone, speakers or display):
+
+- The service's commands, states, timing, pre-roll, wake word handling and every Home Assistant
+  event, against a fake Home Assistant written from Home Assistant's source
+  (`tests/fake_ha.py`), with stand-ins for the PipeWire tools that play WAV fixtures.
+- Whole turns with the real service and command line as programs (`tests/integration`).
+- The suite's contract checks (`bigscreen-contract check assist`), against the real service.
+- The local wake word detector on recorded fixtures, and live captions with the real model once
+  on the television.
+- The overlay: model, appearance, views and layer-shell configuration under Qt's offscreen
+  platform; the built program's self-test, demo and following of the real service.
+- The installer, the updater and `get.sh` with every outside tool replaced by a stand-in.
+- The release build (wheel, overlay, source, checksums) on the television's toolchain.
+
+Not yet checked on the television itself:
+
+- A real turn with its microphone, speakers and Home Assistant.
+- How the overlay looks and that it never takes focus, under KWin on the real display.
+- Ducking of a playing video.
+- The installer, the nightly update and a rollback, run for real.

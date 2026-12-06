@@ -1,0 +1,125 @@
+"""What the service needs from the world, as Protocols. The adapters implement them; the tests
+use fakes (tests/fakes.py) or the real adapters against fake peers."""
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any, Protocol
+
+from .core.settings import Settings
+
+
+class PipelineRun(Protocol):
+    """One `assist_pipeline/run` of Home Assistant."""
+
+    async def events(self) -> AsyncIterator[tuple[str, Any]]:
+        """The run's events, `(type, data)`, until `run-end`, an error or the end of the connection
+        (then a final `("error", {"code": "connection-lost", ...})`)."""
+
+    async def send_audio(self, pcm: bytes) -> None: ...
+
+    async def end_audio(self) -> None: ...
+
+    async def cancel(self) -> None: ...
+
+
+class HomeAssistant(Protocol):
+    @property
+    def configured(self) -> bool: ...
+
+    @property
+    def connected(self) -> bool: ...
+
+    async def run(
+        self,
+        start_stage: str,
+        end_stage: str,
+        *,
+        pipeline: str | None,
+        conversation_id: str | None,
+        wake_word_phrase: str | None = None,
+        buffer_seconds: float = 0,
+    ) -> PipelineRun:
+        """Start a run; raises `HomeAssistantError` when Home Assistant refuses it or is not there."""
+
+    async def fetch(self, path: str) -> bytes:
+        """GET a path of Home Assistant (the spoken answer)."""
+
+    def poke(self) -> None: ...
+
+
+class Capture(Protocol):
+    """The microphone: raw 16 kHz mono s16 audio while running."""
+
+    @property
+    def running(self) -> bool: ...
+
+    async def start(self, on_audio: Callable[[bytes], None], on_stop: Callable[[str], None]) -> None: ...
+
+    async def stop(self) -> None: ...
+
+
+class Player(Protocol):
+    async def play(self, audio: bytes) -> None:
+        """Play the audio and return when it is done or stopped."""
+
+    async def stop(self) -> None: ...
+
+
+class Ducker(Protocol):
+    async def duck(self, level: float) -> None: ...
+
+    async def restore(self) -> None: ...
+
+    async def recover(self) -> None: ...
+
+
+class WakeWord(Protocol):
+    """A local wake word detector. `feed` is called from a worker thread."""
+
+    phrase: str
+
+    def feed(self, pcm: bytes) -> bool: ...
+
+    def reset(self) -> None: ...
+
+
+class Partials(Protocol):
+    """A local streaming recogniser, for captions only. `feed` is called from a worker thread."""
+
+    def feed(self, pcm: bytes) -> str: ...
+
+    def reset(self) -> None: ...
+
+
+class Lock(Protocol):
+    async def watch(self, on_change: Callable[[bool], Awaitable[None] | None]) -> bool:
+        """Start watching; returns whether the session is locked now."""
+
+
+class Publisher(Protocol):
+    """What the overlay and the bridge see: the D-Bus object's properties and signals."""
+
+    def state(self, state: str) -> None:
+        """The State property changed (and so did get_state)."""
+
+    def changed(self) -> None:
+        """get_state changed without a change of state."""
+
+    def streaming(self, on: bool) -> None: ...
+
+    def level(self, value: float) -> None: ...
+
+    def transcript(self, text: str, final: bool) -> None: ...
+
+    def response(self, text: str) -> None: ...
+
+
+class Overlay(Protocol):
+    async def start(self, appearance: dict[str, Any]) -> None: ...
+
+    async def stop(self) -> None: ...
+
+
+class SettingsStore(Protocol):
+    def load(self) -> Settings: ...
+
+    def save(self, settings: Settings) -> None: ...

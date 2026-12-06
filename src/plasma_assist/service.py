@@ -1,0 +1,602 @@
+"""The service: commands in, session effects out, carried out through the ports.
+
+Everything that touches the world goes through a port (ports.py), so this file runs against fakes
+in the unit tests. The rules, from the plan's decisions:
+
+- One consumer of the microphone (D7): captured chunks go through one queue to one pump task,
+  which alone decides where a chunk goes: the idle ring and the local detector, Home Assistant's
+  wake run, the turn buffer (state `wake`), the turn's run (state `listening`), or nowhere. A chunk
+  has one destination, so it can never reach two runs.
+- The detector is fed only while `Session.accepts_wake_word` (D9) and is reset whenever feeding
+  resumes, so the assistant's own voice never reaches it.
+- Every session call is followed by `_apply(effects)` in order, then `_reconcile()`.
+"""
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from typing import Any
+
+from .core import events, policy, protocol, session
+from .core.audio import LevelMeter, PreRoll, bytes_for
+from .core.protocol import Refusal, ReplyCache
+from .core.session import Session
+from .core.settings import Settings
+from .ports import (
+    Capture,
+    Ducker,
+    HomeAssistant,
+    Lock,
+    Overlay,
+    Partials,
+    PipelineRun,
+    Player,
+    Publisher,
+    SettingsStore,
+    WakeWord,
+)
+
+log = logging.getLogger(__name__)
+
+MUTATING = ("activate", "cancel", "set_wake_word", "set_muted")
+WAKE_BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
+# Home Assistant cannot listen for a wake word with this pipeline: stop trying.
+WAKE_UNSUPPORTED = ("wake-engine-missing", "wake-provider-missing")
+
+
+class Service:
+    def __init__(
+        self,
+        *,
+        store: SettingsStore,
+        ha: HomeAssistant,
+        capture: Capture,
+        player: Player,
+        ducker: Ducker,
+        lock: Lock,
+        overlay: Overlay,
+        publisher: Publisher,
+        wake_word: Callable[[str], WakeWord | None],
+        partials: Callable[[], Partials | None],
+        microphone_present: Callable[[str | None], Awaitable[bool]],
+        version: str,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        executor: Callable[[Callable[[], Any]], Awaitable[Any]] | None = None,
+    ) -> None:
+        self.store = store
+        self.ha = ha
+        self.capture = capture
+        self.player = player
+        self.ducker = ducker
+        self.lock = lock
+        self.overlay = overlay
+        self.publisher = publisher
+        self._make_wake_word = wake_word
+        self._make_partials = partials
+        self._microphone_present = microphone_present
+        self.version = version
+        self.clock = clock
+        self.sleep = sleep
+        self._executor = executor or self._thread
+        self._threads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recogniser")
+
+        self.settings: Settings = store.load()
+        self.session = Session(self.settings)
+        self.replies = ReplyCache()
+        self.microphone = True
+        self.locked = False
+        self.started = False
+        self._busy = False
+        self._published: tuple[str, bool] = ("", False)
+        self._streaming = False
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._timer: asyncio.Task[None] | None = None
+        self._capturing: asyncio.Task[None] | None = None
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._pump: asyncio.Task[None] | None = None
+
+        # Audio.
+        self._ring = PreRoll(bytes_for(self.settings.preroll_ms))
+        self._turn_audio = bytearray()
+        self._meter = LevelMeter(clock)
+        self._detector: WakeWord | None = None
+        self._detector_model: str | None = None
+        self._detector_fed = False
+        self._captions: Partials | None = None
+        self._captions_loaded = False
+        self._phrase: str | None = None
+
+        # Runs.
+        self._run: PipelineRun | None = None
+        self._run_turn: int | None = None
+        self._wake_run: PipelineRun | None = None
+        self._wake_task: asyncio.Task[None] | None = None
+        self._wake_ready = False
+        self._wake_failures = 0
+        self._ha_wake_unsupported = False
+
+    # Start and stop.
+
+    async def start(self) -> None:
+        for problem in self.settings.problems:
+            log.warning("settings: %s", problem)
+        await self.ducker.recover()
+        self.locked = await self.lock.watch(self._on_lock)
+        self.microphone = await self._microphone_present(self.settings.microphone)
+        await self.overlay.start(self.settings.appearance())
+        self._pump = asyncio.create_task(self._pump_audio())
+        self.started = True
+        self._reconcile()
+
+    async def stop(self) -> None:
+        run, self._run = self._run, None
+        if run is not None:
+            await self._quietly(run.cancel())
+        self._apply(self.session.cancel(self.clock()))
+        await self._close_wake_run()
+        for task in [self._timer, self._pump, *self._tasks]:
+            if task is not None:
+                task.cancel()
+        await asyncio.gather(
+            *[t for t in [self._timer, self._pump, *self._tasks] if t], return_exceptions=True
+        )
+        if self._capturing is not None:
+            await asyncio.gather(self._capturing, return_exceptions=True)
+        await self.capture.stop()
+        await self.player.stop()
+        await self.ducker.restore()
+        await self.overlay.stop()
+        self._threads.shutdown(wait=False, cancel_futures=True)
+
+    async def _thread(self, work: Callable[[], Any]) -> Any:
+        return await asyncio.get_running_loop().run_in_executor(self._threads, work)
+
+    # Commands.
+
+    async def execute(self, raw: str) -> str:
+        """The reply to one `Execute` request. Never raises."""
+        try:
+            request = protocol.parse(raw)
+        except Refusal as refusal:
+            return protocol.error(refusal.request_id, refusal.code, refusal.message)
+        cached = self.replies.get(request.id)
+        if cached is not None:
+            return cached
+        if request.command == "get_state":
+            return protocol.ok(request.id, self.get_state())
+        if self._busy:
+            return protocol.error(request.id, "busy", "another command is still being carried out")
+        self._busy = True
+        try:
+            result = await getattr(self, f"_command_{request.command}")(request.arguments)
+            reply = protocol.ok(request.id, result)
+        except Refusal as refusal:
+            reply = protocol.error(request.id, refusal.code, refusal.message)
+        except Exception as error:  # a bug: say which kind, never what it carried
+            log.exception("command %s failed", request.command)
+            reply = protocol.error(request.id, "internal", f"{type(error).__name__} in {request.command}")
+        finally:
+            self._busy = False
+        self.replies.put(request.id, reply)
+        return reply
+
+    def conditions(self) -> policy.Conditions:
+        mode = self.settings.wake_word_mode if self.settings.wake_word_enabled else "off"
+        if mode == "home_assistant" and self._ha_wake_unsupported:
+            mode = "off"
+        return policy.Conditions(
+            muted=self.settings.muted,
+            microphone=self.microphone,
+            configured=self.ha.configured,
+            connected=self.ha.connected,
+            locked=self.locked,
+            wake_word=mode,
+        )
+
+    async def _command_activate(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if not self.microphone and not self.settings.muted:
+            # Unplugged earlier? Look again: it may be back.
+            self.microphone = await self._microphone_present(self.settings.microphone)
+        if not self.ha.connected:
+            self.ha.poke()
+        refusal = policy.activation_refusal(self.conditions())
+        if refusal is not None:
+            raise refusal
+        self._begin_turn(arguments.get("source", "remote"))
+        return {}
+
+    async def _command_cancel(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self._apply(self.session.cancel(self.clock()))
+        return {}
+
+    async def _command_set_muted(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        muted = arguments["muted"]
+        if muted and self.session.state != session.IDLE:
+            self._apply(self.session.cancel(self.clock()))
+        self._save(replace(self.settings, muted=muted))
+        return {"muted": muted}
+
+    async def _command_set_wake_word(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        enabled, mode = protocol.wake_word_change(arguments)
+        if not enabled:
+            settings = replace(self.settings, wake_word_enabled=False)
+        else:
+            settings = self.settings.with_wake_word(True, mode)
+            if settings.wake_word_mode == "local" and self._wake_detector(settings) is None:
+                raise Refusal("unsupported", "the local wake word needs the wakeword extra")
+            if settings.wake_word_mode == "home_assistant":
+                self._ha_wake_unsupported = False
+                self._wake_failures = 0
+        self._save(settings)
+        return self.get_state()["wake_word"]
+
+    def _save(self, settings: Settings) -> None:
+        self.settings = settings
+        self.session.settings = settings
+        self.store.save(settings)
+        self.publisher.changed()
+        self._reconcile()
+
+    def get_state(self) -> dict[str, Any]:
+        now = self.clock()
+        wake_word = dict(self.settings.wake_word)
+        if wake_word["mode"] == "home_assistant" and self._ha_wake_unsupported:
+            wake_word = {"enabled": False, "mode": "off", "phrases": []}
+        status = protocol.Status(
+            version=self.version,
+            state=self.session.state,
+            ready=self.started,
+            wake_word=wake_word,
+            microphone_available=self.microphone,
+            muted=self.settings.muted,
+            configured=self.ha.configured,
+            connected=self.ha.connected,
+            pipeline=self.settings.pipeline,
+            conversation=self.session.conversation(now),
+            partial_transcription=self._partials_engine() is not None,
+            last_outcome=self.session.last_outcome,
+        )
+        return protocol.state_result(status)
+
+    def on_home_assistant_changed(self) -> None:
+        self.publisher.changed()
+        self._reconcile()
+
+    async def _on_lock(self, locked: bool) -> None:
+        self.locked = locked
+        if locked:
+            self._apply(self.session.cancel(self.clock()))
+        self.publisher.changed()
+        self._reconcile()
+
+    # Turns.
+
+    def _begin_turn(self, source: str) -> None:
+        if self.session.state != session.IDLE:
+            return
+        # A button press while Home Assistant listens for the wake word: that run gives way first,
+        # so the two never take audio at the same time.
+        wake_task, self._wake_task = self._wake_task, None
+        wake_run, self._wake_run = self._wake_run, None
+        self._wake_ready = False
+        if wake_task is not None:
+            wake_task.cancel()
+        if wake_run is not None:
+            self._spawn(self._quietly(wake_run.cancel()))
+        self._phrase = self._detector.phrase if source == "wake_word" and self._detector else None
+        self._turn_audio = bytearray()
+        self._apply(self.session.activate(source, self.clock()))
+
+    def _apply(self, effects: list[session.Effect]) -> None:
+        for effect in effects:
+            if isinstance(effect, session.StartRun):
+                self._spawn(self._start_run(effect.turn, effect.conversation_id))
+            elif isinstance(effect, session.EndAudio):
+                # Audio ends only after listening, which only the turn's own run can start.
+                assert self._run is not None and self._run_turn == effect.turn
+                self._spawn(self._quietly(self._run.end_audio()))
+            elif isinstance(effect, session.CancelRun):
+                if self._run is not None and self._run_turn == effect.turn:
+                    run, self._run, self._run_turn = self._run, None, None
+                    self._spawn(self._quietly(run.cancel()))
+            elif isinstance(effect, session.Play):
+                self._spawn(self._play(effect.url))
+            elif isinstance(effect, session.StopPlayback):
+                self._spawn(self.player.stop())
+            elif isinstance(effect, session.Duck):
+                self._spawn(self.ducker.duck(self.settings.ducking_level))
+            elif isinstance(effect, session.Unduck):
+                self._spawn(self.ducker.restore())
+            elif isinstance(effect, session.Caption):
+                self.publisher.transcript(effect.text, effect.final)
+            else:
+                self.publisher.response(effect.text)
+        self._reconcile()
+
+    async def _quietly(self, work: Awaitable[None]) -> None:
+        try:
+            await work
+        except Exception as error:  # the run is over anyway; nothing more to do with it
+            log.info("ending a run: %s", type(error).__name__)
+
+    async def _start_run(self, turn: int, conversation_id: str | None) -> None:
+        end_stage = "tts" if self.settings.tts else "intent"
+        try:
+            run = await self.ha.run(
+                "stt",
+                end_stage,
+                pipeline=self.settings.pipeline,
+                conversation_id=conversation_id,
+                wake_word_phrase=self._phrase,
+            )
+        except Exception as error:
+            if self.session.turn == turn:
+                self._apply(
+                    self.session.update(
+                        events.Failed(getattr(error, "code", "unavailable"), ""), self.clock()
+                    )
+                )
+            return
+        if self.session.turn != turn:
+            # Cancelled while Home Assistant was starting it.
+            await self._quietly(run.cancel())
+            return
+        self._run, self._run_turn = run, turn
+        await self._follow(run, turn)
+
+    async def _follow(self, run: PipelineRun, turn: int) -> None:
+        """Feed the run's events to the session for as long as `turn` is the session's turn."""
+        async for kind, data in run.events():
+            if self.session.turn != turn:
+                break
+            update = events.interpret(kind, data)
+            if update is not None:
+                if isinstance(update, events.RunStarted):
+                    self._captions_reset()
+                self._apply(self.session.update(update, self.clock()))
+        if self._run is run:
+            self._run, self._run_turn = None, None
+
+    async def _play(self, url: str) -> None:
+        try:
+            audio = await self.ha.fetch(url)
+            await self.player.play(audio)
+        except Exception as error:
+            log.warning("the spoken answer could not be played: %s", type(error).__name__)
+        finally:
+            self._apply(self.session.playback_finished(self.clock()))
+
+    # Keeping the world in step with the session.
+
+    def _reconcile(self) -> None:
+        state = self.session.state
+        conditions = self.conditions()
+        wanted = policy.capture_wanted(conditions, active=state != session.IDLE)
+        if wanted != self.capture.running and self._capturing is None:
+            self._capturing = asyncio.create_task(self._set_capture(wanted))
+        streaming = self.session.streaming or (self._wake_ready and state == session.IDLE)
+        if (state, streaming) != self._published:
+            if state != self._published[0]:
+                self.publisher.state(state)
+            if streaming != self._published[1]:
+                self.publisher.streaming(streaming)
+            self._published = (state, streaming)
+        self._arm()
+        self._keep_wake_run(conditions)
+
+    async def _set_capture(self, wanted: bool) -> None:
+        try:
+            if wanted:
+                await self.capture.start(self._queue.put_nowait, self._capture_stopped)
+            else:
+                await self.capture.stop()
+        finally:
+            self._capturing = None
+        self._reconcile()
+
+    def _capture_stopped(self, reason: str) -> None:
+        log.warning("the microphone stopped: %s", reason)
+        self.microphone = False
+        self.publisher.changed()
+        if self.session.state != session.IDLE:
+            self._apply(self.session.update(events.Failed("microphone", reason), self.clock()))
+        else:
+            self._reconcile()
+
+    def _arm(self) -> None:
+        deadline = self.session.deadline
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if deadline is not None:
+            self._timer = asyncio.create_task(self._wait_for(deadline))
+
+    async def _wait_for(self, deadline: float) -> None:
+        await self.sleep(max(0.0, deadline - self.clock()))
+        self._timer = None
+        self._apply(self.session.tick(self.clock()))
+
+    def _spawn(self, work: Awaitable[Any]) -> None:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    # The microphone's single consumer.
+
+    async def _pump_audio(self) -> None:
+        while True:
+            chunk = await self._queue.get()
+            await self._route(chunk)
+
+    async def _route(self, chunk: bytes) -> None:
+        state = self.session.state
+        now = self.clock()
+        if state in (session.WAKE, session.LISTENING):
+            reading = self._meter.feed(chunk)
+            if reading is not None:
+                self.publisher.level(reading)
+        if state == session.IDLE:
+            await self._idle_audio(chunk, now)
+        elif state == session.WAKE:
+            self._turn_audio.extend(chunk)
+        elif state == session.LISTENING and self.session.streaming:
+            run = self._run
+            # Streaming means the run started, and only the turn's own run can start it.
+            assert run is not None
+            if self._turn_audio:
+                waiting, self._turn_audio = bytes(self._turn_audio), bytearray()
+                await self._send(run, waiting)
+            await self._send(run, chunk)
+            await self._caption(chunk)
+
+    async def _send(self, run: PipelineRun, pcm: bytes) -> None:
+        try:
+            await run.send_audio(pcm)
+        except Exception as error:
+            turn = self.session.turn
+            if turn is not None and self._run is run:
+                self._apply(
+                    self.session.update(
+                        events.Failed(getattr(error, "code", "connection-lost"), ""), self.clock()
+                    )
+                )
+
+    async def _idle_audio(self, chunk: bytes, now: float) -> None:
+        mode = self.conditions().wake_word
+        if mode == "home_assistant":
+            if self._wake_run is not None and self._wake_ready:
+                try:
+                    await self._wake_run.send_audio(chunk)
+                except Exception as error:
+                    log.info("the wake run lost its connection: %s", type(error).__name__)
+            return
+        if mode != "local" or not self.session.accepts_wake_word(now):
+            self._detector_fed = False
+            return
+        detector = self._wake_detector(self.settings)
+        if detector is None:
+            return
+        self._ring.push(chunk)
+        if not self._detector_fed:
+            # Feeding resumes (after a turn, the assistant's speech or a lock): forget the past.
+            await self._executor(detector.reset)
+            self._detector_fed = True
+        if await self._executor(lambda: detector.feed(chunk)):
+            self._detector_fed = False
+            # The command may follow the wake word in the same breath: keep the last moment before
+            # the detection, then everything after it.
+            self._ring.keep_tail(bytes_for(self.settings.wake_word_lead_ms))
+            lead = self._ring.drain()
+            if self.session.state == session.IDLE and policy.activation_refusal(self.conditions()) is None:
+                self._begin_turn("wake_word")
+                self._turn_audio.extend(lead)
+
+    async def _caption(self, chunk: bytes) -> None:
+        engine = self._partials_engine() if self.settings.captions else None
+        if engine is None:
+            return
+        text = await self._executor(lambda: engine.feed(chunk))
+        self._apply(self.session.caption(text))
+
+    def _captions_reset(self) -> None:
+        engine = self._partials_engine() if self.settings.captions else None
+        if engine is not None:
+            engine.reset()
+
+    def _wake_detector(self, settings: Settings) -> WakeWord | None:
+        if self._detector_model != settings.wake_word_model:
+            self._detector = self._make_wake_word(settings.wake_word_model)
+            self._detector_model = settings.wake_word_model
+            self._detector_fed = False
+        return self._detector
+
+    def _partials_engine(self) -> Partials | None:
+        if not self._captions_loaded:
+            self._captions = self._make_partials()
+            self._captions_loaded = True
+        return self._captions
+
+    # Home Assistant's wake word mode.
+
+    def _keep_wake_run(self, conditions: policy.Conditions) -> None:
+        wanted = (
+            conditions.wake_word == "home_assistant"
+            and self.capture.running
+            and self.session.state == session.IDLE
+            and self.session.accepts_wake_word(self.clock())
+        )
+        if wanted and self._wake_task is None:
+            self._wake_task = asyncio.create_task(self._wake_loop())
+        elif not wanted and self._wake_task is not None and self.session.state == session.IDLE:
+            self._spawn(self._close_wake_run())
+
+    async def _close_wake_run(self) -> None:
+        task, self._wake_task = self._wake_task, None
+        run, self._wake_run = self._wake_run, None
+        self._wake_ready = False
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if run is not None and run is not self._run:
+            await self._quietly(run.cancel())
+
+    async def _wake_loop(self) -> None:
+        try:
+            while True:
+                code = await self._wake_once()
+                if code is None:
+                    return  # became a turn
+                if code in WAKE_UNSUPPORTED:
+                    log.warning("Home Assistant cannot detect a wake word with this pipeline (%s)", code)
+                    self._ha_wake_unsupported = True
+                    self.publisher.changed()
+                    return
+                self._wake_failures = self._wake_failures + 1 if code != "ended" else 1
+                delay = WAKE_BACKOFF[min(self._wake_failures, len(WAKE_BACKOFF)) - 1]
+                await self.sleep(delay)
+        finally:
+            if self._wake_task is asyncio.current_task():
+                self._wake_task = None
+                self._wake_ready = False
+                self._wake_run = None
+                self._reconcile()
+
+    async def _wake_once(self) -> str | None:
+        """One wake run: None when it became a turn, else why it ended ("ended" or a code)."""
+        try:
+            run = await self.ha.run(
+                "wake_word",
+                "tts" if self.settings.tts else "intent",
+                pipeline=self.settings.pipeline,
+                conversation_id=None,
+                buffer_seconds=self.settings.wake_word_lead_ms / 1000,
+            )
+        except Exception as error:
+            return str(getattr(error, "code", "unavailable"))
+        self._wake_run = run
+        async for kind, data in run.events():
+            if kind == "run-start":
+                self._wake_ready = True
+                self._reconcile()
+            update = events.interpret(kind, data)
+            if isinstance(update, events.WakeWordDetected):
+                if self.session.state != session.IDLE:
+                    break
+                self._wake_failures = 0
+                self._wake_run, self._wake_ready = None, False
+                self._apply(self.session.heard_by_home_assistant(self.clock()))
+                turn = self.session.turn
+                assert turn is not None
+                self._run, self._run_turn = run, turn
+                self._wake_task = None
+                self._spawn(self._follow(run, turn))
+                return None
+            if isinstance(update, events.Failed):
+                self._wake_run, self._wake_ready = None, False
+                return update.code
+        self._wake_run, self._wake_ready = None, False
+        return "ended"

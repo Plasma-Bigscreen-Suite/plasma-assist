@@ -1,0 +1,55 @@
+# What leaves the television
+
+Plasma Assist sends microphone audio to one place only: the Home Assistant server you entered
+with `plasma-assist setup`. It does not record to disk, and it has no cloud service of its own.
+What Home Assistant does with the audio (its speech-to-text and conversation agent, local or in
+a cloud) is set up in Home Assistant, not here.
+
+## The wake word modes
+
+| Mode | Setting | What leaves the television |
+| --- | --- | --- |
+| Off (default) | `wake_word_enabled: false` | Nothing, until you press the button, open a `plasma-assist://activate` link or run `plasma-assist activate`. Then one turn: audio from that moment until you stop speaking. |
+| Local | `wake_word_enabled: true`, `wake_word_mode: "local"` | Nothing, until the wake word is detected on the television. Then one turn: audio from `wake_word_lead_ms` (200 ms) before the detection until you stop speaking. |
+| Home Assistant | `wake_word_enabled: true`, `wake_word_mode: "home_assistant"` | Everything, continuously, while the assistant is idle: Home Assistant listens for the wake word. A small microphone dot stays in the bottom-right corner for as long as audio is being sent. |
+
+In local mode the microphone is open while the assistant is idle, and the last `preroll_ms`
+(1.5 s) of audio is kept in memory only, so the detector can look back. It is overwritten all the
+time and never written anywhere. The detector is a small model that runs on the television
+(microWakeWord, the `wakeword` extra, installed by default).
+
+In every mode:
+
+- `plasma-assist mute` (or the `muted` setting) closes the microphone: no capture process runs,
+  not even for the wake word, until `plasma-assist unmute`.
+- While the screen is locked the assistant does not listen: a running turn is cancelled, and
+  `activate` is refused with `locked`.
+- The assistant's own voice cannot wake it: the detector is not fed while it speaks, nor for a
+  short moment after.
+- The overlay shows whenever a turn is in progress. In Home Assistant mode the dot shows the
+  rest of the time.
+
+Live captions (`plasma-assist setup --captions`) run a speech recogniser on the television; the
+audio they read is the same audio that goes to Home Assistant, sent once.
+
+## Security model
+
+- **Credentials.** The Home Assistant address and a long-lived access token are in
+  `~/.config/plasma-assist/credentials.json`, readable by you only (file mode 0600 in a 0700
+  folder), written in one step. The service refuses to start when either is readable by others
+  (exit status 78; it is not restarted). The token is entered at a prompt that does not echo it,
+  or on standard input, never on the command line. It is never written to the log and never
+  returned by `plasma-assist state`.
+- **Plain HTTP.** `https://` is used as given, with certificate checks always on. `http://` is
+  accepted only when every address the name resolves to is on your own network (loopback,
+  private, link-local or carrier-grade NAT ranges); this is checked again on every connection,
+  so a name that later resolves to a public address is refused. Setup warns that the token
+  travels unencrypted on your network.
+- **Nothing runs on request.** The assistant never runs a command for Home Assistant or for a
+  request on the bus: the only programs it starts are the fixed PipeWire tools (`pw-record`,
+  `pw-play`, `wpctl`, `pw-dump`) and its overlay. Home Assistant carries out what you ask.
+- **No root, no listener.** Nothing is installed or run as root. The assistant opens no network
+  port; it only connects out to Home Assistant. Other programs talk to it over your session bus
+  (`org.bigscreen.Assist`).
+- **Spoken answers** are fetched from Home Assistant's text-to-speech address into a file in
+  `$XDG_RUNTIME_DIR/plasma-assist/` (a folder only you can read, in memory), played and removed.

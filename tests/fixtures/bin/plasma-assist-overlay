@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Stub of plasma-assist-overlay: logs its argv and pid, then waits to be stopped.
+STUB_OVERLAY_EXIT=1 makes it exit at once; STUB_OVERLAY_STUBBORN=1 makes it ignore SIGTERM."""
+
+import json
+import os
+import signal
+import sys
+import time
+
+if os.environ.get("STUB_OVERLAY_STUBBORN") == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+log = os.environ.get("STUB_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as file:
+        file.write(json.dumps({"tool": "plasma-assist-overlay", "argv": sys.argv[1:], "pid": os.getpid()}) + "\n")
+if os.environ.get("STUB_OVERLAY_EXIT") == "1":
+    sys.exit(1)
+while True:
+    time.sleep(60)

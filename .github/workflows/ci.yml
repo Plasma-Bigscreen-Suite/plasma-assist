@@ -1,0 +1,256 @@
+# CI on every push and pull request; every push to main that passes CI is released as vX.Y.Z.
+# Keep the job id `report`: the required status check is `report / CI passed`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Pushes to the default branch share one group and never cancel each other, so releases are made
+# in order; pull requests get a group per ref and cancel older runs.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'release' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+permissions: {}
+
+jobs:
+  python:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    with:
+      name: python
+      # The television runs Python 3.12.
+      python-version: "3.12"
+      # tests/conftest.py starts a private session bus with dbus-daemon.
+      apt-packages: dbus dbus-daemon
+      install: pip install -e ".[test,wakeword]"
+      source: src/plasma_assist
+      unit: tests/unit
+      component: tests/component
+      # The real service and command as programs, with a fake Home Assistant and stub audio tools.
+      integration: tests/integration
+      lint: |
+        ruff check: ruff check .
+        ruff format: ruff format --check .
+
+  overlay-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup.sh
+      - uses: shreyasajj/ci/actions/run-checks@latest
+        with:
+          title: Overlay lint
+          checks: |
+            clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
+            qmllint: /usr/lib/qt6/bin/qmllint overlay/qml/*.qml
+
+  overlay-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      test-levels: unit
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup.sh
+      - name: Build with coverage
+        run: cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
+      - uses: shreyasajj/ci/actions/test-level@latest
+        with:
+          level: unit
+          id: overlay-unit
+          command: >-
+            set +e;
+            QT_QPA_PLATFORM=offscreen dbus-run-session --
+            ctest --test-dir build/overlay -L unit --output-on-failure
+            --output-junit "$CI_RESULTS_DIR/junit.xml";
+            status=$?;
+            gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+            --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+            exit $status
+
+  overlay-component:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      test-levels: component
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup.sh
+      - name: Build with coverage
+        run: cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
+      - uses: shreyasajj/ci/actions/test-level@latest
+        with:
+          level: component
+          id: overlay-component
+          command: >-
+            set +e;
+            QT_QPA_PLATFORM=offscreen dbus-run-session --
+            ctest --test-dir build/overlay -L component --output-on-failure
+            --output-junit "$CI_RESULTS_DIR/junit.xml";
+            status=$?;
+            gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+            --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+            exit $status
+
+  overlay-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      test-levels: integration
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup.sh
+      - name: Build with coverage
+        run: cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
+      - name: Install the service for the test against it
+        run: python3 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
+      - uses: shreyasajj/ci/actions/test-level@latest
+        with:
+          level: integration
+          id: overlay-integration
+          # A skip (ASSIST_PYTHON missing) would leave no result: fail instead.
+          expected: tst_with_service
+          command: >-
+            set +e;
+            ASSIST_PYTHON=/tmp/assist/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session --
+            ctest --test-dir build/overlay -L integration --output-on-failure
+            --output-junit "$CI_RESULTS_DIR/junit.xml";
+            status=$?;
+            gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+            --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+            exit $status
+
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      test-levels: integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shreyasajj/ci/actions/python-setup@latest
+        with:
+          python-version: "3.12"
+          apt-packages: dbus-daemon
+          install: >-
+            pip install -e ".[test]"
+            "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@feat/contract-kit"
+      # The suite's contract checks against the real service, with a fake Home Assistant and the
+      # stub audio tools (tests/contract_launch.py), on the kit's private bus.
+      - uses: shreyasajj/ci/actions/test-level@latest
+        with:
+          level: integration
+          id: contract
+          command: >-
+            set +e;
+            bigscreen-contract check assist
+            --launch "python -m coverage run --rcfile=$PWD/pyproject.toml -m tests.contract_launch"
+            --env "PYTHONPATH=$PWD" --env "COVERAGE_FILE=$PWD/.coverage"
+            --junitxml "$CI_RESULTS_DIR/contract.xml";
+            status=$?;
+            coverage combine && coverage xml -o "$CI_COVERAGE_DIR/contract.xml" || exit 1;
+            exit $status
+
+  report:
+    needs: [python, overlay-lint, overlay-unit, overlay-component, overlay-integration, contract]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    with:
+      needs: ${{ toJSON(needs) }}
+      gates: combined=100
+
+  version:
+    needs: report
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/next-version.yml@latest
+    with:
+      # The first release, when the repository has no vX.Y.Z tag yet.
+      initial-version: "0.1.0"
+
+  build:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # The same image and Qt as the overlay tests; BUILD-INFO names it.
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    env:
+      IMAGE_DIGEST: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      # git before the checkout, so it is a repository: the build exports the committed tree.
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates git >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup.sh
+      # The wheel, the overlay, the source, get.sh and SHA256SUMS. The version goes into the built
+      # files only; it is never committed.
+      - name: Build
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          CMAKE_GENERATOR: Ninja
+        run: sh packaging/ci/build-release.sh "$VERSION" out
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    permissions:
+      contents: write
+    uses: shreyasajj/ci/.github/workflows/publish.yml@latest
+    with:
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      notes: ${{ needs.version.outputs.notes }}

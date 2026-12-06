@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Stub of pw-dump: the nodes in $STUB_PW_STATE's "nodes" list, as PipeWire objects."""
+
+import json
+import os
+
+with open(os.environ["STUB_PW_STATE"], encoding="utf-8") as file:
+    state = json.load(file)
+if "dump" in state:
+    print(state["dump"])
+else:
+    print(json.dumps([
+        {"id": node["id"], "type": "PipeWire:Interface:Node", "info": {"props": node["props"]}}
+        for node in state.get("nodes", [])
+    ]))

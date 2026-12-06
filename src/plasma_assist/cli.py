@@ -1,0 +1,288 @@
+"""`plasma-assist`, the command line, and `plasma-assist-voice`, the service. Wiring only.
+
+Exit codes of `plasma-assist`: 0 done, 1 the assistant (or Home Assistant) refused, 2 usage,
+3 the assistant is not running. `plasma-assist-voice` exits with 78 when the credentials file can
+be read by other users.
+"""
+
+import argparse
+import asyncio
+import contextlib
+import getpass
+import json
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, TextIO
+
+from . import __version__
+from .adapters import client, files, recognisers
+from .core import credentials, urls
+from .core.protocol import Refusal
+
+log = logging.getLogger("plasma_assist")
+
+OK, REFUSED, USAGE, UNREACHABLE = 0, 1, 2, 3
+CONFIG_ERROR = 78  # EX_CONFIG
+CAPTIONS_REQUIREMENT = "sherpa-onnx>=2.0,<3"
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="plasma-assist", description="Talk to Home Assistant from the TV.")
+    commands = top.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands.add_parser("activate", help="start listening")
+    commands.add_parser("cancel", help="stop listening or speaking")
+    commands.add_parser("state", help="print the state as JSON")
+    commands.add_parser("mute", help="close the microphone")
+    commands.add_parser("unmute", help="open the microphone again")
+    wake = commands.add_parser("wake-word", help="listen for the wake word, or stop")
+    wake.add_argument("switch", choices=["on", "off"])
+    wake.add_argument("--mode", choices=["local", "home_assistant"])
+    setup = commands.add_parser("setup", help="enter the Home Assistant address and access token")
+    setup.add_argument("--url", help="for example https://homeassistant.local:8123")
+    setup.add_argument("--captions", action="store_true", help="also install live captions")
+    link = commands.add_parser("open-url", help="carry out a plasma-assist:// link")
+    link.add_argument("url")
+    commands.add_parser("version", help="print the version")
+    commands.add_parser("update", help="install a newer release when there is one (the timer runs it)")
+    return top
+
+
+def request_for(arguments: argparse.Namespace) -> dict[str, Any]:
+    command = arguments.command
+    if command == "activate":
+        return {"command": "activate", "source": "cli"}
+    if command == "state":
+        return {"command": "get_state"}
+    if command in ("mute", "unmute"):
+        return {"command": "set_muted", "muted": command == "mute"}
+    if command == "wake-word":
+        request: dict[str, Any] = {"command": "set_wake_word", "enabled": arguments.switch == "on"}
+        if arguments.mode:
+            request["mode"] = arguments.mode
+        return request
+    if command == "open-url":
+        return urls.request(arguments.url)
+    return {"command": command}
+
+
+def send(request: dict[str, Any], *, pretty: bool = False) -> int:
+    try:
+        reply = asyncio.run(client.call({"id": uuid.uuid4().hex, **request}))
+    except client.Unreachable as error:
+        print(f"plasma-assist: {error}", file=sys.stderr)
+        return UNREACHABLE
+    if not reply.get("ok"):
+        problem = reply.get("error") or {}
+        print(f"{problem.get('code', 'internal')}: {problem.get('message', '')}", file=sys.stderr)
+        return REFUSED
+    print(json.dumps(reply.get("result"), indent=2 if pretty else None, sort_keys=pretty))
+    return OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = parser().parse_args(argv)
+    if arguments.command == "version":
+        print(__version__)
+        return OK
+    if arguments.command == "setup":
+        return setup(arguments.url, arguments.captions, sys.stdin)
+    if arguments.command == "update":
+        return update()
+    try:
+        request = request_for(arguments)
+    except Refusal as refusal:
+        print(f"plasma-assist: {refusal.message}", file=sys.stderr)
+        return USAGE
+    return send(request, pretty=arguments.command == "state")
+
+
+# Update.
+
+
+def ask(request: dict[str, Any]) -> dict[str, Any] | None:
+    """The service's reply, or None when it is not running."""
+    try:
+        return asyncio.run(client.call({"id": uuid.uuid4().hex, **request}))
+    except client.Unreachable:
+        return None
+
+
+def update() -> int:
+    from . import update as updater
+    from .adapters import github
+
+    try:
+        updater.run(
+            installed=__version__,
+            latest=lambda: github.latest(updater.LATEST),
+            fetch=github.fetch,
+            runner=lambda argv, **options: subprocess.run(argv, check=False, **options),
+            call=ask,
+            data=files.data_dir(),
+            sleep=time.sleep,
+            say=print,
+        )
+    except updater.UpdateError as error:
+        print(f"plasma-assist update: {error}", file=sys.stderr)
+        return REFUSED
+    return OK
+
+
+# Setup.
+
+
+def read_token(stdin: TextIO) -> str:
+    """From a prompt that does not echo on a terminal, else the first line of standard input. Never
+    from the command line, where other users and the shell history would see it."""
+    if stdin.isatty():
+        return getpass.getpass("Long-lived access token (input is hidden): ")
+    return stdin.readline()
+
+
+def setup(url: str | None, captions: bool, stdin: TextIO) -> int:
+    from .adapters.homeassistant import Client, HomeAssistantError
+
+    if url is None:
+        print("Home Assistant address (for example https://homeassistant.local:8123): ", end="", flush=True)
+        url = stdin.readline().strip()
+    try:
+        target = credentials.target(url)
+        token = credentials.token(read_token(stdin))
+    except credentials.Invalid as error:
+        print(f"plasma-assist: {error}", file=sys.stderr)
+        return REFUSED
+    if target.plain:
+        print(f"Warning: {credentials.PLAIN_WARNING}", file=sys.stderr)
+    try:
+        version = asyncio.run(Client(lambda: None).check(target, token))
+    except HomeAssistantError as error:
+        print(f"plasma-assist: Home Assistant: {error.code}: {error.message}", file=sys.stderr)
+        return REFUSED
+    files.CredentialsFile().save(target.base, token)
+    print(f"Connected to Home Assistant {version or ''} and saved the access token.".replace("  ", " "))
+    with contextlib.suppress(client.Unreachable):
+        # The running service reads the new file within a few seconds; this checks it is there.
+        asyncio.run(client.call({"id": uuid.uuid4().hex, "command": "get_state"}))
+    if captions:
+        return install_captions()
+    return OK
+
+
+def install_captions() -> int:
+    """The `partials` extra in this program's own environment, and the model it needs."""
+    files.ExtrasFile().add("partials")
+    installed = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--quiet", CAPTIONS_REQUIREMENT], check=False
+    )
+    if installed.returncode != 0:
+        print("plasma-assist: the caption engine could not be installed", file=sys.stderr)
+        return REFUSED
+    model = recognisers.CAPTIONS
+    print(f"Downloading {model.name} ({model.size // 1_000_000} MB, {model.licence})")
+
+    def progress(done: int, total: int) -> None:
+        print(f"\r{done * 100 // max(total, 1):3d}%", end="", flush=True)
+
+    try:
+        recognisers.download(model, files.data_dir() / "models", progress=progress)
+    except (OSError, recognisers.DownloadError) as error:
+        print(f"\nplasma-assist: the caption model could not be downloaded: {error}", file=sys.stderr)
+        return REFUSED
+    print("\nLive captions are installed; they start with the next restart of the assistant.")
+    return OK
+
+
+# The service.
+
+
+def overlay_program() -> str:
+    """$PLASMA_ASSIST_OVERLAY (set by the systemd unit), else the overlay installed beside this
+    release's environment, else the one on PATH."""
+    named = os.environ.get("PLASMA_ASSIST_OVERLAY")
+    if named:
+        return named
+    beside = Path(sys.prefix).parent / "bin" / "plasma-assist-overlay"
+    if beside.is_file():
+        return str(beside)
+    return shutil.which("plasma-assist-overlay") or "plasma-assist-overlay"
+
+
+async def run_service() -> int:
+    from dbus_next.aio import MessageBus
+
+    from .adapters import pipewire
+    from .adapters.dbus_api import AlreadyRunning, AssistObject, serve
+    from .adapters.homeassistant import Client
+    from .adapters.lock import ScreenSaverLock
+    from .adapters.overlay import OverlayProcess
+    from .service import Service
+
+    store = files.SettingsFile()
+    keys = files.CredentialsFile()
+    settings = store.load()
+    bus = await MessageBus().connect()
+    holder: list[Service] = []
+
+    async def execute(request: str) -> str:
+        return await holder[0].execute(request)
+
+    assist = AssistObject(__version__, execute)
+    try:
+        # The name first: it is the single-instance lock, and the bridge looks for it.
+        await serve(bus, assist)
+    except AlreadyRunning as error:
+        log.error("%s", error)
+        bus.disconnect()
+        return REFUSED
+    ha = Client(keys.load, stamp=keys.stamp, on_change=lambda: holder[0].on_home_assistant_changed())
+    models = files.data_dir() / "models"
+    service = Service(
+        store=store,
+        ha=ha,
+        capture=pipewire.Capture(settings.microphone),
+        player=pipewire.Player(),
+        ducker=pipewire.Ducker(),
+        lock=ScreenSaverLock(bus),
+        overlay=OverlayProcess(overlay_program()),
+        publisher=assist,
+        wake_word=recognisers.wake_word,
+        partials=lambda: recognisers.captions(models / recognisers.CAPTIONS.name),
+        microphone_present=pipewire.microphone_present,
+        version=__version__,
+    )
+    holder.append(service)
+    stopping = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(number, stopping.set)
+    connection = asyncio.create_task(ha.serve())
+    await service.start()
+    log.info("plasma-assist %s is running", __version__)
+    await stopping.wait()
+    log.info("stopping")
+    await service.stop()
+    connection.cancel()
+    await asyncio.gather(connection, return_exceptions=True)
+    bus.disconnect()
+    return OK
+
+
+def voice() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+    try:
+        files.CredentialsFile().check()
+    except files.LooseMode as error:
+        log.error("%s (chmod 700 the directory and 600 the file, or run plasma-assist setup)", error)
+        return CONFIG_ERROR
+    return asyncio.run(run_service())
+
+
+if __name__ == "__main__":
+    sys.exit(voice() if sys.argv[1:2] == ["voice"] else main())

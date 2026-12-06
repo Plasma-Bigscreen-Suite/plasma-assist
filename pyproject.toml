@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plasma-assist"
+version = "0.1.0"
+description = "System-wide voice assistant for KDE Plasma Bigscreen, with Home Assistant Assist as the brain"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["aiohttp>=3.9,<4", "dbus-next==0.2.3"]
+
+[project.optional-dependencies]
+# Local wake word detection (microWakeWord models, Apache-2.0). install.sh installs it.
+wakeword = ["pymicro-wakeword>=2.5,<3"]
+# Live captions from a local streaming recogniser. The model is downloaded by `plasma-assist setup`.
+partials = ["sherpa-onnx>=2.0,<3"]
+test = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=6", "ruff==0.17.6"]
+
+[project.scripts]
+plasma-assist = "plasma_assist.cli:main"
+plasma-assist-voice = "plasma_assist.cli:voice"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+# dbus-next 0.2.3 on Python 3.13+; the TV runs 3.12.
+filterwarnings = ["ignore:.typing.no_type_check_decorator. is deprecated:DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["src/plasma_assist"]
+branch = true
+# The integration tests run the real service and command as child processes: measure them too.
+parallel = true
+patch = ["subprocess"]
+sigterm = true
+relative_files = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if __name__ == .__main__.:"]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/plasma_assist/adapters/dbus_api.py" = ["F821", "UP037"] # D-Bus signature annotations
+# Tests poll for conditions and read small fixture files.
+"tests/**" = ["ASYNC110", "ASYNC240"]
+"tests/component/test_lock.py" = ["F821", "UP037"]

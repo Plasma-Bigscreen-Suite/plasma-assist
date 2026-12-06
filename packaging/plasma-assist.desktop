@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Plasma Assist
+Comment=Carry out plasma-assist:// links
+Exec=@LAUNCHER@ open-url %u
+NoDisplay=true
+Terminal=false
+MimeType=x-scheme-handler/plasma-assist;

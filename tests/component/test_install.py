@@ -1,0 +1,562 @@
+"""get.sh, install.sh, activate.sh and uninstall.sh, run in a throwaway home. Every outside tool
+(python3, uv, systemctl, cmake, curl, the desktop database tools) is a recording stand-in; PATH
+holds only those and a fixed list of basic tools, so nothing on the computer is reached."""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parents[2]
+STUB = ROOT / "tests" / "fixtures" / "install" / "stub-tool.sh"
+VERSION = "0.1.0"
+STUBBED = ("python3", "uv", "systemctl", "cmake", "curl", "update-desktop-database", "xdg-mime")
+BASIC = (
+    "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir",
+    "mktemp", "tar", "gzip", "chmod", "cat", "sha256sum", "printf", "echo", "env", "true", "touch",
+)  # fmt: skip
+UNITS = ("plasma-assist.service", "plasma-assist-update.service", "plasma-assist-update.timer")
+
+
+class Home:
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.home = tmp_path / "home"
+        self.stubs = tmp_path / "stubs"
+        self.basic = tmp_path / "basic"
+        self.log = tmp_path / "calls.log"
+        for folder in (self.home, self.stubs, self.basic):
+            folder.mkdir()
+        for tool in STUBBED:
+            self.stub(tool)
+        for tool in BASIC:
+            found = shutil.which(tool)
+            if found:
+                (self.basic / tool).symlink_to(found)
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.stubs}:{self.basic}",
+            "STUB_LOG": str(self.log),
+            "TMPDIR": str(tmp_path),
+        }
+        self.data = self.home / ".local" / "share" / "plasma-assist"
+        self.config = self.home / ".config" / "plasma-assist"
+        self.units = self.home / ".config" / "systemd" / "user"
+        self.launcher = self.home / ".local" / "bin" / "plasma-assist"
+        self.dbus = self.home / ".local" / "share" / "dbus-1" / "services" / "org.bigscreen.Assist.service"
+        self.desktop = self.home / ".local" / "share" / "applications" / "plasma-assist.desktop"
+
+    def stub(self, tool: str) -> None:
+        path = self.stubs / tool
+        shutil.copy(STUB, path)
+        path.chmod(0o755)
+
+    def overlay(self, name: str = "overlay.tar.gz") -> Path:
+        """An overlay tarball as the release builds it: bin/plasma-assist-overlay and BUILD-INFO."""
+        tree = self.tmp / "overlay-tree"
+        (tree / "bin").mkdir(parents=True, exist_ok=True)
+        shutil.copy(STUB, tree / "bin" / "plasma-assist-overlay")
+        (tree / "bin" / "plasma-assist-overlay").chmod(0o755)
+        (tree / "BUILD-INFO").write_text(f"version {VERSION}\n")
+        archive = self.tmp / name
+        with tarfile.open(archive, "w:gz") as tar:
+            for item in ("bin", "BUILD-INFO"):
+                tar.add(tree / item, arcname=f"./{item}")
+        return archive
+
+    def run(self, script: str, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["sh", str(ROOT / script), *args],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def install(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        result = self.run("packaging/install.sh", "--overlay", str(self.overlay()), *args, **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def release(self, version: str = VERSION) -> Path:
+        return self.data / "releases" / version
+
+
+@pytest.fixture
+def home(tmp_path):
+    return Home(tmp_path)
+
+
+def tree(folder: Path) -> set[str]:
+    return {str(path.relative_to(folder)) for path in folder.rglob("*") if "packaging/" not in str(path)}
+
+
+def test_fresh_install_lays_out_the_tree_and_enables_the_timer(home):
+    result = home.install()
+    release = home.release()
+    assert os.readlink(home.data / "current") == str(release)
+    assert tree(home.data) == {
+        "current",
+        "releases",
+        f"releases/{VERSION}",
+        f"releases/{VERSION}/BUILD-INFO",
+        f"releases/{VERSION}/bin",
+        f"releases/{VERSION}/bin/plasma-assist-overlay",
+        f"releases/{VERSION}/venv",
+        f"releases/{VERSION}/venv/bin",
+        f"releases/{VERSION}/venv/bin/pip",
+        f"releases/{VERSION}/venv/bin/python",
+        f"releases/{VERSION}/venv/bin/plasma-assist",
+        f"releases/{VERSION}/share",
+        f"releases/{VERSION}/share/plasma-assist",
+        f"releases/{VERSION}/share/plasma-assist/get.sh",
+        f"releases/{VERSION}/share/plasma-assist/packaging",
+    }
+    assert (release / "share/plasma-assist/get.sh").read_text() == (ROOT / "get.sh").read_text()
+    assert (release / "share/plasma-assist/packaging/activate.sh").is_file()
+    for unit in UNITS:
+        assert (home.units / unit).read_text() == (ROOT / "packaging/systemd" / unit).read_text()
+    assert home.dbus.read_text() == (ROOT / "packaging/dbus/org.bigscreen.Assist.service").read_text()
+    assert f"Exec={home.launcher} open-url %u" in home.desktop.read_text()
+    assert home.launcher.read_text() == f'#!/bin/sh\nexec "{home.data}/current/venv/bin/plasma-assist" "$@"\n'
+    assert os.access(home.launcher, os.X_OK)
+    calls = home.calls()
+    assert "plasma-assist-overlay --self-test" in calls
+    assert calls.index("systemctl --user daemon-reload") < calls.index(
+        "systemctl --user enable --now plasma-assist-update.timer"
+    )
+    assert calls[-2:] == [
+        "systemctl --user enable plasma-assist.service",
+        "systemctl --user restart plasma-assist.service",
+    ]
+    assert f"update-desktop-database {home.desktop.parent}" in calls
+    assert "xdg-mime default plasma-assist.desktop x-scheme-handler/plasma-assist" in calls
+    assert "systemctl --user disable --now plasma-assist-update.timer" in result.stdout
+    assert "plasma-assist setup" in result.stdout
+    assert not any("cmake" in call or "sudo" in call for call in calls)
+
+
+def test_the_venv_comes_from_uv_when_there_is_one(home):
+    home.install()
+    venv = home.release() / "venv"
+    calls = home.calls()
+    assert f"uv venv --quiet --python python3 {home.release()}.new/venv" in calls
+    assert f"uv pip install --quiet --python {home.release()}.new/venv/bin/python {ROOT}[wakeword]" in calls
+    assert not any(call.startswith("python3 -m venv") for call in calls)
+    assert venv.is_dir()
+
+
+def test_uv_in_the_home_is_found_too(home):
+    (home.stubs / "uv").unlink()
+    (home.home / ".local" / "bin").mkdir(parents=True)
+    shutil.copy(STUB, home.home / ".local" / "bin" / "uv")
+    home.install()
+    assert any(call.startswith("uv venv") for call in home.calls())
+
+
+def test_without_uv_the_venv_comes_from_python(home):
+    (home.stubs / "uv").unlink()
+    home.install()
+    calls = home.calls()
+    assert f"python3 -m venv {home.release()}.new/venv" in calls
+    assert f"pip install --quiet {ROOT}[wakeword]" in calls
+
+
+def test_a_wheel_names_the_version_and_is_what_gets_installed(home, tmp_path):
+    wheel = tmp_path / "plasma_assist-2.3.4-py3-none-any.whl"
+    wheel.write_text("wheel")
+    home.install("--wheel", str(wheel))
+    assert os.readlink(home.data / "current") == str(home.release("2.3.4"))
+    assert any(call.endswith(f" {wheel}[wakeword]") for call in home.calls())
+
+
+def test_no_auto_update_leaves_the_timer_off(home):
+    result = home.install("--no-auto-update")
+    calls = home.calls()
+    assert "systemctl --user disable --now plasma-assist-update.timer" in calls
+    assert "systemctl --user enable --now plasma-assist-update.timer" not in calls
+    assert "systemctl --user restart plasma-assist.service" in calls
+    assert "by itself" not in result.stdout
+
+
+def test_no_start_starts_nothing(home):
+    result = home.install("--no-start")
+    assert not any("enable" in call or "restart" in call for call in home.calls())
+    assert "systemctl --user enable --now plasma-assist" in result.stdout
+
+
+def test_stage_only_changes_neither_current_nor_units(home, tmp_path):
+    home.install()
+    units = {unit: (home.units / unit).read_text() for unit in UNITS}
+    (home.units / UNITS[0]).write_text("edited by the test\n")
+    home.log.unlink()
+    wheel = tmp_path / "plasma_assist-0.2.0-py3-none-any.whl"
+    wheel.write_text("wheel")
+    result = home.install("--wheel", str(wheel), "--stage-only")
+    assert os.readlink(home.data / "current") == str(home.release())
+    assert (home.release("0.2.0") / "venv").is_dir()
+    assert "nothing was switched" in result.stdout
+    assert (home.units / UNITS[0]).read_text() == "edited by the test\n"
+    assert {unit: (home.units / unit).read_text() for unit in UNITS[1:]} == {u: units[u] for u in UNITS[1:]}
+    assert not any(call.startswith("systemctl") for call in home.calls())
+
+
+def test_extras_carry_over(home):
+    home.config.mkdir(parents=True)
+    (home.config / "extras").write_text("partials\nwakeword\nNot An Extra\n")
+    home.install()
+    assert any(call.endswith(f" {ROOT}[wakeword,partials]") for call in home.calls())
+
+
+def test_when_the_extras_fail_the_package_is_installed_without_them(home):
+    result = home.install(STUB_EXTRAS_FAIL="1")
+    calls = home.calls()
+    assert any(call.endswith(f" {ROOT}[wakeword]") for call in calls)
+    assert any(call.endswith(f" {ROOT}") for call in calls)
+    assert "the button still works" in result.stderr
+
+
+def test_when_the_package_fails_nothing_is_installed(home):
+    result = home.run("packaging/install.sh", STUB_PIP_FAIL="1")
+    assert result.returncode == 1
+    assert "could not be installed" in result.stderr
+    assert list((home.data / "releases").iterdir()) == []
+    assert not (home.data / "current").exists()
+
+
+def test_an_old_python_is_refused(home):
+    result = home.run("packaging/install.sh", STUB_PYTHON_EXIT="1")
+    assert result.returncode == 1
+    assert "3.12" in result.stderr
+    assert not home.data.exists()
+
+
+def test_without_python_nothing_happens(home):
+    (home.stubs / "python3").unlink()
+    result = home.run("packaging/install.sh")
+    assert result.returncode == 1 and "needs python3" in result.stderr
+
+
+def test_a_failed_self_test_builds_the_overlay(home):
+    result = home.install(STUB_SELF_TEST_EXIT="1")
+    calls = home.calls()
+    configure = next(call for call in calls if call.startswith("cmake -S"))
+    assert configure.startswith(f"cmake -S {ROOT}/overlay -B ")
+    assert "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DASSIST_VERSION=0.1.0" in configure
+    assert any(
+        call.startswith("cmake --install ") and call.endswith(f"--prefix {home.release()}.new")
+        for call in calls
+    )
+    assert "built-overlay --self-test" in calls
+    assert "Built the overlay for this computer" in result.stdout
+    assert "built-overlay" in (home.release() / "bin" / "plasma-assist-overlay").read_text()
+    assert not list(home.tmp.glob("plasma-assist-build.*"))
+
+
+def test_without_an_overlay_tarball_it_is_built(home):
+    result = home.run("packaging/install.sh")
+    assert result.returncode == 0
+    assert "no overlay in this install" in result.stdout
+    assert (home.release() / "bin" / "plasma-assist-overlay").is_file()
+
+
+def test_a_failed_self_test_and_no_cmake_installs_voice_only(home):
+    (home.stubs / "cmake").unlink()
+    result = home.install(STUB_SELF_TEST_EXIT="1")
+    assert not (home.release() / "bin").exists()
+    assert "The overlay could not be installed (the release's overlay does not run" in result.stdout
+    assert "The assistant works by voice without visuals." in result.stdout
+    assert "systemctl --user restart plasma-assist.service" in home.calls()
+
+
+def test_a_failed_build_installs_voice_only(home):
+    result = home.install(STUB_SELF_TEST_EXIT="1", STUB_CMAKE_EXIT="1")
+    assert not (home.release() / "bin").exists()
+    assert "works by voice without visuals" in result.stdout
+    assert not any(call.startswith("cmake --build") for call in home.calls())
+
+
+def test_running_it_again_reports_already_installed_and_keeps_the_settings(home):
+    home.install()
+    home.config.mkdir(parents=True, exist_ok=True)
+    (home.config / "settings.json").write_text('{"wake_word": "local"}')
+    (home.config / "credentials.json").write_text('{"token": "secret"}')
+    (home.config / "credentials.json").chmod(0o600)
+    home.log.unlink()
+    result = home.install()
+    assert "already installed" in result.stdout
+    assert not any(call.startswith("uv") for call in home.calls())
+    assert "systemctl --user restart plasma-assist.service" in home.calls()
+    assert (home.config / "settings.json").read_text() == '{"wake_word": "local"}'
+    assert (home.config / "credentials.json").read_text() == '{"token": "secret"}'
+    assert (home.config / "credentials.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_release_that_is_not_current_is_replaced(home, tmp_path):
+    wheel = tmp_path / "plasma_assist-0.2.0-py3-none-any.whl"
+    wheel.write_text("wheel")
+    home.install("--wheel", str(wheel), "--stage-only")
+    (home.release("0.2.0") / "leftover").write_text("old")
+    home.install("--wheel", str(wheel))
+    assert not (home.release("0.2.0") / "leftover").exists()
+    assert os.readlink(home.data / "current") == str(home.release("0.2.0"))
+
+
+def test_activation_keeps_the_previous_release_and_removes_older_ones(home, tmp_path):
+    for version in ("0.2.0", "0.3.0", "0.4.0"):
+        wheel = tmp_path / f"plasma_assist-{version}-py3-none-any.whl"
+        wheel.write_text("wheel")
+        home.install("--wheel", str(wheel))
+    (home.data / "releases" / "0.5.0.new").mkdir()
+    assert sorted(path.name for path in (home.data / "releases").iterdir()) == ["0.3.0", "0.4.0", "0.5.0.new"]
+    result = home.run("packaging/activate.sh", str(home.release("0.3.0")))
+    assert result.returncode == 0, result.stderr
+    assert "0.3.0 is the active release" in result.stdout
+    assert os.readlink(home.data / "current") == str(home.release("0.3.0"))
+    assert sorted(path.name for path in (home.data / "releases").iterdir()) == ["0.3.0", "0.4.0", "0.5.0.new"]
+    assert not (home.data / "current.new").exists()
+
+
+def test_activation_refuses_what_is_not_a_release(home, tmp_path):
+    assert home.run("packaging/activate.sh").returncode == 2
+    result = home.run("packaging/activate.sh", str(tmp_path / "missing"))
+    assert result.returncode == 1 and "No release" in result.stderr
+    result = home.run("packaging/activate.sh", str(tmp_path))
+    assert result.returncode == 1 and "Not an installed release" in result.stderr
+    assert not home.data.exists()
+
+
+def test_another_data_folder_is_written_into_the_units(home, tmp_path):
+    data_home = tmp_path / "data-home"
+    home.install(XDG_DATA_HOME=str(data_home))
+    unit = (home.units / "plasma-assist.service").read_text()
+    assert f"ExecStart={data_home}/plasma-assist/current/venv/bin/plasma-assist-voice" in unit
+    assert "%h/.local/share" not in unit
+    assert (data_home / "dbus-1" / "services" / "org.bigscreen.Assist.service").is_file()
+    assert os.readlink(data_home / "plasma-assist" / "current") == str(
+        data_home / "plasma-assist/releases/0.1.0"
+    )
+
+
+def test_activation_refuses_a_data_folder_it_cannot_write_into_units(home, tmp_path):
+    home.install()
+    result = home.run("packaging/activate.sh", str(home.release()), XDG_DATA_HOME=str(tmp_path / "a|b"))
+    assert result.returncode == 1 and "Cannot install under" in result.stderr
+
+
+def test_without_the_desktop_tools_activation_still_works(home):
+    (home.stubs / "update-desktop-database").unlink()
+    (home.stubs / "xdg-mime").unlink()
+    home.install()
+    assert home.desktop.is_file()
+
+
+@pytest.mark.parametrize("args", [["--wheel"], ["--overlay"], ["--fly"]])
+def test_bad_options(home, args):
+    assert home.run("packaging/install.sh", *args).returncode == 2
+    assert not home.calls()
+
+
+def test_help(home):
+    result = home.run("packaging/install.sh", "--help")
+    assert result.returncode == 0 and "--no-auto-update" in result.stdout
+    assert not home.calls()
+
+
+def test_uninstall_removes_everything_but_the_settings(home):
+    home.install()
+    (home.config / "settings.json").parent.mkdir(parents=True, exist_ok=True)
+    (home.config / "settings.json").write_text("{}")
+    home.log.unlink()
+    result = home.run("packaging/install.sh", "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not home.data.exists()
+    for path in (home.launcher, home.dbus, home.desktop, *(home.units / unit for unit in UNITS)):
+        assert not path.exists(), path
+    assert (home.config / "settings.json").read_text() == "{}"
+    assert f"kept in {home.config}" in result.stdout
+    calls = home.calls()
+    assert calls[0] == "systemctl --user disable --now plasma-assist-update.timer plasma-assist.service"
+    assert "systemctl --user daemon-reload" in calls
+
+
+def test_uninstall_of_nothing_says_so_quietly(home):
+    result = home.run("packaging/uninstall.sh")
+    assert result.returncode == 0
+    assert "removed" in result.stdout and "kept" not in result.stdout
+
+
+def test_scripts_never_call_sudo():
+    for script in ("get.sh", "packaging/install.sh", "packaging/activate.sh", "packaging/uninstall.sh"):
+        assert "sudo" not in (ROOT / script).read_text(), script
+
+
+def test_units_use_current_and_never_a_version():
+    service = (ROOT / "packaging/systemd/plasma-assist.service").read_text()
+    for line in (
+        "Type=dbus",
+        "BusName=org.bigscreen.Assist",
+        "ExecStart=%h/.local/share/plasma-assist/current/venv/bin/plasma-assist-voice",
+        "Environment=PLASMA_ASSIST_OVERLAY=%h/.local/share/plasma-assist/current/bin/plasma-assist-overlay",
+        "Restart=on-failure",
+        "RestartPreventExitStatus=78",
+        "NoNewPrivileges=true",
+        "WantedBy=graphical-session.target plasma-workspace.target",
+    ):
+        assert line in service.splitlines(), line
+    timer = (ROOT / "packaging/systemd/plasma-assist-update.timer").read_text().splitlines()
+    assert {"OnCalendar=*-*-* 04:40:00", "RandomizedDelaySec=30min", "Persistent=true"} <= set(timer)
+    dbus = (ROOT / "packaging/dbus/org.bigscreen.Assist.service").read_text().splitlines()
+    assert {"Name=org.bigscreen.Assist", "Exec=/bin/false", "SystemdService=plasma-assist.service"} <= set(
+        dbus
+    )
+
+
+# get.sh: the one-line install
+
+
+class Release:
+    """A stand-in for GitHub: the stub curl serves a release made up in a folder."""
+
+    def __init__(self, home: Home, tmp_path: Path, tag: str = "v9.9.9") -> None:
+        self.home = home
+        self.version = tag[1:]
+        self.served = tmp_path / "served"
+        self.served.mkdir()
+        source = tmp_path / "source" / f"plasma-assist-{self.version}"
+        (source / "packaging").mkdir(parents=True)
+        (source / "packaging" / "install.sh").write_text(
+            'echo "install.sh $*" >> "$STUB_LOG"\nexit "${STUB_INSTALL_EXIT:-0}"\n'
+        )
+        self.wheel = f"plasma_assist-{self.version}-py3-none-any.whl"
+        self.overlay = f"plasma-assist-{self.version}-x86_64.tar.gz"
+        self.source = f"plasma-assist-{self.version}-source.tar.gz"
+        with tarfile.open(self.served / self.source, "w:gz") as archive:
+            archive.add(source, arcname=source.name)
+        (self.served / self.wheel).write_text("wheel")
+        shutil.copy(home.overlay(), self.served / self.overlay)
+        (self.served / "get.sh").write_text("not downloaded")
+        self.sums()
+        self.env = {"STUB_SERVED": str(self.served), "STUB_LATEST": tag}
+
+    def sums(self, *names: str) -> None:
+        names = names or ("get.sh", self.wheel, self.overlay, self.source)
+        lines = [f"{hashlib.sha256((self.served / n).read_bytes()).hexdigest()}  {n}\n" for n in names]
+        (self.served / "SHA256SUMS").write_text("".join(lines))
+
+    def run(self, *args: str, script: str = "get.sh", **env: str) -> subprocess.CompletedProcess:
+        return self.home.run(script, *args, **{**self.env, **env})
+
+    def installs(self) -> list[str]:
+        return [call for call in self.home.calls() if call.startswith("install.sh")]
+
+
+def test_get_installs_the_latest_release(home, tmp_path):
+    release = Release(home, tmp_path)
+    result = release.run()
+    assert result.returncode == 0, result.stderr
+    [install] = release.installs()
+    assert install.startswith("install.sh --wheel ")
+    assert f"/{release.wheel} --overlay " in install and install.endswith(f"/{release.overlay}")
+    calls = home.calls()
+    base = "https://github.com/Plasma-Bigscreen-Suite/plasma-assist"
+    assert f"curl -fsSL -o /dev/null -w %{{url_effective}} {base}/releases/latest" in calls
+    for asset in ("SHA256SUMS", release.wheel, release.overlay, release.source):
+        assert any(call.endswith(f"{base}/releases/download/v9.9.9/{asset}") for call in calls), asset
+    assert not list(tmp_path.glob("plasma-assist.*"))
+
+
+def test_get_passes_its_options_on_and_takes_a_chosen_version(home, tmp_path):
+    release = Release(home, tmp_path, tag="v1.2.3")
+    result = release.run("--no-auto-update", STUB_LATEST="", PLASMA_ASSIST_VERSION="v1.2.3")
+    assert result.returncode == 0, result.stderr
+    [install] = release.installs()
+    assert install.endswith(" --no-auto-update")
+    assert not any("releases/latest" in call for call in home.calls())
+
+
+def test_get_stops_on_a_checksum_mismatch_and_installs_nothing(home, tmp_path):
+    release = Release(home, tmp_path)
+    (release.served / release.wheel).write_text("tampered")
+    result = release.run()
+    assert result.returncode == 1
+    assert "do not match" in result.stderr
+    assert not release.installs()
+    assert not home.data.exists()
+
+
+def test_get_needs_all_three_files_in_the_checksums(home, tmp_path):
+    release = Release(home, tmp_path)
+    release.sums(release.wheel, release.source)
+    result = release.run()
+    assert result.returncode == 1 and "all three" in result.stderr
+    assert not release.installs()
+
+
+@pytest.mark.parametrize("missing", ["SHA256SUMS", "wheel", "overlay", "source"])
+def test_get_stops_when_an_asset_is_missing(home, tmp_path, missing):
+    release = Release(home, tmp_path)
+    name = {
+        "SHA256SUMS": "SHA256SUMS",
+        "wheel": release.wheel,
+        "overlay": release.overlay,
+        "source": release.source,
+    }
+    (release.served / name[missing]).unlink()
+    result = release.run()
+    assert result.returncode == 1 and f"Cannot download {name[missing]}" in result.stderr
+    assert not release.installs()
+
+
+def test_get_stops_when_there_is_no_release(home, tmp_path):
+    release = Release(home, tmp_path)
+    result = release.run(STUB_LATEST="")
+    assert result.returncode == 1 and "latest release" in result.stderr
+    result = release.run(STUB_LATEST="", PLASMA_ASSIST_VERSION="v1;rm")
+    assert result.returncode == 1 and "Not a release" in result.stderr
+    assert not release.installs()
+
+
+def test_get_reports_a_failed_install(home, tmp_path):
+    release = Release(home, tmp_path)
+    assert release.run(STUB_INSTALL_EXIT="1").returncode == 1
+
+
+def test_get_needs_its_tools(home, tmp_path):
+    release = Release(home, tmp_path)
+    (home.basic / "sha256sum").unlink(missing_ok=True)
+    result = release.run()
+    assert result.returncode == 1 and "needs sha256sum" in result.stderr
+
+
+def test_get_refuses_an_address_that_is_not_the_repository(home, tmp_path):
+    """The stand-in for GitHub answers only for the repository, so the tests above prove which
+    address get.sh asks."""
+    release = Release(home, tmp_path)
+    stray = tmp_path / "stray.sh"
+    stray.write_text((ROOT / "get.sh").read_text().replace("Plasma-Bigscreen-Suite/", "someone-else/"))
+    result = subprocess.run(
+        ["sh", str(stray)], env={**home.env, **release.env}, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1 and "latest release" in result.stderr
+
+
+def test_a_half_downloaded_get_sh_runs_nothing(home, tmp_path):
+    release = Release(home, tmp_path)
+    text = (ROOT / "get.sh").read_bytes()
+    last = text.rindex(b'main "$@"')
+    for offset in (0, 200, 600, len(text) // 2, last - 40, last - 1, last):
+        partial = tmp_path / f"partial-{offset}.sh"
+        partial.write_bytes(text[:offset])
+        subprocess.run(
+            ["sh", str(partial)], env={**home.env, **release.env}, capture_output=True, check=False
+        )
+        assert not home.calls(), offset
+        assert not list(tmp_path.glob("plasma-assist.*")), offset

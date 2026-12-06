@@ -1,0 +1,60 @@
+#!/bin/sh
+# Make RELEASE the one that runs: point `current` at it in one step, write the launcher, and copy
+# the units, the D-Bus activation file and the link handler from it. It starts and stops nothing.
+#
+#   sh activate.sh ~/.local/share/plasma-assist/releases/1.2.3
+#
+# Keeps the release it switched away from (a process may still be running from it, and the
+# updater goes back to it when the new one is unhealthy); removes the ones before that.
+set -eu
+
+[ $# -eq 1 ] || { echo "Usage: activate.sh RELEASE" >&2; exit 2; }
+release=$(CDPATH= cd -- "$1" 2>/dev/null && pwd) || { echo "No release at $1" >&2; exit 1; }
+[ -x "$release/venv/bin/plasma-assist" ] || { echo "Not an installed release: $release" >&2; exit 1; }
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}/plasma-assist
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+services=${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services
+applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+launcher=$HOME/.local/bin/plasma-assist
+packaging=$release/share/plasma-assist/packaging
+case "$data" in
+    *'|'*|*'&'*|*'\'*) echo "Cannot install under $data" >&2; exit 1 ;;
+esac
+
+previous=$(readlink "$data/current" 2>/dev/null || true)
+ln -sfn "$release" "$data/current.new"
+mv -T "$data/current.new" "$data/current"
+
+mkdir -p "$(dirname -- "$launcher")" "$units" "$services" "$applications"
+printf '#!/bin/sh\nexec "%s/current/venv/bin/plasma-assist" "$@"\n' "$data" > "$launcher.new"
+chmod 755 "$launcher.new"
+mv -f "$launcher.new" "$launcher"
+
+# The units name the default data folder; another XDG_DATA_HOME is written into them.
+for unit in plasma-assist.service plasma-assist-update.service plasma-assist-update.timer; do
+    if [ "$data" = "$HOME/.local/share/plasma-assist" ]; then
+        cp "$packaging/systemd/$unit" "$units/$unit"
+    else
+        sed "s|%h/.local/share/plasma-assist|$data|g" "$packaging/systemd/$unit" > "$units/$unit"
+    fi
+done
+cp "$packaging/dbus/org.bigscreen.Assist.service" "$services/org.bigscreen.Assist.service"
+sed "s|@LAUNCHER@|$launcher|" "$packaging/plasma-assist.desktop" > "$applications/plasma-assist.desktop"
+
+systemctl --user daemon-reload
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$applications" || true
+fi
+if command -v xdg-mime >/dev/null 2>&1; then
+    xdg-mime default plasma-assist.desktop x-scheme-handler/plasma-assist || true
+fi
+
+for old in "$data"/releases/*; do
+    [ -d "$old" ] || continue
+    case "$old" in
+        "$release"|"$previous"|*.new) ;;
+        *) rm -rf "$old" ;;
+    esac
+done
+echo "Plasma Assist $(basename -- "$release") is the active release."

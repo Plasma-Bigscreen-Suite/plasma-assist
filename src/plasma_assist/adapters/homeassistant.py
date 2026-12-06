@@ -1,0 +1,457 @@
+"""Home Assistant's WebSocket API: authentication, pipeline runs with binary audio, reconnection.
+
+Shapes follow Home Assistant's `websocket_api` and `assist_pipeline` components: after
+`auth_required` the client sends `{"type": "auth", "access_token": ...}` and gets `auth_ok` or
+`auth_invalid`; `assist_pipeline/run` is answered with a `result`, then `event` messages whose
+`event` is `{"type", "data", "timestamp"}`; audio goes in binary frames of one handler-id byte
+(from `run-start`'s `runner_data.stt_binary_handler_id`) and raw PCM; a frame of the handler byte
+alone ends the audio; `unsubscribe_events` with the run's id cancels it.
+
+Order of the end of a run: an `error` event is always followed by `run-end`, except for Home
+Assistant's own pipeline timeout, where the cancelled run sends `run-end` and the WebSocket layer
+then sends `error{"code": "timeout"}`. A run's events stop at the first `run-end` or `error`, so
+the late one is dropped.
+
+A rejected token is not tried again until the credentials change or `poke()` is called: Home
+Assistant counts failed logins and can ban the address.
+
+The token is read from the credentials file on every connection attempt (so `plasma-assist setup`
+takes effect without a restart) and never logged. TLS certificates are always verified."""
+
+import asyncio
+import itertools
+import json
+import logging
+import socket
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import aiohttp
+
+from ..core import credentials, redact
+from ..core.audio import SAMPLE_RATE
+from ..core.credentials import Target
+
+log = logging.getLogger(__name__)
+
+BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
+UNCONFIGURED_POLL = 5.0
+COMMAND_TIMEOUT = 10.0
+MAX_MESSAGE = 4 * 1024 * 1024
+MAX_FETCH = 16 * 1024 * 1024
+# A run that streams for the wake word stays open this long before it is started again.
+WAKE_RUN_TIMEOUT = 3600
+CONNECT = aiohttp.ClientTimeout(total=None, connect=10, sock_connect=10, sock_read=None)
+
+Credentials = tuple[Target, str]
+
+
+class HomeAssistantError(Exception):
+    """Home Assistant refused something, or could not be reached. `code` is Home Assistant's own
+    error code where there is one, else one of: unavailable, connection-lost, timeout,
+    not-configured, auth-invalid, insecure."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+async def resolve(host: str) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return sorted({info[4][0] for info in infos})
+
+
+class Run:
+    """One pipeline run on the current connection."""
+
+    def __init__(self, client: "Client", connection: "_Connection", run_id: int) -> None:
+        self._client = client
+        self._connection = connection
+        self.id = run_id
+        self.handler_id: int | None = None
+        self._queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        self.finished = False
+        self._audio_ended = False
+        self.frames_sent = 0
+
+    def _deliver(self, kind: str, data: Any) -> None:
+        if self.finished:
+            return
+        if kind == "run-start" and isinstance(data, dict):
+            handler = (data.get("runner_data") or {}).get("stt_binary_handler_id")
+            if type(handler) is int and 1 <= handler <= 255:
+                self.handler_id = handler
+        self._queue.put_nowait((kind, data))
+        if kind in ("run-end", "error"):
+            self.finished = True
+            self._connection.runs.pop(self.id, None)
+
+    async def events(self) -> AsyncIterator[tuple[str, Any]]:
+        while True:
+            kind, data = await self._queue.get()
+            yield kind, data
+            if kind in ("run-end", "error"):
+                return
+
+    async def send_audio(self, pcm: bytes) -> None:
+        if self.handler_id is None or self._audio_ended or self.finished or not pcm:
+            return
+        await self._connection.send_bytes(bytes([self.handler_id]) + pcm)
+        self.frames_sent += 1
+
+    async def end_audio(self) -> None:
+        if self.handler_id is None or self._audio_ended or self.finished:
+            return
+        self._audio_ended = True
+        await self._connection.send_bytes(bytes([self.handler_id]))
+
+    async def cancel(self) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        self._connection.runs.pop(self.id, None)
+        try:
+            await self._connection.command({"type": "unsubscribe_events", "subscription": self.id})
+        except HomeAssistantError as error:
+            # The run may have ended on its own meanwhile; nothing is left to stop.
+            log.debug("cancelling run %s: %s", self.id, error.code)
+
+
+class _Connection:
+    """One authenticated WebSocket connection and what is waiting on it."""
+
+    def __init__(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        self.ws = ws
+        self.ids = itertools.count(1)
+        self.results: dict[int, asyncio.Future[Any]] = {}
+        self.runs: dict[int, Run] = {}
+        self.lock = asyncio.Lock()
+
+    async def send_bytes(self, data: bytes) -> None:
+        try:
+            await self.ws.send_bytes(data)
+        except (aiohttp.ClientError, ConnectionError, RuntimeError) as error:
+            raise HomeAssistantError("connection-lost", type(error).__name__) from None
+
+    async def command(self, message: dict[str, Any], *, register: Run | None = None) -> Any:
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        async with self.lock:
+            # Home Assistant wants ids to increase, so taking one and sending it happen together.
+            message_id = next(self.ids)
+            self.results[message_id] = future
+            if register is not None:
+                register.id = message_id
+                self.runs[message_id] = register
+            try:
+                await self.ws.send_str(json.dumps({"id": message_id, **message}))
+            except (aiohttp.ClientError, ConnectionError, RuntimeError) as error:
+                self.results.pop(message_id, None)
+                self.runs.pop(message_id, None)
+                raise HomeAssistantError("connection-lost", type(error).__name__) from None
+        try:
+            return await asyncio.wait_for(future, COMMAND_TIMEOUT)
+        except TimeoutError:
+            raise HomeAssistantError("timeout", "Home Assistant did not answer") from None
+        finally:
+            self.results.pop(message_id, None)
+
+    def dispatch(self, message: Any) -> None:
+        if not isinstance(message, dict) or type(message.get("id")) is not int:
+            return
+        message_id = message["id"]
+        if message.get("type") == "result":
+            future = self.results.get(message_id)
+            if future is None or future.done():
+                return
+            if message.get("success") is True:
+                future.set_result(message.get("result"))
+            else:
+                error = message.get("error") if isinstance(message.get("error"), dict) else {}
+                code = str(error.get("code") or "unknown")[:64]
+                future.set_exception(HomeAssistantError(code, str(error.get("message") or "")[:300]))
+        elif message.get("type") == "event":
+            run = self.runs.get(message_id)
+            event = message.get("event")
+            if run is not None and isinstance(event, dict):
+                run._deliver(str(event.get("type")), event.get("data"))
+
+    def lost(self) -> None:
+        for future in self.results.values():
+            if not future.done():
+                future.set_exception(HomeAssistantError("connection-lost", "the connection closed"))
+        for run in list(self.runs.values()):
+            run._deliver("error", {"code": "connection-lost", "message": "the connection closed"})
+        self.runs.clear()
+
+
+class Client:
+    """Keeps one connection to Home Assistant open and runs pipelines on it."""
+
+    def __init__(
+        self,
+        load: Callable[[], Credentials | None],
+        *,
+        session: Callable[[], aiohttp.ClientSession] = lambda: aiohttp.ClientSession(timeout=CONNECT),
+        resolver: Callable[[str], Awaitable[list[str]]] = resolve,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        on_change: Callable[[], None] = lambda: None,
+        stamp: Callable[[], object] = lambda: None,
+    ) -> None:
+        self._load = load
+        self._stamp = stamp
+        self._session_factory = session
+        self._resolver = resolver
+        self._sleep = sleep
+        self._on_change = on_change
+        self._session: aiohttp.ClientSession | None = None
+        self._connection: _Connection | None = None
+        self._target: Target | None = None
+        self._configured = False
+        self._wake = asyncio.Event()
+        self.last_error: str | None = None
+        self.version: str | None = None
+
+    @property
+    def configured(self) -> bool:
+        return self._configured
+
+    @property
+    def connected(self) -> bool:
+        return self._connection is not None
+
+    def poke(self) -> None:
+        """Try to connect now instead of after the back-off (after setup, or on activation)."""
+        self._wake.set()
+
+    async def serve(self) -> None:
+        """Connect, stay connected, reconnect with back-off. Runs until cancelled."""
+        failures = 0
+        try:
+            while True:
+                found = self._load()
+                if self._configured != (found is not None):
+                    self._configured = found is not None
+                    self._on_change()
+                if found is None:
+                    await self._pause(UNCONFIGURED_POLL)
+                    continue
+                try:
+                    await self._connect(*found)
+                except HomeAssistantError as error:
+                    self.last_error = error.code
+                    log.warning("Home Assistant at %s: %s", redact.url(found[0].base), error.code)
+                    if error.code == "auth-invalid":
+                        # Home Assistant counts every rejected login and may ban this address:
+                        # wait for new credentials (setup pokes, or the file changes) instead.
+                        await self._await_new_credentials()
+                        failures = 0
+                        continue
+                    failures += 1
+                    await self._pause(BACKOFF[min(failures, len(BACKOFF)) - 1])
+                    continue
+                failures = 0
+                self.last_error = None
+                await self._listen()
+                await self._pause(BACKOFF[0])
+        finally:
+            await self.close()
+
+    async def close(self) -> None:
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection.lost()
+            await connection.ws.close()
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+
+    async def check(self, target: Target, token: str) -> str | None:
+        """Log in once with these credentials, then disconnect (for setup). Home Assistant's version,
+        or HomeAssistantError. Not to be called while `serve` runs."""
+        try:
+            await self._connect(target, token)
+        finally:
+            await self.close()
+        return self.version
+
+    async def _await_new_credentials(self) -> None:
+        stamp = self._stamp()
+        log.warning("The access token was rejected; run plasma-assist setup to enter a new one")
+        while not await self._pause(UNCONFIGURED_POLL) and self._stamp() == stamp:
+            pass
+
+    async def _pause(self, seconds: float) -> bool:
+        """Wait `seconds`, or less if poked. Whether it was poked."""
+        if self._wake.is_set():
+            self._wake.clear()
+            return True
+        sleeper = asyncio.ensure_future(self._sleep(seconds))
+        waker = asyncio.ensure_future(self._wake.wait())
+        try:
+            await asyncio.wait((sleeper, waker), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            sleeper.cancel()
+            waker.cancel()
+        poked = self._wake.is_set()
+        self._wake.clear()
+        return poked
+
+    async def _connect(self, target: Target, token: str) -> None:
+        if target.plain:
+            try:
+                addresses = await self._resolver(target.host)
+            except OSError:
+                raise HomeAssistantError("unavailable", "the name does not resolve") from None
+            if not credentials.plain_allowed(addresses):
+                raise HomeAssistantError("insecure", "http:// to an address outside the home")
+            log.warning(credentials.PLAIN_WARNING)
+        if self._session is None:
+            self._session = self._session_factory()
+        try:
+            ws = await self._session.ws_connect(target.websocket, heartbeat=30, max_msg_size=MAX_MESSAGE)
+        except (aiohttp.ClientError, OSError, TimeoutError) as error:
+            raise HomeAssistantError("unavailable", type(error).__name__) from None
+        try:
+            await self._authenticate(ws, token)
+        except BaseException:
+            await ws.close()
+            raise
+        self._target = target
+        self._connection = _Connection(ws)
+        log.info("Connected to Home Assistant %s at %s", self.version or "", redact.url(target.base))
+        self._on_change()
+
+    async def _authenticate(self, ws: aiohttp.ClientWebSocketResponse, token: str) -> None:
+        async def receive() -> dict[str, Any]:
+            try:
+                message = await ws.receive(timeout=COMMAND_TIMEOUT)
+            except TimeoutError:
+                raise HomeAssistantError("timeout", "no answer during authentication") from None
+            if message.type != aiohttp.WSMsgType.TEXT:
+                raise HomeAssistantError("unavailable", "the connection closed during authentication")
+            try:
+                decoded = json.loads(message.data)
+            except ValueError:
+                decoded = None
+            if not isinstance(decoded, dict):
+                raise HomeAssistantError("unavailable", "not Home Assistant's WebSocket API")
+            return decoded
+
+        hello = await receive()
+        if hello.get("type") != "auth_required":
+            raise HomeAssistantError("unavailable", "not Home Assistant's WebSocket API")
+        await ws.send_str(json.dumps({"type": "auth", "access_token": token}))
+        answer = await receive()
+        if answer.get("type") == "auth_invalid":
+            raise HomeAssistantError("auth-invalid", "Home Assistant rejected the access token")
+        if answer.get("type") != "auth_ok":
+            raise HomeAssistantError("unavailable", "unexpected answer to authentication")
+        version = answer.get("ha_version")
+        self.version = version[:32] if isinstance(version, str) else None
+
+    async def _listen(self) -> None:
+        connection = self._connection
+        assert connection is not None
+        try:
+            async for message in connection.ws:
+                if message.type != aiohttp.WSMsgType.TEXT:
+                    break
+                try:
+                    decoded = json.loads(message.data)
+                except ValueError:
+                    continue
+                for item in decoded if isinstance(decoded, list) else [decoded]:
+                    connection.dispatch(item)
+        finally:
+            self._connection = None
+            connection.lost()
+            await connection.ws.close()
+            log.warning("The connection to Home Assistant closed")
+            self._on_change()
+
+    def _require(self) -> _Connection:
+        if self._connection is None:
+            code = "not-configured" if not self._configured else "unavailable"
+            raise HomeAssistantError(code, "Home Assistant is not connected")
+        return self._connection
+
+    async def pipelines(self) -> tuple[list[dict[str, Any]], str | None]:
+        """The pipelines and the id of the preferred one."""
+        result = await self._require().command({"type": "assist_pipeline/pipeline/list"})
+        if not isinstance(result, dict):
+            return [], None
+        found = [item for item in result.get("pipelines") or [] if isinstance(item, dict)]
+        preferred = result.get("preferred_pipeline")
+        return found, preferred if isinstance(preferred, str) else None
+
+    async def pipeline_id(self, wanted: str | None) -> str | None:
+        """The id of the pipeline named (or with the id) `wanted`; None means the preferred one."""
+        if wanted is None:
+            return None
+        found, _ = await self.pipelines()
+        for pipeline in found:
+            if wanted in (pipeline.get("id"), pipeline.get("name")):
+                return str(pipeline["id"])
+        raise HomeAssistantError("pipeline-not-found", "no such pipeline")
+
+    async def run(
+        self,
+        start_stage: str,
+        end_stage: str,
+        *,
+        pipeline: str | None = None,
+        conversation_id: str | None = None,
+        wake_word_phrase: str | None = None,
+        buffer_seconds: float = 0,
+    ) -> Run:
+        connection = self._require()
+        audio_input: dict[str, Any] = {"sample_rate": SAMPLE_RATE}
+        message: dict[str, Any] = {
+            "type": "assist_pipeline/run",
+            "start_stage": start_stage,
+            "end_stage": end_stage,
+            "input": audio_input,
+        }
+        if start_stage == "wake_word":
+            # Listen until the wake word, however long the room stays quiet; Home Assistant keeps
+            # this much audio from before the detection for speech to text.
+            audio_input.update(timeout=0, audio_seconds_to_buffer=buffer_seconds)
+            message["timeout"] = WAKE_RUN_TIMEOUT
+        elif start_stage == "stt" and wake_word_phrase:
+            # Lets Home Assistant drop a wake-up that another satellite already took.
+            audio_input["wake_word_phrase"] = wake_word_phrase
+        pipeline_id = await self.pipeline_id(pipeline)
+        if pipeline_id is not None:
+            message["pipeline"] = pipeline_id
+        if conversation_id is not None:
+            message["conversation_id"] = conversation_id
+        run = Run(self, connection, 0)
+        try:
+            await connection.command(message, register=run)
+        except HomeAssistantError:
+            connection.runs.pop(run.id, None)
+            raise
+        return run
+
+    async def fetch(self, path: str) -> bytes:
+        """The body at `path` on Home Assistant: a relative path, or a URL on the same origin."""
+        target = self._target
+        if target is None or self._session is None:
+            raise HomeAssistantError("unavailable", "Home Assistant is not connected")
+        if path.startswith("/") and not path.startswith("//"):
+            url = target.base + path
+        elif path.startswith(target.base + "/"):
+            url = path
+        else:
+            raise HomeAssistantError("untrusted", "the answer is not on Home Assistant")
+        try:
+            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
+                if response.status != 200:
+                    raise HomeAssistantError("unavailable", f"HTTP {response.status}")
+                body = await response.content.read(MAX_FETCH + 1)
+        except (aiohttp.ClientError, OSError, TimeoutError) as error:
+            raise HomeAssistantError("unavailable", type(error).__name__) from None
+        if len(body) > MAX_FETCH:
+            raise HomeAssistantError("unavailable", "the answer is too large")
+        return body

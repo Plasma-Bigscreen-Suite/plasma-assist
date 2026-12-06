@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Stub of pw-play: logs its argv and the size of the file, then "plays" for $STUB_PLAY_SECONDS."""
+
+import json
+import os
+import sys
+import time
+
+log = os.environ.get("STUB_LOG")
+size = os.path.getsize(sys.argv[-1]) if os.path.exists(sys.argv[-1]) else -1
+if log:
+    with open(log, "a", encoding="utf-8") as file:
+        file.write(json.dumps({"tool": "pw-play", "argv": sys.argv[1:], "size": size}) + "\n")
+time.sleep(float(os.environ.get("STUB_PLAY_SECONDS", "0.2")))

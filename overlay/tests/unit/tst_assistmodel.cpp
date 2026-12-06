@@ -1,0 +1,189 @@
+#include "core/assistmodel.h"
+
+#include <QSignalSpy>
+#include <QTest>
+
+class TestAssistModel : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void startsIdleAndHidden()
+    {
+        AssistModel model;
+        QCOMPARE(model.state(), QStringLiteral("idle"));
+        QVERIFY(!model.visible());
+        QVERIFY(!model.listening());
+        QVERIFY(!model.connected());
+        QVERIFY(!model.streaming());
+        QVERIFY(!model.dotVisible());
+        QCOMPARE(model.level(), 0.0);
+    }
+
+    void visibleForEveryStateButIdle_data()
+    {
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<bool>("visible");
+        QTest::addColumn<QString>("shown");
+        QTest::newRow("idle") << "idle" << false << "idle";
+        QTest::newRow("wake") << "wake" << true << "wake";
+        QTest::newRow("listening") << "listening" << true << "listening";
+        QTest::newRow("processing") << "processing" << true << "processing";
+        QTest::newRow("responding") << "responding" << true << "responding";
+        QTest::newRow("executing") << "executing" << true << "executing";
+        QTest::newRow("error") << "error" << true << "error";
+        QTest::newRow("unknown") << "cancelled" << false << "idle";
+        QTest::newRow("empty") << "" << false << "idle";
+    }
+
+    void visibleForEveryStateButIdle()
+    {
+        QFETCH(QString, state);
+        QFETCH(bool, visible);
+        QFETCH(QString, shown);
+        AssistModel model;
+        model.setState(QStringLiteral("processing"));
+        QSignalSpy visibleSpy(&model, &AssistModel::visibleChanged);
+        QSignalSpy stateSpy(&model, &AssistModel::stateChanged);
+        model.setState(state);
+        QCOMPARE(model.state(), shown);
+        QCOMPARE(model.visible(), visible);
+        QCOMPARE(stateSpy.count(), shown == QLatin1String("processing") ? 0 : 1);
+        QCOMPARE(visibleSpy.count(), visible ? 0 : 1);
+    }
+
+    void sameStateTwiceNotifiesOnce()
+    {
+        AssistModel model;
+        QSignalSpy spy(&model, &AssistModel::stateChanged);
+        model.setState(QStringLiteral("wake"));
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(spy.count(), 1);
+    }
+
+    void levelOnlyWhileListeningAndClamped()
+    {
+        AssistModel model;
+        QSignalSpy spy(&model, &AssistModel::levelChanged);
+        model.setLevel(0.5);
+        QCOMPARE(model.level(), 0.0);
+        QCOMPARE(spy.count(), 0);
+        QSignalSpy listeningSpy(&model, &AssistModel::listeningChanged);
+        model.setState(QStringLiteral("listening"));
+        QVERIFY(model.listening());
+        QCOMPARE(listeningSpy.count(), 1);
+        model.setLevel(0.5);
+        QCOMPARE(model.level(), 0.5);
+        model.setLevel(7);
+        QCOMPARE(model.level(), 1.0);
+        model.setLevel(-1);
+        QCOMPARE(model.level(), 0.0);
+        model.setLevel(0.25);
+        QCOMPARE(spy.count(), 4);
+        model.setState(QStringLiteral("processing"));
+        QCOMPARE(model.level(), 0.0);
+        QCOMPARE(listeningSpy.count(), 2);
+        QCOMPARE(spy.count(), 5);
+    }
+
+    void wakeClearsTheLastTurn()
+    {
+        AssistModel model;
+        model.setState(QStringLiteral("responding"));
+        model.setTranscript(QStringLiteral("turn on the lights"), true);
+        model.setResponse(QStringLiteral("Done"));
+        model.setState(QStringLiteral("idle"));
+        QCOMPARE(model.response(), QStringLiteral("Done"));
+        QSignalSpy transcriptSpy(&model, &AssistModel::transcriptChanged);
+        QSignalSpy responseSpy(&model, &AssistModel::responseChanged);
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(model.transcript(), QString());
+        QVERIFY(!model.transcriptFinal());
+        QCOMPARE(model.response(), QString());
+        QCOMPARE(transcriptSpy.count(), 1);
+        QCOMPARE(responseSpy.count(), 1);
+    }
+
+    void transcriptAndResponseNotify()
+    {
+        AssistModel model;
+        QSignalSpy transcriptSpy(&model, &AssistModel::transcriptChanged);
+        QSignalSpy responseSpy(&model, &AssistModel::responseChanged);
+        model.setTranscript(QStringLiteral("turn"), false);
+        model.setTranscript(QStringLiteral("turn"), false);
+        model.setTranscript(QStringLiteral("turn"), true);
+        QVERIFY(model.transcriptFinal());
+        model.setResponse(QStringLiteral("Done"));
+        model.setResponse(QStringLiteral("Done"));
+        QCOMPARE(transcriptSpy.count(), 2);
+        QCOMPARE(responseSpy.count(), 1);
+    }
+
+    void dotWhileStreamingAndIdle()
+    {
+        AssistModel model;
+        QSignalSpy streamingSpy(&model, &AssistModel::streamingChanged);
+        QSignalSpy dotSpy(&model, &AssistModel::dotVisibleChanged);
+        model.setStreaming(true);
+        model.setStreaming(true);
+        QVERIFY(model.streaming());
+        QVERIFY(model.dotVisible());
+        QCOMPARE(streamingSpy.count(), 1);
+        model.setState(QStringLiteral("listening"));
+        QVERIFY(!model.dotVisible()); // the main surface shows it instead
+        model.setState(QStringLiteral("processing"));
+        QCOMPARE(dotSpy.count(), 2);
+        model.setStreaming(false);
+        QCOMPARE(dotSpy.count(), 2);
+        model.setState(QStringLiteral("idle"));
+        QVERIFY(!model.dotVisible());
+        QCOMPARE(dotSpy.count(), 2);
+    }
+
+    void glowLevelFollowsTheState()
+    {
+        AssistModel model;
+        QSignalSpy spy(&model, &AssistModel::glowLevelChanged);
+        QCOMPARE(model.glowLevel(), 0.0);
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(model.glowLevel(), 0.2);
+        model.setState(QStringLiteral("listening"));
+        model.setLevel(0.9);
+        QCOMPARE(model.glowLevel(), 0.9);
+        model.setState(QStringLiteral("processing"));
+        QCOMPARE(model.glowLevel(), 0.35);
+        model.setState(QStringLiteral("responding"));
+        QCOMPARE(model.glowLevel(), 0.6);
+        model.setState(QStringLiteral("executing"));
+        QCOMPARE(model.glowLevel(), 0.6);
+        model.setState(QStringLiteral("error"));
+        QCOMPARE(model.glowLevel(), 1.0);
+        QVERIFY(spy.count() >= 7);
+    }
+
+    void disconnectingResetsEverything()
+    {
+        AssistModel model;
+        QSignalSpy connectedSpy(&model, &AssistModel::connectedChanged);
+        model.setConnected(true);
+        model.setConnected(true);
+        QVERIFY(model.connected());
+        QCOMPARE(connectedSpy.count(), 1);
+        model.setState(QStringLiteral("listening"));
+        model.setLevel(0.7);
+        model.setStreaming(true);
+        model.setTranscript(QStringLiteral("turn"), false);
+        model.setResponse(QStringLiteral("x"));
+        model.setConnected(false);
+        QVERIFY(!model.connected());
+        QCOMPARE(model.state(), QStringLiteral("idle"));
+        QCOMPARE(model.level(), 0.0);
+        QVERIFY(!model.streaming());
+        QCOMPARE(model.transcript(), QString());
+        QCOMPARE(model.response(), QString());
+        QCOMPARE(connectedSpy.count(), 2);
+    }
+};
+
+QTEST_GUILESS_MAIN(TestAssistModel)
+#include "tst_assistmodel.moc"

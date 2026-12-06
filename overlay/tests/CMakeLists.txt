@@ -24,8 +24,17 @@ target_compile_definitions(tst_process PRIVATE ASSIST_OVERLAY_BINARY="$<TARGET_F
 add_dependencies(tst_process plasma-assist-overlay)
 
 assist_test(tst_with_service integration assistservice)
-target_compile_definitions(tst_with_service PRIVATE ASSIST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/..")
+target_compile_definitions(tst_with_service PRIVATE ASSIST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/.."
+                                                    ASSIST_SETTINGS_BINARY="$<TARGET_FILE:plasma-assist-settings>")
+add_dependencies(tst_with_service plasma-assist-settings)
 set_tests_properties(tst_with_service PROPERTIES TIMEOUT 120)
 
 # The settings window.
 assist_test(tst_settingsmodel unit assistcore)
+assist_test(tst_settingsviews component assistsettings)
+assist_test(tst_settingsclient component assistsettings)
+
+assist_test(tst_settings_process integration Qt6::Gui)
+target_compile_definitions(tst_settings_process PRIVATE ASSIST_SETTINGS_BINARY="$<TARGET_FILE:plasma-assist-settings>"
+                                                        ASSIST_VERSION="${PROJECT_VERSION}")
+add_dependencies(tst_settings_process plasma-assist-settings)

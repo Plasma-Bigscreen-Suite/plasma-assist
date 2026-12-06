@@ -51,7 +51,8 @@ IconProvider::IconProvider()
 
 QPixmap IconProvider::requestPixmap(const QString &id, QSize *size, const QSize &requestedSize)
 {
-    const QSize wanted = requestedSize.isValid() ? requestedSize : QSize(64, 64);
+    // Before the window has its size the view asks for 0x0.
+    const QSize wanted = requestedSize.isEmpty() ? QSize(64, 64) : requestedSize;
     *size = wanted;
     for (const QString &name : id.split(QLatin1Char('|'))) {
         const QIcon icon = QIcon::fromTheme(name);

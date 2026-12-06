@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickView>
@@ -46,45 +47,28 @@ bool loadSettingsView(QQuickView &view, SettingsModel *model, Look *look, const 
 
 QJsonObject demoSettings()
 {
-    const QJsonObject settings{
-        {u"colors"_s, QJsonArray{u"#3d7bff"_s, u"#8f5bff"_s, u"#ff5fa2"_s, u"#35d0ba"_s}},
-        {u"intensity"_s, 0.8},
-        {u"text_scale"_s, 1.0},
-        {u"motion"_s, u"full"_s},
-        {u"overscan"_s, 0.05},
-        {u"captions"_s, true},
-        {u"listen_timeout"_s, 15.0},
-        {u"response_timeout"_s, 30.0},
-        {u"conversation_window"_s, 300.0},
-        {u"pipeline"_s, QJsonValue::Null},
-        {u"tts"_s, true},
-        {u"microphone"_s, QJsonValue::Null},
-        {u"muted"_s, false},
-        {u"preroll_ms"_s, 1500},
-        {u"wake_word_enabled"_s, true},
-        {u"wake_word_mode"_s, u"local"_s},
-        {u"wake_word_model"_s, u"okay_nabu"_s},
-        {u"wake_word_lead_ms"_s, 200},
-        {u"ducking"_s, true},
-        {u"ducking_level"_s, 0.3},
-    };
-    QJsonObject defaults = settings;
+    QJsonObject reply = QJsonDocument::fromJson(R"({"ok": true, "result": {
+        "settings": {"colors": ["#3d7bff", "#8f5bff", "#ff5fa2", "#35d0ba"], "intensity": 0.8, "text_scale": 1.0,
+                     "motion": "full", "overscan": 0.05, "captions": true, "listen_timeout": 15.0,
+                     "response_timeout": 30.0, "conversation_window": 300.0, "pipeline": null, "tts": true,
+                     "microphone": null, "muted": false, "preroll_ms": 1500, "wake_word_enabled": true,
+                     "wake_word_mode": "local", "wake_word_model": "okay_nabu", "wake_word_lead_ms": 200,
+                     "ducking": true, "ducking_level": 0.3},
+        "state": {"state": "idle", "last_outcome": "done",
+                  "wake_word": {"enabled": true, "mode": "local", "phrases": ["Okay Nabu"]},
+                  "microphone": {"available": true, "muted": false},
+                  "home_assistant": {"configured": true, "connected": true}},
+        "home_assistant": {"address": "https://homeassistant.local:8123", "token_saved": true, "version": "2026.12.0"}}})")
+                            .object();
+    QJsonObject result = reply[u"result"_s].toObject();
+    QJsonObject defaults = result[u"settings"_s].toObject();
     defaults[u"wake_word_enabled"_s] = false;
-    const QJsonObject state{
-        {u"version"_s, QStringLiteral(ASSIST_VERSION)},
-        {u"state"_s, u"idle"_s},
-        {u"wake_word"_s, QJsonObject{{u"enabled"_s, true}, {u"mode"_s, u"local"_s}, {u"phrases"_s, QJsonArray{u"Okay Nabu"_s}}}},
-        {u"microphone"_s, QJsonObject{{u"available"_s, true}, {u"muted"_s, false}}},
-        {u"home_assistant"_s, QJsonObject{{u"configured"_s, true}, {u"connected"_s, true}}},
-        {u"last_outcome"_s, u"done"_s},
-    };
-    return {{u"ok"_s, true},
-            {u"result"_s,
-             QJsonObject{{u"settings"_s, settings},
-                         {u"defaults"_s, defaults},
-                         {u"state"_s, state},
-                         {u"home_assistant"_s,
-                          QJsonObject{{u"address"_s, u"https://homeassistant.local:8123"_s}, {u"token_saved"_s, true}, {u"version"_s, u"2026.12.0"_s}}}}}};
+    result[u"defaults"_s] = defaults;
+    QJsonObject state = result[u"state"_s].toObject();
+    state[u"version"_s] = QStringLiteral(ASSIST_VERSION);
+    result[u"state"_s] = state;
+    reply[u"result"_s] = result;
+    return reply;
 }
 
 QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &directory)
@@ -107,16 +91,14 @@ QStringList screenshots(QQuickView &view, SettingsModel &model, const QString &d
             model.key(key);
         }
     };
-    model.replied(
-        u"Pipelines"_s,
-        {{u"ok"_s, true},
-         {u"result"_s,
-          QJsonObject{
-              {u"pipelines"_s, QJsonArray{QJsonObject{{u"id"_s, u"p1"_s}, {u"name"_s, u"Home"_s}}, QJsonObject{{u"id"_s, u"p2"_s}, {u"name"_s, u"Kitchen"_s}}}},
-              {u"preferred"_s, u"p1"_s}}}});
+    model.replied(u"Pipelines"_s,
+                  QJsonDocument::fromJson(R"({"ok": true, "result": {"preferred": "p1",
+        "pipelines": [{"id": "p1", "name": "Home"}, {"id": "p2", "name": "Kitchen"}]}})")
+                      .object());
     model.replied(u"Microphones"_s,
-                  {{u"ok"_s, true},
-                   {u"result"_s, QJsonObject{{u"microphones"_s, QJsonArray{QJsonObject{{u"name"_s, u"usb"_s}, {u"description"_s, u"USB microphone"_s}}}}}}});
+                  QJsonDocument::fromJson(R"({"ok": true, "result": {
+        "microphones": [{"name": "usb", "description": "USB microphone"}]}})")
+                      .object());
     model.setServiceRunning(true);
     model.setBridgePresent(true);
     model.replied(u"GetSettings"_s, demoSettings());

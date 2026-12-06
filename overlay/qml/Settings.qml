@@ -229,11 +229,11 @@ Item {
             highlight: Item {}
             highlightMoveDuration: root.settings.motionMs
             highlightRangeMode: ListView.ApplyRange
-            preferredHighlightBegin: 0
-            preferredHighlightEnd: height
             // Room for the focused row's larger size and outline.
             topMargin: 4 * root.unit
             bottomMargin: 4 * root.unit
+            preferredHighlightBegin: 0
+            preferredHighlightEnd: height - topMargin - bottomMargin
 
             delegate: Focusable {
                 id: row
@@ -463,10 +463,10 @@ Item {
                 highlight: Item {}
                 highlightMoveDuration: root.settings.motionMs
                 highlightRangeMode: ListView.ApplyRange
-                preferredHighlightBegin: 0
-                preferredHighlightEnd: height
                 topMargin: 4 * root.unit
                 bottomMargin: 4 * root.unit
+                preferredHighlightBegin: 0
+                preferredHighlightEnd: height - topMargin - bottomMargin
 
                 delegate: Focusable {
                     id: entryItem

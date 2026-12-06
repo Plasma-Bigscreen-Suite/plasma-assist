@@ -12,7 +12,8 @@ from dbus_next.aio import MessageBus
 
 from plasma_assist import __version__, cli, update
 from plasma_assist.adapters import files, github, recognisers
-from plasma_assist.adapters.dbus_api import AssistObject, serve
+from plasma_assist.adapters.dbus_api import AssistObject, LocalObject, serve
+from plasma_assist.core.protocol import Refusal
 from tests.fake_ha import Behaviour, FakeHomeAssistant
 
 TOKEN = "eyJhbGciOiJIUzI1NiJ9." + "s" * 100
@@ -249,6 +250,57 @@ def test_voice_refuses_loose_credentials(home):
     store.save("https://ha.example.org", TOKEN)
     store.path.chmod(0o644)
     assert cli.voice() == 78
+
+
+@pytest.fixture
+def settings_service(loop):
+    """A stand-in service with the local interface: OpenSettings opens, or is refused."""
+
+    class Local:
+        def __init__(self) -> None:
+            self.opened = 0
+            self.refusal: Refusal | None = None
+
+        async def open_settings(self) -> None:
+            if self.refusal:
+                raise self.refusal
+            self.opened += 1
+
+    fake = Local()
+
+    async def start():
+        bus = await MessageBus().connect()
+        local = LocalObject()
+        local.local = fake
+        await serve(bus, AssistObject("9.9.9", lambda raw: None), local)
+        return bus
+
+    bus = on(loop, start())
+    yield fake
+    on(loop, asyncio.sleep(0))
+    bus.disconnect()
+
+
+def test_settings_opens_the_window(settings_service, capsys):
+    assert cli.main(["settings"]) == 0
+    assert settings_service.opened == 1
+    settings_service.refusal = Refusal("locked", "the session is locked")
+    assert cli.main(["settings"]) == 1
+    assert "plasma-assist: the session is locked" in capsys.readouterr().err
+
+
+def test_settings_without_the_service(capsys):
+    assert cli.main(["settings"]) == 3
+    assert "not running" in capsys.readouterr().err
+
+
+def test_settings_program(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLASMA_ASSIST_SETTINGS", "/opt/settings")
+    assert cli.settings_program() == "/opt/settings"
+    monkeypatch.delenv("PLASMA_ASSIST_SETTINGS")
+    monkeypatch.setattr("sys.prefix", str(tmp_path / "venv"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert cli.settings_program() == "plasma-assist-settings"
 
 
 def test_overlay_program(tmp_path, monkeypatch):

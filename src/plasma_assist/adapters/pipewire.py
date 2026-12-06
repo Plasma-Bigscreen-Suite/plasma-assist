@@ -137,6 +137,39 @@ class Capture:
         await asyncio.gather(reader, return_exceptions=True)
 
 
+async def _nodes() -> list[tuple[object, dict]]:
+    """The id and properties of every node in PipeWire's graph."""
+    code, output = await tool("pw-dump")
+    if code != 0:
+        return []
+    try:
+        objects = json.loads(output)
+    except ValueError:
+        return []
+    found = []
+    for item in objects if isinstance(objects, list) else []:
+        if isinstance(item, dict) and item.get("type") == "PipeWire:Interface:Node":
+            found.append((item.get("id"), (item.get("info") or {}).get("props") or {}))
+    return found
+
+
+async def sources() -> list[dict[str, str]]:
+    """The microphones to choose from: `{"name"}` is the node name the `microphone` setting takes,
+    `{"description"}` what to show. Reads the graph; records nothing."""
+    found = []
+    for _, props in await _nodes():
+        name = props.get("node.name")
+        if props.get("media.class") != "Audio/Source" or not isinstance(name, str):
+            continue
+        if not 1 <= len(name) <= 256 or not name.isprintable() or name.startswith(NODE_PREFIX):
+            continue
+        description = props.get("node.description")
+        if not isinstance(description, str) or not description.isprintable():
+            description = name
+        found.append({"name": name, "description": description[:200]})
+    return found
+
+
 async def microphone_present(target: str | None) -> bool:
     """Whether the source to record from exists. Reads the graph; records nothing."""
     code, _ = await tool("wpctl", "inspect", target or "@DEFAULT_AUDIO_SOURCE@")
@@ -233,24 +266,14 @@ class Ducker:
 
     async def streams(self) -> list[int]:
         """Ids of the playback streams of other programs."""
-        code, output = await tool("pw-dump")
-        if code != 0:
-            return []
-        try:
-            objects = json.loads(output)
-        except ValueError:
-            return []
         found = []
-        for item in objects if isinstance(objects, list) else []:
-            if not isinstance(item, dict) or item.get("type") != "PipeWire:Interface:Node":
-                continue
-            props = (item.get("info") or {}).get("props") or {}
+        for node, props in await _nodes():
             if props.get("media.class") != "Stream/Output/Audio":
                 continue
             if str(props.get("node.name", "")).startswith(NODE_PREFIX):
                 continue
-            if type(item.get("id")) is int:
-                found.append(item["id"])
+            if type(node) is int:
+                found.append(node)
         return found
 
     async def volume(self, node: int) -> float | None:

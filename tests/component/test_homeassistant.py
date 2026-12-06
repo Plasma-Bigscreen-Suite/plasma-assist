@@ -587,3 +587,30 @@ async def test_messages_of_other_types_and_bad_handler_ids_are_ignored():
         run = Run(None, connection, 5)
         run._deliver("run-start", {"runner_data": {"stt_binary_handler_id": handler}})
         assert run.handler_id is None
+
+
+async def test_reload_reconnects_with_new_credentials_at_once(fake):
+    saved = {"value": (credentials.target(fake.url), TOKEN)}
+    client = Client(lambda: saved["value"], sleep=fast)
+    task = asyncio.create_task(client.serve())
+    try:
+        await until(lambda: client.connected)
+        assert fake.received.auths == 1
+        # Forgotten: the connection closes and the client is no longer configured.
+        saved["value"] = None
+        await client.reload()
+        await until(lambda: not client.configured and not client.connected)
+        # New ones: connected again without waiting for the poll.
+        saved["value"] = (credentials.target(fake.url), TOKEN)
+        await client.reload()
+        await until(lambda: client.connected)
+        assert fake.received.auths == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_pipelines_are_listed(fake, connected):
+    found, preferred = await connected.pipelines()
+    assert [item["id"] for item in found] == [item["id"] for item in fake.behaviour.pipelines]
+    assert preferred == fake.behaviour.preferred

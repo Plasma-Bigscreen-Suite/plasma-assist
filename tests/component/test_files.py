@@ -127,3 +127,12 @@ def test_extras(tmp_path):
     extras.add("partials")
     assert extras.read() == ["partials", "wakeword"]
     assert extras.path.read_text() == "partials\nwakeword\n"
+
+
+def test_forget_removes_the_credentials(tmp_path):
+    store = CredentialsFile(tmp_path / "plasma-assist" / "credentials.json")
+    store.forget()  # nothing to forget: no error
+    store.save("https://ha.example", "t" * 40)
+    assert store.load() is not None
+    store.forget()
+    assert not store.path.exists() and store.load() is None

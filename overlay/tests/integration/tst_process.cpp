@@ -8,22 +8,26 @@ class TestProcess : public QObject
 {
     Q_OBJECT
 
-    static QProcess *start(const QStringList &arguments)
+    // Under the offscreen platform, or with no display of any kind (as in the release build's
+    // container, where the version is asked for).
+    static QProcess *start(const QStringList &arguments, bool display = true)
     {
         auto *process = new QProcess;
         process->setProgram(QStringLiteral(ASSIST_OVERLAY_BINARY));
         process->setArguments(arguments);
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
-        environment.remove(QStringLiteral("WAYLAND_DISPLAY"));
+        for (const char *name : {"WAYLAND_DISPLAY", "DISPLAY", display ? "" : "QT_QPA_PLATFORM"}) {
+            environment.remove(QLatin1String(name));
+        }
         process->setProcessEnvironment(environment);
         process->start();
         return process;
     }
 
-    static int run(const QStringList &arguments, QByteArray *out = nullptr, QByteArray *err = nullptr)
+    static int run(const QStringList &arguments, QByteArray *out = nullptr, QByteArray *err = nullptr, bool display = true)
     {
-        std::unique_ptr<QProcess> process(start(arguments));
+        std::unique_ptr<QProcess> process(start(arguments, display));
         if (!process->waitForFinished(20000)) {
             process->kill();
             return -1;
@@ -77,6 +81,19 @@ private Q_SLOTS:
         QByteArray out;
         QCOMPARE(run({QStringLiteral("--version")}, &out), 0);
         QCOMPARE(out.trimmed(), QByteArray(ASSIST_VERSION));
+    }
+
+    // The release build asks for the version where there is no display; Qt cannot start a window
+    // system there and aborts, so the answer has to come before it is started. A bad command line
+    // is answered there too.
+    void versionWithoutADisplay()
+    {
+        QByteArray out;
+        QCOMPARE(run({QStringLiteral("--version")}, &out, nullptr, false), 0);
+        QCOMPARE(out.trimmed(), QByteArray(ASSIST_VERSION));
+        QByteArray err;
+        QCOMPARE(run({QStringLiteral("--fly")}, nullptr, &err, false), 2);
+        QVERIFY2(err.contains("fly"), err.constData());
     }
 
     void sigtermExitsCleanly()

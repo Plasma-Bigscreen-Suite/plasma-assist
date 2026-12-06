@@ -38,6 +38,9 @@ done
 data=${XDG_DATA_HOME:-$HOME/.local/share}/plasma-assist
 config=${XDG_CONFIG_HOME:-$HOME/.config}/plasma-assist
 releases=$data/releases
+case "$data" in
+    *'|'*|*'&'*|*'\'*) echo "Cannot install under $data" >&2; exit 1 ;;
+esac
 
 command -v python3 >/dev/null 2>&1 || { echo "install.sh needs python3" >&2; exit 1; }
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
@@ -58,13 +61,25 @@ esac
 release=$releases/$version
 current=$(readlink "$data/current" 2>/dev/null || true)
 
+# The service refuses to start while other users can read this folder, where the credentials go:
+# create it private, and make one that holds no credentials yet private. Credentials others could
+# already read are left alone, with a warning: the person has to look at that.
+if [ ! -d "$config" ]; then
+    (umask 077 && mkdir -p "$config")
+elif [ ! -e "$config/credentials.json" ]; then
+    chmod 700 "$config"
+elif [ -n "$(find "$config" -maxdepth 1 \( -path "$config" -o -name credentials.json \) -perm /077)" ]; then
+    echo "Warning: $config or its credentials.json can be read by other users, so the assistant" >&2
+    echo "will not start. Check them, then: chmod 700 $config && chmod 600 $config/credentials.json" >&2
+fi
+
 if [ "$current" = "$release" ] && [ -d "$release" ]; then
     echo "Plasma Assist $version is already installed."
 else
     echo "Installing Plasma Assist $version into $release"
     staging=$release.new
     rm -rf "$staging"
-    mkdir -p "$staging" "$config"
+    mkdir -p "$staging"
 
     # The optional parts this computer had, kept across releases; the wake word always.
     extras=wakeword
@@ -115,6 +130,14 @@ else
         echo "The overlay could not be installed ($reason, and it cannot be built here)."
         echo "The assistant works by voice without visuals."
     fi
+
+    # pip and uv write the venv's own Python into its scripts' first lines: the staging folder's,
+    # which is renamed below. Point them at the release's, or no script runs after the switch.
+    for script in "$staging"/venv/bin/*; do
+        if [ -f "$script" ] && [ ! -L "$script" ] && grep -qsIF "$staging/venv/" "$script"; then
+            sed -i "s|$staging/venv/|$release/venv/|g" "$script"
+        fi
+    done
 
     mkdir -p "$staging/share/plasma-assist"
     cp -R "$source_dir/packaging" "$staging/share/plasma-assist/packaging"

@@ -5,6 +5,15 @@
 
 int main(int argc, char *argv[])
 {
+    // The version and a bad command line are answered before Qt looks for a display: where there
+    // is none it would abort.
+    QStringList arguments;
+    for (int i = 0; i < argc; ++i) {
+        arguments.append(QString::fromLocal8Bit(argv[i]));
+    }
+    if (const auto answer = answerSettingsWithoutWindows(arguments)) {
+        return *answer;
+    }
     for (int i = 1; i < argc; ++i) {
         if (qstrncmp(argv[i], "--screenshot", 12) == 0) {
             // Screenshots never reach a real display, and need no graphics card.

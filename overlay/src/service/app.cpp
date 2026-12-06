@@ -140,7 +140,7 @@ void OverlayViews::follow(QSize screen)
     showDot();
 }
 
-int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString &root)
+std::optional<int> answerWithoutWindows(const QStringList &arguments)
 {
     QString error;
     const auto options = Options::parse(arguments, &error);
@@ -152,20 +152,28 @@ int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString
         std::printf("%s\n", ASSIST_VERSION);
         return 0;
     }
+    return std::nullopt;
+}
+
+int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString &root)
+{
+    QString error;
+    // answerWithoutWindows has turned down a command line that cannot be used.
+    const auto options = Options::parse(arguments, &error).value();
 #ifdef ASSIST_NO_SHADER
     const bool shaderAvailable = false;
 #else
     const bool shaderAvailable = true;
 #endif
     AssistModel model;
-    AppearanceObject appearance(options->appearance);
+    AppearanceObject appearance(options.appearance);
     OverlayViews views(&model, &appearance, shaderAvailable, root);
     QString errors;
     if (!views.load(&errors)) {
         std::fprintf(stderr, "plasma-assist-overlay: the views cannot be loaded:\n%s", qPrintable(errors));
         return 1;
     }
-    if (options->selfTest) {
+    if (options.selfTest) {
         std::printf("plasma-assist-overlay %s: the views load (shader %s)\n", ASSIST_VERSION, shaderAvailable ? "built" : "not built");
         return 0;
     }
@@ -176,7 +184,7 @@ int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString
     DemoScript script;
     QElapsedTimer clock;
     QTimer ticker;
-    if (options->demo) {
+    if (options.demo) {
         clock.start();
         ticker.setInterval(40);
         QObject::connect(&ticker, &QTimer::timeout, &app, [&] {
@@ -188,8 +196,8 @@ int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString
     } else {
         client = std::make_unique<AssistClient>(QDBusConnection::sessionBus(), &model);
     }
-    if (options->exitAfterMs >= 0) {
-        QTimer::singleShot(options->exitAfterMs, &app, &QGuiApplication::quit);
+    if (options.exitAfterMs >= 0) {
+        QTimer::singleShot(options.exitAfterMs, &app, &QGuiApplication::quit);
     }
     return app.exec();
 }

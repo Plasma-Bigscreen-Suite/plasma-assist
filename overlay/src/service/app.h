@@ -52,6 +52,11 @@ private:
 // the program ends through its normal exit path.
 void quitOnSignals(QGuiApplication &app);
 
-// The whole program after QGuiApplication exists: 0 on a clean exit, 1 when the views cannot be
-// loaded, 2 for a bad command line.
+// What the program answers before QGuiApplication exists, as there may be no display to start one
+// on (Qt aborts then): the version (0) and a bad command line (2, said on stderr). Nothing when the
+// command line asks for the views.
+std::optional<int> answerWithoutWindows(const QStringList &arguments);
+
+// The whole program after QGuiApplication exists, for a command line answerWithoutWindows did not
+// answer: 0 on a clean exit, 1 when the views cannot be loaded.
 int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString &root = QStringLiteral("qrc:/plasma-assist/qml/"));

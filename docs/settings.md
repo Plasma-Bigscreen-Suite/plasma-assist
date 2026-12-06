@@ -35,9 +35,12 @@ It is made for the remote and needs six keys:
 | OK | open the section | switch, or open all values (the first is the default), or start | choose | save |
 | Back | close the window | back to the sections | cancel | cancel |
 
-On top the status: version, whether the assistant and the bridge run, Home Assistant, the voice
-assistant, the microphone, the wake word and how the last request ended. At the bottom a line
-says what the keys do on the focused row and its default.
+On top the status: version, whether the assistant and the bridge run, Home Assistant and the
+microphone. At the bottom a line says what the keys do on the focused row and its default.
+Nothing is cut short at any edge margin: long text wraps and its row grows, a wide value goes
+under its row's text, the focused item is always whole on the screen, and the sections scroll
+with the focus when a large margin leaves too little room for all six. The preview of the look
+gives way when it would leave the rows too little room.
 
 | Section | Rows |
 | --- | --- |

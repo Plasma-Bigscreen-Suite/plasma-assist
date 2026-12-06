@@ -23,6 +23,12 @@ Item {
     // What a delegate shows while the list it belongs to is being replaced.
     readonly property var none: ({"label": "", "value": "", "hint": "", "kind": "", "title": "", "icon": "",
                                   "enabled": true, "selected": false, "destructive": false})
+    // Room around a list for its focused item, which grows by 1.5 % on each side.
+    readonly property real focusRoomX: 24 * root.unit
+    readonly property real focusRoomY: 10 * root.unit
+    // The preview gives way when, with a large edge margin, it would leave the rows too little room.
+    readonly property bool previewShown: root.settings.previewShown
+                                         && root.width - 2 * root.marginX - 940 * root.unit >= 560 * root.unit
     readonly property bool subPage: root.settings.page === "choices" || root.settings.page === "confirm"
 
     focus: true
@@ -65,6 +71,8 @@ Item {
         border.width: focusable.focused ? 4 * root.unit : 0
         border.color: "#ffffff"
         scale: focusable.focused ? 1.03 : 1.0
+        // Above its neighbours, so nothing covers the outline.
+        z: focusable.focused ? 1 : 0
 
         Behavior on scale {
             NumberAnimation { duration: root.settings.motionMs; easing.type: Easing.OutCubic }
@@ -105,14 +113,17 @@ Item {
         x: root.marginX
         y: header.y + header.height + 20 * root.unit
         width: root.width - 2 * root.marginX
-        height: 112 * root.unit
+        // Grows when a value needs a second line.
+        height: Math.max(112 * root.unit, statusLines.height + 32 * root.unit)
         radius: 24 * root.unit
         color: root.cardColor
 
         Row {
-            anchors.fill: parent
-            anchors.leftMargin: 32 * root.unit
-            anchors.rightMargin: 32 * root.unit
+            id: statusLines
+
+            x: 32 * root.unit
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 64 * root.unit
 
             Repeater {
                 model: root.settings.status.length
@@ -123,8 +134,7 @@ Item {
                     required property int index
                     readonly property var modelData: root.settings.status[line.index] ?? root.none
 
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: (statusCard.width - 64 * root.unit) / Math.max(1, root.settings.status.length)
+                    width: statusLines.width / Math.max(1, root.settings.status.length)
                     spacing: 4 * root.unit
 
                     Text {
@@ -133,7 +143,7 @@ Item {
                         color: root.secondaryColor
                         font.family: root.look.font
                         font.pixelSize: 22 * root.unit
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
 
                     Text {
@@ -143,7 +153,7 @@ Item {
                         color: root.textColor
                         font.family: root.look.font
                         font.pixelSize: 28 * root.unit
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                 }
             }
@@ -156,56 +166,76 @@ Item {
         x: root.marginX
         y: statusCard.y + statusCard.height + 28 * root.unit
         width: root.width - 2 * root.marginX
-        // Six sections of 88 px fit above the message line.
+        // Down to 60 px above the hint bar, clear of the message line.
         height: hintBar.y - 60 * root.unit - y
 
-        // The sections.
-        Column {
+        // The sections. The gaps give way first; with a large edge margin the list scrolls with
+        // the focus, as six sections of 88 px no longer fit.
+        ListView {
             id: sectionColumn
 
+            readonly property real sectionWidth: 420 * root.unit
+
             objectName: "settingsSections"
-            width: 420 * root.unit
-            spacing: 8 * root.unit
+            x: -root.focusRoomX
+            width: sectionWidth + 2 * root.focusRoomX
+            height: body.height
+            spacing: Math.max(4 * root.unit, Math.min(12 * root.unit,
+                                                      (body.height - 2 * root.focusRoomY - root.settings.sections.length
+                                                       * 88 * root.unit) / Math.max(1, root.settings.sections.length - 1)))
+            clip: true
+            interactive: false
+            model: root.settings.sections.length
+            currentIndex: root.settings.section
+            highlight: Item {}
+            highlightMoveDuration: root.settings.motionMs
+            highlightMoveVelocity: -1
+            highlightResizeDuration: 0
+            highlightResizeVelocity: -1
+            highlightRangeMode: ListView.ApplyRange
+            // Every delegate made at once: where an item is never depends on an estimate.
+            cacheBuffer: 100000
+            topMargin: root.focusRoomY
+            bottomMargin: root.focusRoomY
+            preferredHighlightBegin: root.focusRoomY
+            preferredHighlightEnd: height - root.focusRoomY
 
-            Repeater {
-                model: root.settings.sections.length
+            delegate: Focusable {
+                id: sectionItem
 
-                delegate: Focusable {
-                    id: sectionItem
+                required property int index
+                readonly property var modelData: root.settings.sections[sectionItem.index] ?? root.none
 
-                    required property int index
-                    readonly property var modelData: root.settings.sections[sectionItem.index] ?? root.none
+                objectName: "section" + sectionItem.index
+                transform: Translate { x: root.focusRoomX }
+                width: sectionColumn.sectionWidth
+                height: 88 * root.unit
+                focused: root.settings.page === "sections" && root.settings.section === sectionItem.index
+                selected: root.settings.section === sectionItem.index
 
-                    objectName: "section" + sectionItem.index
-                    width: sectionColumn.width
-                    height: 88 * root.unit
-                    focused: root.settings.page === "sections" && root.settings.section === sectionItem.index
-                    selected: root.settings.section === sectionItem.index
+                Image {
+                    id: sectionIcon
 
-                    Image {
-                        id: sectionIcon
+                    x: 24 * root.unit
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 48 * root.unit
+                    height: width
+                    sourceSize: Qt.size(width, height)
+                    source: "image://icon/" + sectionItem.modelData.icon
+                }
 
-                        x: 24 * root.unit
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 48 * root.unit
-                        height: width
-                        sourceSize: Qt.size(width, height)
-                        source: "image://icon/" + sectionItem.modelData.icon
-                    }
-
-                    Text {
-                        anchors.left: sectionIcon.right
-                        anchors.leftMargin: 20 * root.unit
-                        anchors.right: parent.right
-                        anchors.rightMargin: 20 * root.unit
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: sectionItem.modelData.title
-                        color: root.textColor
-                        font.family: root.look.font
-                        font.pixelSize: 30 * root.unit
-                        font.bold: sectionItem.selected
-                        elide: Text.ElideRight
-                    }
+                Text {
+                    anchors.left: sectionIcon.right
+                    anchors.leftMargin: 20 * root.unit
+                    anchors.right: parent.right
+                    anchors.rightMargin: 20 * root.unit
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: sectionItem.modelData.title
+                    color: root.textColor
+                    font.family: root.look.font
+                    font.pixelSize: 30 * root.unit
+                    font.bold: sectionItem.selected
+                    wrapMode: Text.Wrap
                 }
             }
         }
@@ -215,8 +245,8 @@ Item {
             id: rows
 
             objectName: "settingsRows"
-            x: sectionColumn.width + 40 * root.unit
-            width: (root.settings.previewShown ? body.width - 480 * root.unit : body.width) - x
+            x: sectionColumn.sectionWidth + 40 * root.unit - root.focusRoomX
+            width: (root.previewShown ? body.width - 480 * root.unit : body.width) - x
             height: body.height
             visible: root.settings.page === "sections" || root.settings.page === "rows"
             opacity: root.settings.page === "rows" ? 1.0 : 0.75
@@ -228,12 +258,18 @@ Item {
             currentIndex: root.settings.row
             highlight: Item {}
             highlightMoveDuration: root.settings.motionMs
+            highlightMoveVelocity: -1
+            // The range below holds the whole focused item at once, not a growing highlight.
+            highlightResizeDuration: 0
+            highlightResizeVelocity: -1
             highlightRangeMode: ListView.ApplyRange
-            // Room for the focused row's larger size and outline.
-            topMargin: 4 * root.unit
-            bottomMargin: 4 * root.unit
-            preferredHighlightBegin: 0
-            preferredHighlightEnd: height - topMargin - bottomMargin
+            // Every delegate made at once: where an item is never depends on an estimate.
+            cacheBuffer: 100000
+            // The focused row, its outline and its larger size stay whole inside the list.
+            topMargin: root.focusRoomY
+            bottomMargin: root.focusRoomY
+            preferredHighlightBegin: root.focusRoomY
+            preferredHighlightEnd: height - root.focusRoomY
 
             delegate: Focusable {
                 id: row
@@ -246,18 +282,25 @@ Item {
                 readonly property bool meter: row.modelData.kind === "hold" && root.settings.testing
 
                 objectName: "row" + row.index
-                x: 20 * root.unit
-                width: rows.width - 40 * root.unit
-                height: 104 * root.unit
+                // Room on both sides for the outline and the larger size; the list places its
+                // delegates at x 0.
+                transform: Translate { x: root.focusRoomX }
+                width: rows.width - 2 * root.focusRoomX
+                // A wide value (an address, a long choice, the level bar) goes under the text in a
+                // narrow list.
+                readonly property bool stacked: value.width > (row.width - 80 * root.unit) * 0.4
+                // Grows when its explanation needs more lines.
+                height: row.stacked ? rowText.height + value.height + 36 * root.unit
+                                    : Math.max(104 * root.unit, rowText.height + 28 * root.unit)
                 focused: root.settings.page === "rows" && root.settings.row === row.index
                 opacity: row.modelData.enabled ? 1.0 : 0.6
 
                 Column {
-                    anchors.left: parent.left
-                    anchors.leftMargin: 28 * root.unit
-                    anchors.right: value.left
-                    anchors.rightMargin: 24 * root.unit
-                    anchors.verticalCenter: parent.verticalCenter
+                    id: rowText
+
+                    x: 28 * root.unit
+                    y: row.stacked ? 14 * root.unit : (row.height - height) / 2
+                    width: row.stacked ? row.width - 56 * root.unit : row.width - 80 * root.unit - value.width
                     spacing: 4 * root.unit
 
                     Text {
@@ -266,7 +309,7 @@ Item {
                         color: row.modelData.kind === "danger" && !row.focused ? root.dangerColor : root.textColor
                         font.family: root.look.font
                         font.pixelSize: 30 * root.unit
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
 
                     Text {
@@ -275,7 +318,7 @@ Item {
                         color: row.focused ? root.textColor : root.secondaryColor
                         font.family: root.look.font
                         font.pixelSize: 22 * root.unit
-                        elide: Text.ElideRight
+                        wrapMode: Text.Wrap
                     }
                 }
 
@@ -284,12 +327,11 @@ Item {
                 Rectangle {
                     id: value
 
-                    anchors.right: parent.right
-                    anchors.rightMargin: 28 * root.unit
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: row.pill ? 88 * root.unit : row.meter ? 320 * root.unit
-                                                                 : Math.min(valueText.implicitWidth, row.width * 0.45)
-                    height: row.pill ? 48 * root.unit : row.meter ? 20 * root.unit : valueText.implicitHeight
+                    x: row.width - 28 * root.unit - width
+                    y: row.stacked ? rowText.y + rowText.height + 8 * root.unit : (row.height - height) / 2
+                    width: row.pill ? 88 * root.unit : row.meter ? Math.min(320 * root.unit, row.width - 56 * root.unit)
+                                                                 : valueText.width
+                    height: row.pill ? 48 * root.unit : row.meter ? 20 * root.unit : valueText.height
                     radius: height / 2
                     color: row.meter ? "#5a6478" : !row.pill ? "transparent"
                                                              : row.modelData.value === "On" ? "#4caf50" : "#5a6478"
@@ -321,17 +363,15 @@ Item {
                         id: valueText
 
                         visible: !row.pill && !row.meter
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width
+                        width: Math.min(implicitWidth, row.width - 56 * root.unit)
                         horizontalAlignment: Text.AlignRight
+                        wrapMode: Text.WrapAnywhere
                         text: row.valueKind ? "‹  " + row.modelData.value + "  ›" : row.modelData.value
                         textFormat: Text.PlainText
                         color: root.textColor
                         font.family: root.look.font
                         font.pixelSize: 30 * root.unit
                         font.bold: true
-                        elide: Text.ElideMiddle
                     }
                 }
             }
@@ -347,9 +387,10 @@ Item {
 
             objectName: "settingsPreview"
             anchors.right: parent.right
+            y: root.focusRoomY
             width: 448 * root.unit
             height: width * 9 / 16
-            visible: root.settings.previewShown
+            visible: root.previewShown
             radius: 12 * root.unit
             color: "#000000"
             border.width: 3 * root.unit
@@ -422,13 +463,15 @@ Item {
         Column {
             id: subPageView
 
-            x: rows.x
-            width: (root.settings.previewShown ? body.width - 480 * root.unit : body.width) - x
+            x: sectionColumn.sectionWidth + 40 * root.unit
+            width: (root.previewShown ? body.width - 480 * root.unit : body.width) - x
             height: body.height
             visible: root.subPage || root.settings.page === "entry"
             spacing: 12 * root.unit
 
             Text {
+                id: pageTitle
+
                 width: parent.width
                 text: root.settings.pageTitle
                 textFormat: Text.PlainText
@@ -436,24 +479,27 @@ Item {
                 font.family: root.look.font
                 font.pixelSize: 40 * root.unit
                 font.bold: true
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
             }
 
             Text {
+                id: pageHint
+
                 width: parent.width
                 text: root.settings.pageHint
                 color: root.secondaryColor
                 font.family: root.look.font
                 font.pixelSize: 24 * root.unit
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
             }
 
             ListView {
                 id: items
 
                 objectName: "settingsItems"
-                width: parent.width
-                height: subPageView.height - 120 * root.unit
+                x: -root.focusRoomX
+                width: parent.width + root.focusRoomX
+                height: subPageView.height - pageTitle.height - pageHint.height - 2 * subPageView.spacing
                 visible: root.subPage
                 spacing: 12 * root.unit
                 clip: true
@@ -462,11 +508,15 @@ Item {
                 currentIndex: root.settings.item
                 highlight: Item {}
                 highlightMoveDuration: root.settings.motionMs
+                highlightMoveVelocity: -1
+                highlightResizeDuration: 0
+                highlightResizeVelocity: -1
                 highlightRangeMode: ListView.ApplyRange
-                topMargin: 4 * root.unit
-                bottomMargin: 4 * root.unit
-                preferredHighlightBegin: 0
-                preferredHighlightEnd: height - topMargin - bottomMargin
+                cacheBuffer: 100000
+                topMargin: root.focusRoomY
+                bottomMargin: root.focusRoomY
+                preferredHighlightBegin: root.focusRoomY
+                preferredHighlightEnd: height - root.focusRoomY
 
                 delegate: Focusable {
                     id: entryItem
@@ -475,9 +525,10 @@ Item {
                     readonly property var modelData: root.settings.items[entryItem.index] ?? root.none
 
                     objectName: "item" + entryItem.index
-                    x: 20 * root.unit
-                    width: items.width - 40 * root.unit
-                    height: 88 * root.unit
+                    transform: Translate { x: root.focusRoomX }
+                    width: items.width - 2 * root.focusRoomX
+                    // Grows when its label needs more lines.
+                    height: Math.max(88 * root.unit, itemLabel.implicitHeight + 32 * root.unit)
                     focused: root.settings.item === entryItem.index
 
                     Rectangle {
@@ -494,6 +545,8 @@ Item {
                     }
 
                     Text {
+                        id: itemLabel
+
                         anchors.left: mark.right
                         anchors.leftMargin: 20 * root.unit
                         anchors.right: parent.right
@@ -506,7 +559,7 @@ Item {
                         font.family: root.look.font
                         font.pixelSize: 30 * root.unit
                         font.bold: entryItem.modelData.selected
-                        elide: Text.ElideMiddle
+                        wrapMode: Text.Wrap
                     }
                 }
             }

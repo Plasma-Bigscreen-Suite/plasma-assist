@@ -59,3 +59,4 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
 # Tests poll for conditions and read small fixture files.
 "tests/**" = ["ASYNC110", "ASYNC240"]
 "tests/component/test_lock.py" = ["F821", "UP037"]
+"tests/component/test_systemd.py" = ["F821", "F722", "UP037"]

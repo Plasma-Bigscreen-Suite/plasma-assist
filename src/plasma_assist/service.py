@@ -12,6 +12,8 @@ in the unit tests. The rules, from the plan's decisions:
 - Every session call is followed by `_apply(effects)` in order, then `_reconcile()`.
 - The settings window changes settings through `configure` and `reset_settings`, which check
   every value with the settings file's own rules and apply it at once (no restart).
+- Updates that could not be switched to at night are tried again (by starting the update unit)
+  when the computer wakes and when the assistant is idle again, unless automatic updates are off.
 """
 
 import asyncio
@@ -40,6 +42,7 @@ from .ports import (
     Publisher,
     SettingsStore,
     SettingsWindow,
+    Updates,
     WakeWord,
 )
 
@@ -54,6 +57,8 @@ WAKE_UNSUPPORTED = ("wake-engine-missing", "wake-provider-missing")
 MICROPHONE_TEST_HOLD = 2.0
 # Reset to defaults leaves these alone: a muted microphone stays muted.
 KEPT_ON_RESET = ("muted",)
+# Idle again with a staged release waiting: at most one update run this often.
+UPDATE_RETRY = 600.0
 
 
 class Service:
@@ -69,6 +74,7 @@ class Service:
         overlay: Overlay,
         publisher: Publisher,
         window: SettingsWindow,
+        updates: Updates,
         wake_word: Callable[[str], WakeWord | None],
         partials: Callable[[], Partials | None],
         microphone_present: Callable[[str | None], Awaitable[bool]],
@@ -109,6 +115,8 @@ class Service:
         self._capturing: asyncio.Task[None] | None = None
         self._queue: asyncio.Queue[bytes] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
+        self.updates = updates
+        self._update_tried: float | None = None
         self._testing_until: float | None = None
         self._test_task: asyncio.Task[None] | None = None
 
@@ -514,11 +522,35 @@ class Service:
         if (state, streaming) != self._published:
             if state != self._published[0]:
                 self.publisher.state(state)
+                if state == session.IDLE and self._published[0] not in ("", session.IDLE):
+                    self._spawn(self._update_when_idle())
             if streaming != self._published[1]:
                 self.publisher.streaming(streaming)
             self._published = (state, streaming)
         self._arm()
         self._keep_wake_run(conditions)
+
+    # Updates between the nightly runs.
+
+    async def resumed(self) -> None:
+        """The computer woke up: look for an update, as after a start of the session."""
+        await self._start_update()
+
+    async def _update_when_idle(self) -> None:
+        now = self.clock()
+        if self.updates.status()["staged"] is None:
+            return
+        if self._update_tried is not None and now - self._update_tried < UPDATE_RETRY:
+            return
+        self._update_tried = now
+        await self._start_update()
+
+    async def _start_update(self) -> None:
+        try:
+            if await self.updates.automatic():
+                await self.updates.start()
+        except OSError as error:
+            log.info("the update could not be started: %s", error)
 
     async def _set_capture(self, wanted: bool) -> None:
         try:

@@ -1,11 +1,15 @@
 [Unit]
-Description=Plasma Assist: look for a newer release once a day
+Description=Plasma Assist: look for a newer release once a day and when the session starts
 
 [Timer]
 OnCalendar=*-*-* 04:40:00
 RandomizedDelaySec=30min
 # A computer that was off or asleep at that hour looks when it is next on.
 Persistent=true
+# Every start of the session (the computer started, or someone logged in): a release staged at night
+# while the assistant was busy is switched to then. The service also starts the update unit when the
+# computer wakes from suspend and when the assistant is idle again.
+OnStartupSec=2min
 
 [Install]
 WantedBy=timers.target

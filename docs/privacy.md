@@ -57,5 +57,9 @@ audio they read is the same audio that goes to Home Assistant, sent once.
   saves the address and token only after Home Assistant accepted them. Any program of yours can
   call it, as it can read your files; no method ever returns the token, and the saved token is
   only sent to the saved address. It refuses to open the window while the session is locked.
+  It can also start the update unit and turn automatic updates on and off (through systemd's user
+  manager on the session bus).
+- **Waking from suspend.** The service listens on the system bus for logind's `PrepareForSleep`
+  signal, only to look for an update when the computer wakes. It sends nothing there.
 - **Spoken answers** are fetched from Home Assistant's text-to-speech address into a file in
   `$XDG_RUNTIME_DIR/plasma-assist/` (a folder only you can read, in memory), played and removed.

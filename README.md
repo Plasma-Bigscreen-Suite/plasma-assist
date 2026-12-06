@@ -32,11 +32,28 @@ Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again w
 `sh ~/.local/share/plasma-assist/current/share/plasma-assist/packaging/uninstall.sh`; your
 settings and credentials in `~/.config/plasma-assist` are kept.
 
-**Updates.** Every night between 04:40 and 05:10 (or after the next start when the television
-was off) a timer installs a newer release, if there is one. It waits until the assistant is idle,
-switches, and checks that the new version answers; when it does not, it switches back and never
-tries that version again. Turn this off with
-`systemctl --user disable --now plasma-assist-update.timer`.
+**Updates.** The updater looks for a newer release, downloads it, checks it against the release's
+checksums and stages it beside the running one. It switches to it only while the assistant is
+idle, then checks that the new version answers; when it does not, it switches back and never tries
+that version again. It never installs an older version. It runs:
+
+- every night between 04:40 and 05:10 (a night missed while the television was off or asleep is
+  made up when it is next on);
+- 2 minutes after every start of the session (the computer starting, or a login), up to 30
+  minutes later at random;
+- when the computer wakes from suspend (the television's power button suspends it): the service
+  hears logind's `PrepareForSleep(false)` and starts `plasma-assist-update.service`;
+- when the assistant is idle again after it was busy, while a release staged earlier still waits
+  to be switched to (at most once every 10 minutes);
+- when you choose **Update now** in the settings window.
+
+A release that was staged but could not be switched to (the assistant was busy, or the switch
+failed) is remembered in `~/.local/share/plasma-assist/state/update.json` with the reason, and the
+next run switches to it, even when the release page cannot be reached. The settings window's
+**Updates and reset** section shows the installed version, the release that waits and why, and
+when the last check was and what came of it. Turn automatic updates off with the **Automatic
+updates** switch there, with `--no-auto-update` when installing, or with
+`systemctl --user disable --now plasma-assist-update.timer`: then only **Update now** updates.
 
 ## Use
 

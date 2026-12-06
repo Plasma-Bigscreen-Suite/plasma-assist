@@ -240,6 +240,36 @@ class FakeWindow:
         self.running = False
 
 
+class FakeUpdates:
+    """The update unit and timer: a staged release may be waiting; starting the unit is counted."""
+
+    def __init__(self) -> None:
+        self.staged: dict[str, Any] | None = None
+        self.automatic_on = True
+        self.starts = 0
+        self.broken = False
+        self.switches: list[bool] = []
+
+    def status(self) -> dict[str, Any]:
+        return {"staged": self.staged, "checked": None, "result": None, "message": None}
+
+    async def automatic(self) -> bool:
+        if self.broken:
+            raise OSError("systemd")
+        return self.automatic_on
+
+    async def set_automatic(self, on: bool) -> None:
+        if self.broken:
+            raise OSError("systemd")
+        self.switches.append(on)
+        self.automatic_on = on
+
+    async def start(self) -> None:
+        if self.broken:
+            raise OSError("systemd")
+        self.starts += 1
+
+
 @dataclass
 class RecordingPublisher:
     states: list[str] = field(default_factory=list)
@@ -333,6 +363,7 @@ class World:
         self.lock = FakeLock()
         self.overlay = FakeOverlay()
         self.window = FakeWindow()
+        self.updates = FakeUpdates()
         self.publisher = RecordingPublisher(clock=self.clock)
         self.detector = FakeDetector() if detector else None
         self.partials = FakePartials() if partials else None
@@ -356,6 +387,7 @@ class World:
             overlay=self.overlay,
             publisher=self.publisher,
             window=self.window,
+            updates=self.updates,
             wake_word=lambda model: self.detector,
             partials=lambda: self.partials,
             microphone_present=present,

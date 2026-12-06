@@ -127,6 +127,8 @@ private:
     QString rowKey() const;
     QString rowKind() const;
     QString display(const QString &key) const;
+    QString updateText(const QString &key) const;
+    QString hintOf(const QString &key, const QString &help) const;
     QString label(const QString &key, const QJsonValue &value) const;
     QList<Choice> choicesFor(const QString &key) const;
     QJsonValue value(const QString &key) const;
@@ -171,6 +173,7 @@ private:
     QJsonObject m_defaults;
     QJsonObject m_state;
     QJsonObject m_homeAssistant;
+    QJsonObject m_updates;
     QJsonObject m_pending;
     QJsonArray m_pipelines;
     QString m_preferred;

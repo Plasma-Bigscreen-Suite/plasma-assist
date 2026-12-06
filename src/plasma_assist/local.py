@@ -118,7 +118,16 @@ class Local:
                 "version": self.ha.version if self.ha.connected else None,
             },
             "testing_microphone": self.service.testing,
+            "updates": await self._updates(),
         }
+
+    async def _updates(self) -> dict[str, Any]:
+        updates = self.service.updates
+        try:
+            automatic: bool | None = await updates.automatic()
+        except OSError:
+            automatic = None  # systemd did not answer: not known
+        return {"installed": self.service.version, **updates.status(), "automatic": automatic}
 
     async def pipelines(self) -> str:
         return await self._answer(self._pipelines())
@@ -222,6 +231,33 @@ class Local:
                 log.info("the Home Assistant credentials were removed in the settings window")
                 await self.ha.reload()
                 return {}
+
+        return await self._answer(work())
+
+    # Updates.
+
+    async def update_now(self) -> str:
+        """Start one update run: it installs a newer release, or switches to the staged one, when
+        the assistant is idle. Also with automatic updates off: the person asked for it."""
+
+        async def work() -> dict[str, Any]:
+            try:
+                await self.service.updates.start()
+            except OSError as failure:
+                raise Refusal("unavailable", f"the update could not be started ({failure})") from None
+            log.info("an update was asked for in the settings window")
+            return {}
+
+        return await self._answer(work())
+
+    async def set_automatic_updates(self, on: bool) -> str:
+        async def work() -> dict[str, Any]:
+            try:
+                await self.service.updates.set_automatic(bool(on))
+            except OSError as failure:
+                raise Refusal("unavailable", f"automatic updates could not be changed ({failure})") from None
+            log.info("automatic updates were turned %s in the settings window", "on" if on else "off")
+            return {}
 
         return await self._answer(work())
 

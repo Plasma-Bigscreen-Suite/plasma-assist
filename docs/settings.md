@@ -49,7 +49,7 @@ gives way when it would leave the rows too little room.
 | Microphone | Mute the microphone (`muted`), Device (`microphone`), Test microphone (hold OK), Try it now |
 | Listening | Wait for speech (`listen_timeout`), Wait for the answer (`response_timeout`), Follow-up time (`conversation_window`), Turn other sound down (`ducking`), Turned down to (`ducking_level`) |
 | Look | Colours (`colors`: a palette, or typed), Glow strength (`intensity`), Text size (`text_scale`), Motion (`motion`), Edge margin (`overscan`), Live captions (`captions`), with a preview |
-| Reset | Reset all settings |
+| Updates and reset | Installed version, Waiting to be installed (and why), Last check (when, and what came of it), Automatic updates (the nightly timer, through systemd), Update now, Reset all settings |
 
 A change is checked like the file (the same rules), saved and applied at once: the overlay starts
 again with a new look, the microphone or the wake word restarts with a new device, phrase or

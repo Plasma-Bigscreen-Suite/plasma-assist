@@ -231,3 +231,30 @@ def test_automatic_follow_up_listens_again_by_itself_as_before():
     assert session.tick(session.deadline) == [StartRun(2, "c1")]
     assert (session.state, session.hearing) == (WAKE, True)
     assert not session.awaiting_reply
+
+
+# Dismissing a question asked back (the remote's Back button sends cancel).
+
+
+def test_dismissing_a_question_asked_back_ends_the_wait_and_the_conversation():
+    session = asked_back()
+    session.tick(session.deadline)
+    assert session.awaiting_reply
+    assert session.dismiss() is True
+    assert not session.awaiting_reply
+    assert session.deadline is None
+    assert not session.conversation(session.conversation_until - 1)
+    assert session.conversation_id is None
+    # Nothing to put back: the turn had ended already.
+    assert session.cancel(20) == []
+    assert session.dismiss() is False
+    # The next press starts a new conversation.
+    assert session.activate("remote", 21)[-1] == StartRun(2, None)
+
+
+def test_nothing_to_dismiss_during_a_turn_or_without_a_question():
+    assert Session().dismiss() is False
+    session = Session(Settings())
+    session.activate("remote", 0)
+    assert session.dismiss() is False
+    assert session.turn == 1

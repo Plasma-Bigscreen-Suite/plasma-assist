@@ -65,7 +65,7 @@ QString AssistModel::prompt() const
     if (held()) {
         return QStringLiteral("Listening while you hold\u2026");
     }
-    return m_awaitingReply && m_state == QLatin1String("idle") ? QStringLiteral("Press to answer") : QString();
+    return m_awaitingReply && m_state == QLatin1String("idle") ? QStringLiteral("Tap to answer \u00b7 Back to dismiss") : QString();
 }
 
 void AssistModel::setAwaitingReply(bool awaiting)

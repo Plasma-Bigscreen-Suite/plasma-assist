@@ -109,7 +109,7 @@ private Q_SLOTS:
         model.setState(QStringLiteral("idle"));
         QVERIFY(model.visible());
         QCOMPARE(visible.count(), 0);
-        QCOMPARE(model.prompt(), QStringLiteral("Press to answer"));
+        QCOMPARE(model.prompt(), QStringLiteral("Tap to answer \u00b7 Back to dismiss"));
         QCOMPARE(prompt.count(), 1);
         QCOMPARE(model.response(), QStringLiteral("Which room?"));
         model.setAwaitingReply(false); // the time to answer is over

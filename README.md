@@ -105,9 +105,11 @@ ready-made actions in its settings app. One button can do both:
   command; its result says what it did (`activate`, `send`, `reply` or `cancel`). `cancel`
   always stops.
 - **A question asked back** (Home Assistant wants to know more): once the question has been
-  spoken the assistant stops listening and shows "Press to answer" for `reply_window` (30 s);
-  press the button and answer, in the same conversation. With `follow_up` set to `auto` it
-  listens again by itself instead.
+  spoken the assistant stops listening and shows "Tap to answer · Back to dismiss" for
+  `reply_window` (30 s); press the button and answer, in the same conversation. `cancel` while
+  it waits dismisses the question and ends the conversation, so the next press starts a new one
+  (its result is `{"action": "dismissed"}`); see the Back button below. With `follow_up` set to
+  `auto` it listens again by itself instead.
 - **Hold** it to talk: the assistant listens for exactly as long as the button is down, however
   long you pause, and answers when you let go. A brush shorter than 0.3 s sends nothing. A hold
   ends by itself after `max_hold` (30 s), and when the remote's program stops while the button
@@ -143,6 +145,24 @@ whole file. Only a press, with `tap` alone, is the older single action:
 
 ```toml
 tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote"}'] } }
+```
+
+**The Back button dismisses a question asked back.** Only while the assistant waits for a reply
+(its `AwaitingReply` property is true), Back sends `cancel`; at any other time Back does what it
+always does. In the remote's config:
+
+```toml
+[state.assist_reply]
+service = "org.bigscreen.Assist"
+path = "/org/bigscreen/Assist"
+interface = "org.bigscreen.Assist"
+property = "AwaitingReply"
+
+[buttons.back]
+key = "KEY_BACK"
+when = [
+    { state = "assist_reply", equals = "true", tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "cancel"}'] } } },
+]
 ```
 
 The remote replaces `{id}` with a new id on every press. A fixed id would not work: requests with

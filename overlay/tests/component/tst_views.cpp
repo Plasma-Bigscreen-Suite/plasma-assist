@@ -123,7 +123,7 @@ private Q_SLOTS:
         QQuickItem *prompt = f.item("holdPrompt");
         QQuickItem *response = f.item("response");
         QVERIFY(prompt->isVisible());
-        QCOMPARE(prompt->property("text").toString(), QStringLiteral("Press to answer"));
+        QCOMPARE(prompt->property("text").toString(), QStringLiteral("Tap to answer \u00b7 Back to dismiss"));
         QVERIFY(response->isVisible());
         QVERIFY(!f.item("captions")->isVisible());
         // Above the question, not over it.

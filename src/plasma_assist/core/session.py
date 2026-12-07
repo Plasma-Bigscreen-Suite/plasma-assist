@@ -25,7 +25,8 @@ When Home Assistant asks a question back, `follow_up` says what happens once the
 spoken. `auto`: a new turn listens at once, in the same conversation. `press` (the default): the
 turn ends as any other, and `awaiting_reply` is true for `reply_window` seconds (never longer than
 the conversation), so the screen can ask for a press; a press within the conversation window
-answers in the same conversation.
+answers in the same conversation. `dismiss` (the remote's Back button sends `cancel` then) ends
+the wait and the conversation, so the next press starts a new one.
 
 A press of the button (`toggle`) does what fits the state: while the turn listens it sends what
 was heard; while the answer is spoken or carried out it stops it and listens for a reply in the
@@ -261,6 +262,17 @@ class Session:
         if self.state in (RESPONDING, EXECUTING):
             return REPLY, self._reply(now)
         return CANCEL, self.cancel(now)
+
+    def dismiss(self) -> bool:
+        """The question asked back is not answered: the wait ends, and so does the conversation.
+        Whether there was one to dismiss. The turn ended already, so there is nothing to undo."""
+        if self.state != IDLE or not self.awaiting_reply:
+            return False
+        self.reply_until = None
+        self.deadline = None
+        self.conversation_id = None
+        self.conversation_until = 0.0
+        return True
 
     def heard_by_home_assistant(self, now: float) -> list[Effect]:
         """Home Assistant detected the wake word in the run that was streaming all along: that run

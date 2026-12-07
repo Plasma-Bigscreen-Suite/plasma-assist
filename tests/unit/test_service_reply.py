@@ -189,3 +189,35 @@ async def test_automatic_follow_up_listens_again_with_a_fresh_microphone():
     assert w.capture.running and w.capture.starts == 2
     assert w.ha.requests[-1]["conversation_id"] == "c1"
     assert w.publisher.awaiting == []
+
+
+async def test_cancel_dismisses_a_question_asked_back_and_ends_the_conversation():
+    w = await world()
+    run = await answered(w)
+    run.emit("run-end")
+    await settle()
+    w.player.finish()
+    await w.clock.advance(10)
+    assert w.service.get_state()["awaiting_reply"] is True
+    order, changes = list(w.order), w.publisher.changes
+    reply = await w.execute("cancel")
+    assert reply["result"] == {"action": "dismissed"}
+    assert w.publisher.awaiting == [True, False]
+    assert w.publisher.changes > changes
+    state = w.service.get_state()
+    assert (state["awaiting_reply"], state["conversation"], state["state"]) == (False, False, "idle")
+    assert w.order == order  # nothing resumed or unducked a second time
+    # Nothing left to dismiss: a no-op, as before.
+    assert (await w.execute("cancel"))["result"] == {}
+    assert w.publisher.awaiting == [True, False]
+    # The next tap starts a new conversation.
+    assert (await w.execute("toggle"))["result"] == {"action": "activate"}
+    assert w.ha.requests[-1]["conversation_id"] is None
+
+
+async def test_cancel_during_a_turn_still_cancels_it():
+    w = await world()
+    await listening(w)
+    assert (await w.execute("cancel"))["result"] == {}
+    assert w.state == "idle"
+    assert w.service.session.last_outcome == "cancelled"

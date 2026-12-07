@@ -86,6 +86,20 @@ class Ducker(Protocol):
     async def recover(self) -> None: ...
 
 
+class MediaPlayers(Protocol):
+    """The media players of the session (MPRIS). Never raises: a player that fails is skipped."""
+
+    async def pause(self) -> None:
+        """Pause the players that play now and can pause, and remember them. Does nothing while
+        players it paused have not been played again."""
+
+    async def resume(self) -> None:
+        """Play again the players it paused that are still paused, by the same program."""
+
+    async def recover(self) -> None:
+        """Play again what an earlier run of the service paused and never played again."""
+
+
 class WakeWord(Protocol):
     """A local wake word detector. `feed` is called from a worker thread."""
 

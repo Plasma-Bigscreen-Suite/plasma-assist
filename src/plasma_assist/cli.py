@@ -246,6 +246,7 @@ async def run_service() -> int:
     from .adapters.homeassistant import Client
     from .adapters.lock import ScreenSaverLock
     from .adapters.logind import watch_wake
+    from .adapters.mpris import MediaPlayers
     from .adapters.overlay import OverlayProcess
     from .adapters.systemd import UpdateUnit
     from .adapters.window import SettingsProcess
@@ -282,6 +283,7 @@ async def run_service() -> int:
         capture=pipewire.Capture(settings.microphone),
         player=pipewire.Player(),
         ducker=pipewire.Ducker(),
+        media=MediaPlayers(bus),
         lock=ScreenSaverLock(bus),
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,

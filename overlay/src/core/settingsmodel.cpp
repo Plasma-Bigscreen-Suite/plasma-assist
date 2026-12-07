@@ -56,6 +56,7 @@ const RowSpec Rows[] = {
     {3, "conversation_window", "Follow-up time", "number", "After an answer, the next question continues it"},
     {3, "ducking", "Turn other sound down", "switch", "Lowers other programs while the assistant listens and speaks"},
     {3, "ducking_level", "Turned down to", "number", "The volume other programs are turned down to"},
+    {3, "pause_playback", "Pause what is playing", "switch", "While I listen and answer; it plays again once the answer has been spoken"},
     {4, "colors", "Colours", "choice", "The glow along the screen edges"},
     {4, "intensity", "Glow strength", "number", "How bright the glow is"},
     {4, "text_scale", "Text size", "number", "Captions and answers"},

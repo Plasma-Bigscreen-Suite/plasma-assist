@@ -79,6 +79,15 @@ word ("Okay Nabu" by default) on the television and sends nothing before it; `ho
 sends all audio to Home Assistant continuously and shows a microphone dot while it does. Details
 in [privacy.md](docs/privacy.md).
 
+**What is playing** pauses while the assistant listens and answers (`pause_playback`, on by
+default): every media player that takes part in MPRIS on the session bus (Couchside's Sendspin
+player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
+again once the answer has been spoken. A player you start, stop or close meanwhile is left as you
+left it, and a follow-up question in the same conversation keeps them paused. Sound that does not
+come from such a player is turned down instead (`ducking`, to `ducking_level`), and the
+assistant's own voice never is. A crash mid-turn is no reason to stay paused: the next start of
+the assistant plays them again.
+
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
 speak. Home Assistant's own transcript replaces them when you stop.
@@ -152,7 +161,8 @@ microphone, speakers or display):
 - The service's commands, states, timing, pre-roll, wake word handling and every Home Assistant
   event, against a fake Home Assistant written from Home Assistant's source
   (`tests/fake_ha.py`), with stand-ins for the PipeWire tools that play WAV fixtures.
-- Whole turns with the real service and command line as programs (`tests/integration`).
+- Whole turns with the real service and command line as programs (`tests/integration`), with
+  stand-in MPRIS media players on the private session bus.
 - The suite's contract checks (`bigscreen-contract check assist`), against the real service.
 - The local wake word detector on recorded fixtures, and live captions with the real model once
   on the television.
@@ -167,5 +177,6 @@ Not yet checked on the television itself:
 - Push-to-talk with the real remote and a real Home Assistant (that it honours `no_vad` for a run
   that starts at speech to text).
 - How the overlay looks and that it never takes focus, under KWin on the real display.
-- Ducking of a playing video.
+- Ducking of a playing video, and pausing and playing again the real players (Sendspin,
+  Stremio, Chromium, mpv) through MPRIS.
 - The installer, the nightly update and a rollback, run for real.

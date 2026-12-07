@@ -1,3 +1,5 @@
+import pytest
+
 from plasma_assist.core.settings import DEFAULT_COLORS, RULES, Settings, from_mapping
 
 
@@ -89,3 +91,16 @@ def test_the_first_release_file_still_loads():
     loaded = from_mapping(json.loads(frozen.read_text()))
     assert loaded.problems == ()
     assert loaded == Settings()
+
+
+def test_pausing_what_plays_is_on_by_default_and_takes_only_true_or_false():
+    from plasma_assist.core.settings import Refused, changed
+
+    assert Settings().pause_playback is True
+    assert from_mapping({"pause_playback": False}).pause_playback is False
+    settings = from_mapping({"pause_playback": "no"})
+    assert settings.pause_playback is True
+    assert settings.problems == ("pause_playback: must be true or false; using the default",)
+    assert changed(Settings(), {"pause_playback": False}).pause_playback is False
+    with pytest.raises(Refused, match=r"^pause_playback: must be true or false$"):
+        changed(Settings(), {"pause_playback": 0})

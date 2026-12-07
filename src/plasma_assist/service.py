@@ -17,6 +17,9 @@ in the unit tests. The rules, from the plan's decisions:
   moment later; it closes again by itself after PREPARE_HOLD. A held turn belongs to the D-Bus
   connection that asked for it: when that connection goes away without `finish` (the remote's
   program stopped), the turn finishes as if it had been sent. Either way it ends after `max_hold`.
+- Other programs give way to a turn (session.py): pausing the media players, ducking, and putting
+  both back run one after another in the order the session asked, so a turn that ends while its
+  players are still being paused plays them again only after they were paused.
 - Updates that could not be switched to at night are tried again (by starting the update unit)
   when the computer wakes and when the assistant is idle again, unless automatic updates are off.
 """
@@ -28,6 +31,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from .core import events, policy, protocol, session
@@ -41,6 +45,7 @@ from .ports import (
     Ducker,
     HomeAssistant,
     Lock,
+    MediaPlayers,
     Overlay,
     Partials,
     PipelineRun,
@@ -81,6 +86,7 @@ class Service:
         capture: Capture,
         player: Player,
         ducker: Ducker,
+        media: MediaPlayers,
         lock: Lock,
         overlay: Overlay,
         publisher: Publisher,
@@ -99,6 +105,7 @@ class Service:
         self.capture = capture
         self.player = player
         self.ducker = ducker
+        self.media = media
         self.lock = lock
         self.overlay = overlay
         self.publisher = publisher
@@ -123,6 +130,8 @@ class Service:
         self._published_mode = ""
         self._streaming = False
         self._tasks: set[asyncio.Task[Any]] = set()
+        # Pausing, ducking and putting them back: one at a time, in order.
+        self._giving_way = asyncio.Lock()
         self._timer: asyncio.Task[None] | None = None
         self._capturing: asyncio.Task[None] | None = None
         self._queue: asyncio.Queue[bytes] = asyncio.Queue()
@@ -164,6 +173,7 @@ class Service:
         for problem in self.settings.problems:
             log.warning("settings: %s", problem)
         await self.ducker.recover()
+        await self.media.recover()
         self.locked = await self.lock.watch(self._on_lock)
         self.microphone = await self._microphone_present(self.settings.microphone)
         await self.overlay.start(self.settings.appearance())
@@ -187,6 +197,7 @@ class Service:
         await self.capture.stop()
         await self.player.stop()
         await self.ducker.restore()
+        await self.media.resume()
         await self.overlay.stop()
         await self.window.close()
         self._threads.shutdown(wait=False, cancel_futures=True)
@@ -535,15 +546,23 @@ class Service:
                 self._spawn(self._play(effect.url))
             elif isinstance(effect, session.StopPlayback):
                 self._spawn(self.player.stop())
+            elif isinstance(effect, session.Pause):
+                self._spawn(self._in_order(self.media.pause))
             elif isinstance(effect, session.Duck):
-                self._spawn(self.ducker.duck(self.settings.ducking_level))
+                self._spawn(self._in_order(partial(self.ducker.duck, self.settings.ducking_level)))
             elif isinstance(effect, session.Unduck):
-                self._spawn(self.ducker.restore())
+                self._spawn(self._in_order(self.ducker.restore))
+            elif isinstance(effect, session.Resume):
+                self._spawn(self._in_order(self.media.resume))
             elif isinstance(effect, session.Caption):
                 self.publisher.transcript(effect.text, effect.final)
             else:
                 self.publisher.response(effect.text)
         self._reconcile()
+
+    async def _in_order(self, work: Callable[[], Awaitable[None]]) -> None:
+        async with self._giving_way:
+            await work()
 
     @staticmethod
     async def _end_audio(run: PipelineRun, waiting: bytes) -> None:

@@ -170,17 +170,20 @@ class FakeCapture:
 
 
 class FakePlayer:
-    def __init__(self) -> None:
+    def __init__(self, order: list[str] | None = None) -> None:
         self.played: list[bytes] = []
         self.stops = 0
+        self.order = order if order is not None else []
         self._done = asyncio.Event()
 
     async def play(self, audio: bytes) -> None:
         self.played.append(audio)
+        self.order.append("speech")
         self._done = asyncio.Event()
         await self._done.wait()
 
     def finish(self) -> None:
+        self.order.append("speech done")
         self._done.set()
 
     async def stop(self) -> None:
@@ -189,17 +192,44 @@ class FakePlayer:
 
 
 class FakeDucker:
-    def __init__(self) -> None:
+    def __init__(self, order: list[str] | None = None) -> None:
         self.log: list[Any] = []
+        self.order = order if order is not None else []
 
     async def duck(self, level: float) -> None:
         self.log.append(("duck", level))
+        self.order.append("duck")
 
     async def restore(self) -> None:
         self.log.append("restore")
+        self.order.append("unduck")
 
     async def recover(self) -> None:
         self.log.append("recover")
+        self.order.append("recover volumes")
+
+
+class FakeMediaPlayers:
+    """The media players: `gate`, when set, holds `pause` until it opens (a player slow to answer)."""
+
+    def __init__(self, order: list[str] | None = None) -> None:
+        self.log: list[str] = []
+        self.order = order if order is not None else []
+        self.gate: asyncio.Event | None = None
+
+    async def pause(self) -> None:
+        if self.gate is not None:
+            await self.gate.wait()
+        self.log.append("pause")
+        self.order.append("pause")
+
+    async def resume(self) -> None:
+        self.log.append("resume")
+        self.order.append("resume")
+
+    async def recover(self) -> None:
+        self.log.append("recover")
+        self.order.append("recover players")
 
 
 class FakeLock:
@@ -372,8 +402,11 @@ class World:
         self.store = MemoryStore(settings)
         self.ha = FakeHomeAssistant()
         self.capture = FakeCapture()
-        self.player = FakePlayer()
-        self.ducker = FakeDucker()
+        # What the player, the ducker and the media players did, in the order they did it.
+        self.order: list[str] = []
+        self.player = FakePlayer(self.order)
+        self.ducker = FakeDucker(self.order)
+        self.media = FakeMediaPlayers(self.order)
         self.lock = FakeLock()
         self.overlay = FakeOverlay()
         self.window = FakeWindow()
@@ -397,6 +430,7 @@ class World:
             capture=self.capture,
             player=self.player,
             ducker=self.ducker,
+            media=self.media,
             lock=self.lock,
             overlay=self.overlay,
             publisher=self.publisher,

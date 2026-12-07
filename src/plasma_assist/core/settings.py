@@ -48,6 +48,8 @@ class Settings:
     # Other programs' sound while the assistant listens and speaks.
     ducking: bool = True
     ducking_level: float = 0.3
+    # Media players (MPRIS) that play when a turn starts are paused until it ends.
+    pause_playback: bool = True
     problems: tuple[str, ...] = field(default=(), compare=False)
 
     @property
@@ -143,6 +145,7 @@ RULES = {
     "wake_word_lead_ms": _whole(0, 1000),
     "ducking": _flag(),
     "ducking_level": _number(0, 1),
+    "pause_playback": _flag(),
 }
 
 

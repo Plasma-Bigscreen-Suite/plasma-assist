@@ -72,7 +72,7 @@ QJsonObject demoSettings()
                      "response_timeout": 30.0, "conversation_window": 300.0, "pipeline": null, "tts": true,
                      "microphone": null, "muted": false, "preroll_ms": 1500, "wake_word_enabled": true,
                      "wake_word_mode": "local", "wake_word_model": "okay_nabu", "wake_word_lead_ms": 200,
-                     "ducking": true, "ducking_level": 0.3},
+                     "ducking": true, "ducking_level": 0.3, "pause_playback": true},
         "state": {"state": "idle", "last_outcome": "done",
                   "wake_word": {"enabled": true, "mode": "local", "phrases": ["Okay Nabu"]},
                   "microphone": {"available": true, "muted": false},

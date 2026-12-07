@@ -42,6 +42,7 @@ QJsonObject defaults()
         {u"wake_word_lead_ms"_s, 200},
         {u"ducking"_s, true},
         {u"ducking_level"_s, 0.3},
+        {u"pause_playback"_s, true},
     };
 }
 
@@ -185,7 +186,7 @@ private Q_SLOTS:
     void everyRowIsInTheLayout()
     {
         const QList<QVariantMap> rows = SettingsModel::layout();
-        QCOMPARE(rows.size(), 33);
+        QCOMPARE(rows.size(), 34);
         SettingsModel model;
         QCOMPARE(model.sections().size(), 6);
         for (const QVariant &section : model.sections()) {

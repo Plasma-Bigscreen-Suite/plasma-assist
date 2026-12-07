@@ -17,6 +17,9 @@ WAKE_WORD_MODELS = {
     "alexa": "Alexa",
 }
 COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+# When Home Assistant asks a question back: wait for a press of the button, or listen at once.
+PRESS, AUTO = "press", "auto"
+FOLLOW_UP = (PRESS, AUTO)
 DEFAULT_COLORS = ("#3d7bff", "#8f5bff", "#ff5fa2", "#35d0ba")
 
 
@@ -35,6 +38,9 @@ class Settings:
     max_hold: float = 30.0
     response_timeout: float = 30.0
     conversation_window: float = 300.0
+    follow_up: str = PRESS
+    # How long a question asked back shows that a press answers it.
+    reply_window: float = 30.0
     pipeline: str | None = None
     tts: bool = True
     # The microphone.
@@ -134,6 +140,8 @@ RULES = {
     "max_hold": _number(5, 60),
     "response_timeout": _number(5, 120),
     "conversation_window": _number(0, 900),
+    "follow_up": _choice(*FOLLOW_UP),
+    "reply_window": _number(5, 300),
     "pipeline": _name(128),
     "tts": _flag(),
     "microphone": _name(256),

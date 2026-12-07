@@ -134,7 +134,7 @@ def test_activate_while_a_turn_runs_does_not_make_it_held():
 
 
 def test_a_follow_up_after_a_held_turn_listens_as_usual():
-    session = held(ducking=False, pause_playback=False)
+    session = held(ducking=False, pause_playback=False, follow_up="auto")
     session.tick(10.3)
     session.update(STARTED, 10.4)
     session.finish(12.0)

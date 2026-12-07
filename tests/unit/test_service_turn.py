@@ -47,7 +47,7 @@ async def test_activate_runs_one_turn():
     run.emit("tts-end", {"tts_output": {"url": "/api/tts_proxy/x"}})
     run.emit("run-end")
     await settle()
-    await w.audio(b"\x04\x00")  # after the end of speech: sent nowhere
+    assert not w.capture.running  # after the end of speech: nothing more is heard
     assert run.ended == 1
     assert len(run.audio) == 2
     assert w.publisher.transcripts == [("turn on the lights", True)]
@@ -255,6 +255,7 @@ async def test_get_state_shape():
         "partial_transcription",
         "last_outcome",
         "mode",
+        "awaiting_reply",
     }
     assert state["state"] == "processing"
     assert state["mode"] == "listen"

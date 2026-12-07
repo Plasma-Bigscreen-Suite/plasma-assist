@@ -101,7 +101,7 @@ def test_speech_that_never_ends_is_stopped_before_the_players_play_again():
 
 
 def test_a_follow_up_turn_neither_pauses_again_nor_resumes_early():
-    session = Session(Settings(tts=False))
+    session = Session(Settings(tts=False, follow_up="auto"))
     session.activate("remote", 0)
     session.update(STARTED, 0.1)
     session.update(events.IntentDone("Which room?", False, "c1", True), 1)

@@ -49,11 +49,12 @@ Item {
     }
 
     // Push-to-talk: says that it listens for as long as the button is held, until words come.
+    // A question asked back: says that a press answers it, above the question.
     Text {
         objectName: "holdPrompt"
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.appearance.margin + 140 * root.appearance.scale
+        anchors.bottom: responsePanel.visible ? responsePanel.top : parent.bottom
+        anchors.bottomMargin: responsePanel.visible ? 24 * root.appearance.scale : root.appearance.margin + 140 * root.appearance.scale
         width: parent.width * 0.7
         text: root.assist.prompt
         color: "white"
@@ -71,6 +72,7 @@ Item {
     }
 
     ResponsePanel {
+        id: responsePanel
         objectName: "response"
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom

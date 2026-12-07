@@ -183,7 +183,7 @@ async def test_captions_are_provisional_and_replaced():
     assert w.publisher.transcripts == [("t", False), ("tu", False)]
     run.emit("stt-end", {"stt_output": {"text": "turn on"}})
     await settle()
-    await w.audio(b"x" + bytes(639))
+    assert not w.capture.running
     assert w.publisher.transcripts[-1] == ("turn on", True)
     assert w.service.get_state()["partial_transcription"] is True
 

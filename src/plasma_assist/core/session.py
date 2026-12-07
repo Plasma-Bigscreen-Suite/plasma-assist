@@ -20,12 +20,27 @@ Other programs give way while a turn listens and answers: media players that pla
 first (`pause_playback`), then whatever still sounds is turned down (`ducking`). When the turn
 ends, after its answer was spoken, the sound comes back up and then the players play again. A
 follow-up turn of the same conversation leaves them as they are.
+
+When Home Assistant asks a question back, `follow_up` says what happens once the answer has been
+spoken. `auto`: a new turn listens at once, in the same conversation. `press` (the default): the
+turn ends as any other, and `awaiting_reply` is true for `reply_window` seconds (never longer than
+the conversation), so the screen can ask for a press; a press within the conversation window
+answers in the same conversation.
+
+A press of the button (`toggle`) does what fits the state: while the turn listens it sends what
+was heard; while the answer is spoken or carried out it stops it and listens for a reply in the
+same conversation (other programs stay paused and ducked); while thinking, waiting for Home
+Assistant to take what was sent, or showing an error it cancels. When idle the caller starts a
+turn, as `activate`.
+
+The microphone is needed only while a turn takes audio (`hearing`): it is closed while thinking
+and answering, so the next turn opens it afresh.
 """
 
 from dataclasses import dataclass, field
 
 from . import events
-from .settings import Settings
+from .settings import AUTO, Settings
 
 IDLE = "idle"
 WAKE = "wake"
@@ -54,6 +69,8 @@ DUPLICATE = "duplicate_wake_up_detected"
 MIN_HOLD = 0.3
 HOLD = "hold"
 LISTEN = "listen"
+# What a press of the button did (toggle).
+ACTIVATE, SEND, REPLY, CANCEL = "activate", "send", "reply", "cancel"
 
 
 # Effects: what the service does for the session.
@@ -106,7 +123,7 @@ class Pause:
 
 @dataclass(frozen=True)
 class Resume:
-    """Play again the players paused by `Pause` that are still paused."""
+    """Play again the players paused by `Pause` that are still there and do not play."""
 
 
 @dataclass(frozen=True)
@@ -158,6 +175,8 @@ class Session:
     last_outcome: str | None = None
     _turn: _Turn | None = None
     _quiet_until: float = 0.0
+    # A question asked back waits for a press until then (follow_up "press"); None: not waiting.
+    reply_until: float | None = None
     # Players were paused for the turn (or the conversation) in progress: they play again at its
     # end even if `pause_playback` was turned off meanwhile.
     _paused: bool = False
@@ -195,6 +214,16 @@ class Session:
         turn = self._turn
         return self.state == WAKE and turn is not None and not turn.released
 
+    @property
+    def hearing(self) -> bool:
+        """Whether the turn takes audio now, so the microphone has to be open for it."""
+        return self.collecting or self.state == LISTENING
+
+    @property
+    def awaiting_reply(self) -> bool:
+        """Whether a question Home Assistant asked back waits for a press of the button."""
+        return self.reply_until is not None
+
     def conversation(self, now: float) -> bool:
         """Whether the next turn continues the last conversation."""
         return self.conversation_id is not None and now < self.conversation_until
@@ -224,12 +253,22 @@ class Session:
             return "too_short", self._finish(now, follow_up=False, outcome="cancelled")
         return "sent", self._release(now)
 
+    def toggle(self, now: float) -> tuple[str, list[Effect]]:
+        """A press of the button during a turn: what it did (SEND, REPLY or CANCEL) and the
+        effects. When idle nothing happens here: the caller starts a turn, as `activate`."""
+        if self.collecting or self.state == LISTENING:
+            return SEND, self._release(now)
+        if self.state in (RESPONDING, EXECUTING):
+            return REPLY, self._reply(now)
+        return CANCEL, self.cancel(now)
+
     def heard_by_home_assistant(self, now: float) -> list[Effect]:
         """Home Assistant detected the wake word in the run that was streaming all along: that run
         becomes the turn's run and goes on into speech to text, so no new run is asked for."""
         if self.state != IDLE:
             return []
         self.turns += 1
+        self.reply_until = None
         self._turn = _Turn(self.turns, "home_assistant", run_requested=True, run_started=True)
         effects = self._give_way()
         self._enter(LISTENING, now + self.settings.listen_timeout)
@@ -254,7 +293,8 @@ class Session:
                 return self._fail("unknown", now)
             if not turn.held:
                 self._enter(LISTENING, now + self.settings.listen_timeout)
-                return []
+                # Sent with a press while Home Assistant was starting the run: the end, at once.
+                return self._end_audio(now) if turn.released else []
             self._enter(LISTENING, max(now, turn.since + self.settings.max_hold))
             # Let go while Home Assistant was starting the run: what was kept goes, then the end.
             return self._end_audio(now) if turn.released else []
@@ -316,6 +356,12 @@ class Session:
         """Call when `deadline` has passed."""
         if self.deadline is None or now < self.deadline:
             return []
+        if self.state == IDLE:
+            # The question asked back is no longer waited for (a press still continues the
+            # conversation within its window).
+            self.reply_until = None
+            self.deadline = None
+            return []
         if self.state == WAKE:
             turn = self._turn
             if turn is not None and not turn.run_requested:
@@ -338,6 +384,7 @@ class Session:
 
     def _begin(self, source: str, now: float, held: bool = False) -> list[Effect]:
         self.turns += 1
+        self.reply_until = None
         self._turn = _Turn(self.turns, source, held=held, since=now)
         effects = self._give_way()
         if held:
@@ -355,6 +402,17 @@ class Session:
         if self.settings.ducking:
             effects.append(Duck())
         return effects
+
+    def _reply(self, now: float) -> list[Effect]:
+        """The answer stops, and a new turn listens for the reply in the same conversation, as a
+        follow-up turn does: other programs stay paused and ducked."""
+        turn = self._turn
+        assert turn is not None
+        effects = self._stop(turn, now)
+        self.last_outcome = "done"
+        self.turns += 1
+        self._turn = _Turn(self.turns, "reply", since=now)
+        return [*effects, *self._request_run(now)]
 
     def _request_run(self, now: float) -> list[Effect]:
         turn = self._turn
@@ -427,13 +485,18 @@ class Session:
         effects = self._stop(turn, now)
         self._turn = None
         self._enter(IDLE, None)
-        if follow_up and self.conversation(now):
+        asked_back = follow_up and self.conversation(now)
+        if asked_back and self.settings.follow_up == AUTO:
             # Home Assistant asked a question back: listen again, in the same conversation. The
             # other programs stay ducked and paused, so the new turn does not duck or pause them a
             # second time.
             self.turns += 1
             self._turn = _Turn(self.turns, "follow_up", since=now)
             return [*effects, *self._request_run(now)]
+        if asked_back:
+            # The reply comes with a press of the button.
+            self.reply_until = min(now + self.settings.reply_window, self.conversation_until)
+            self.deadline = self.reply_until
         if self.settings.ducking:
             effects.append(Unduck())
         if self._paused:

@@ -60,7 +60,7 @@ updates** switch there, with `--no-auto-update` when installing, or with
 ```sh
 plasma-assist activate          # listen now (what a remote button does)
 plasma-assist cancel            # stop listening or speaking
-plasma-assist toggle            # listen when idle, else stop (what a press of the button does)
+plasma-assist toggle            # what a press of the button does: listen, send, answer or stop
 plasma-assist mute | unmute     # close or open the microphone
 plasma-assist wake-word on [--mode local|home_assistant] | off
 plasma-assist state             # everything, as JSON
@@ -82,8 +82,9 @@ in [privacy.md](docs/privacy.md).
 **What is playing** pauses while the assistant listens and answers (`pause_playback`, on by
 default): every media player that takes part in MPRIS on the session bus (Couchside's Sendspin
 player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
-again once the answer has been spoken. A player you start, stop or close meanwhile is left as you
-left it, and a follow-up question in the same conversation keeps them paused. Sound that does not
+again once the answer has been spoken. A player you start again or close meanwhile is left as you
+left it (one you stop is played again: some players, Sendspin among them, report a pause as
+stopped), and a follow-up question in the same conversation keeps them paused. Sound that does not
 come from such a player is turned down instead (`ducking`, to `ducking_level`), and the
 assistant's own voice never is. A crash mid-turn is no reason to stay paused: the next start of
 the assistant plays them again.
@@ -97,8 +98,16 @@ speak. Home Assistant's own transcript replaces them when you stop.
 [Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as
 ready-made actions in its settings app. One button can do both:
 
-- **Press** it to start listening; press it again to stop the assistant, whatever it is doing
-  (listening, thinking or speaking). That is the `toggle` command.
+- **Press** it to start listening. Press it again while it listens to send what you said at
+  once, without waiting for the end of speech to be heard. Press it while the answer is spoken
+  (or carried out) to stop it and answer straight away, in the same conversation. A press while
+  Home Assistant thinks, or while an error shows, stops the assistant. That is the `toggle`
+  command; its result says what it did (`activate`, `send`, `reply` or `cancel`). `cancel`
+  always stops.
+- **A question asked back** (Home Assistant wants to know more): once the question has been
+  spoken the assistant stops listening and shows "Press to answer" for `reply_window` (30 s);
+  press the button and answer, in the same conversation. With `follow_up` set to `auto` it
+  listens again by itself instead.
 - **Hold** it to talk: the assistant listens for exactly as long as the button is down, however
   long you pause, and answers when you let go. A brush shorter than 0.3 s sends nothing. A hold
   ends by itself after `max_hold` (30 s), and when the remote's program stops while the button
@@ -109,7 +118,12 @@ of a hold is not lost, the button's `press` action sends `prepare` the moment it
 assistant opens the microphone and keeps what it hears in memory (at most 3 s, never sent unless
 a turn starts); the hold's `activate` with `"mode": "hold"` then starts the turn with that sound
 first, and letting go sends `finish`. A press shorter than `hold_ms` sends `toggle`, which starts
-an ordinary turn with that sound first, or stops the assistant.
+an ordinary turn with that sound first, or sends, answers or stops as above.
+
+The microphone is open only while the assistant takes in what you say (and for the wake word, if
+it is on): it closes while Home Assistant thinks and answers, and the next turn opens it again.
+Some USB microphones in remotes send only silence once their stream has been open for about
+15 seconds, so a turn that reused an old stream would hear nothing.
 
 Written in the remote's config, for the assistant button (`KEY_VOICECOMMAND` on many remotes):
 
@@ -177,6 +191,8 @@ Not yet checked on the television itself:
 - Push-to-talk with the real remote and a real Home Assistant (that it honours `no_vad` for a run
   that starts at speech to text).
 - How the overlay looks and that it never takes focus, under KWin on the real display.
+- A press to send, to answer while the assistant speaks, and to answer a question asked back,
+  with the real remote and its USB microphone (that a reopened microphone hears sound again).
 - Ducking of a playing video, and pausing and playing again the real players (Sendspin,
   Stremio, Chromium, mpv) through MPRIS.
 - The installer, the nightly update and a rollback, run for real.

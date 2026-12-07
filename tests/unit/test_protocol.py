@@ -146,6 +146,7 @@ def test_state_result():
         "partial_transcription": False,
         "last_outcome": None,
         "mode": None,
+        "awaiting_reply": False,
     }
     assert "token" not in json.dumps(result)
     unconfigured = state_result(replace(status, configured=False))

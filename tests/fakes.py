@@ -319,6 +319,7 @@ class RecordingPublisher:
     transcripts: list[tuple[str, bool]] = field(default_factory=list)
     responses: list[str] = field(default_factory=list)
     modes: list[str] = field(default_factory=list)
+    awaiting: list[bool] = field(default_factory=list)
     clock: Any = None
 
     def state(self, state: str) -> None:
@@ -332,6 +333,9 @@ class RecordingPublisher:
 
     def mode(self, mode: str) -> None:
         self.modes.append(mode)
+
+    def awaiting_reply(self, on: bool) -> None:
+        self.awaiting.append(on)
 
     def level(self, value: float) -> None:
         self.levels.append((self.clock() if self.clock else 0.0, value))

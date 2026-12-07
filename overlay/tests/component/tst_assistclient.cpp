@@ -118,9 +118,11 @@ private Q_SLOTS:
         QTRY_VERIFY(model.transcriptFinal());
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("responding")},
                            {QStringLiteral("Streaming"), false},
-                           {QStringLiteral("Mode"), QStringLiteral("listen")}});
+                           {QStringLiteral("Mode"), QStringLiteral("listen")},
+                           {QStringLiteral("AwaitingReply"), true}});
         QTRY_COMPARE(model.state(), QStringLiteral("responding"));
         QCOMPARE(model.mode(), QStringLiteral("listen"));
+        QVERIFY(model.awaitingReply());
         QVERIFY(!model.streaming());
         Q_EMIT m_fake->Response(QStringLiteral("Turned on the lights"));
         QTRY_COMPARE(model.response(), QStringLiteral("Turned on the lights"));
@@ -133,13 +135,17 @@ private Q_SLOTS:
         AssistClient client(QDBusConnection::sessionBus(), &model);
         QTRY_VERIFY(model.connected());
         QSignalSpy spy(&model, &AssistModel::stateChanged);
-        propertiesChanged({{QStringLiteral("State"), 7}, {QStringLiteral("Streaming"), QStringLiteral("yes")}, {QStringLiteral("Mode"), 3}});
+        propertiesChanged({{QStringLiteral("State"), 7},
+                           {QStringLiteral("Streaming"), QStringLiteral("yes")},
+                           {QStringLiteral("Mode"), 3},
+                           {QStringLiteral("AwaitingReply"), QStringLiteral("yes")}});
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("error")}}, QStringLiteral("org.example.Other"));
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("processing")}});
         QTRY_COMPARE(model.state(), QStringLiteral("processing"));
         QCOMPARE(spy.count(), 1);
         QVERIFY(model.streaming());
         QCOMPARE(model.mode(), QStringLiteral("hold"));
+        QVERIFY(!model.awaitingReply());
     }
 
     void serviceThatLeavesBeforeAnswering()

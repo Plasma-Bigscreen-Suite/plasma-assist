@@ -184,6 +184,7 @@ class Status:
     partial_transcription: bool
     last_outcome: str | None = None
     mode: str | None = None
+    awaiting_reply: bool = False
 
 
 def capabilities(status: Status) -> list[str]:
@@ -212,4 +213,5 @@ def state_result(status: Status) -> dict[str, Any]:
         "partial_transcription": status.partial_transcription,
         "last_outcome": status.last_outcome,
         "mode": status.mode,
+        "awaiting_reply": status.awaiting_reply,
     }

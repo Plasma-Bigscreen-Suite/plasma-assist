@@ -26,6 +26,7 @@ void AssistModel::setState(const QString &state)
     const bool wasListening = listening();
     const bool wasDot = dotVisible();
     const bool wasHeld = held();
+    const QString wasPrompt = prompt();
     m_state = next;
     if (next == QLatin1String("wake")) {
         // A new turn: nothing of the last one stays on screen.
@@ -49,6 +50,9 @@ void AssistModel::setState(const QString &state)
     if (wasHeld != held()) {
         Q_EMIT heldChanged();
     }
+    if (wasPrompt != prompt()) {
+        Q_EMIT promptChanged();
+    }
 }
 
 bool AssistModel::held() const
@@ -58,7 +62,35 @@ bool AssistModel::held() const
 
 QString AssistModel::prompt() const
 {
-    return held() ? QStringLiteral("Listening while you hold\u2026") : QString();
+    if (held()) {
+        return QStringLiteral("Listening while you hold\u2026");
+    }
+    return m_awaitingReply && m_state == QLatin1String("idle") ? QStringLiteral("Press to answer") : QString();
+}
+
+void AssistModel::setAwaitingReply(bool awaiting)
+{
+    if (awaiting == m_awaitingReply) {
+        return;
+    }
+    const bool wasVisible = visible();
+    const bool wasDot = dotVisible();
+    const QString wasPrompt = prompt();
+    m_awaitingReply = awaiting;
+    if (awaiting) {
+        // The question stays on the screen; what was said before it goes.
+        setTranscript(QString(), false);
+    }
+    Q_EMIT awaitingReplyChanged();
+    if (wasVisible != visible()) {
+        Q_EMIT visibleChanged();
+    }
+    if (wasDot != dotVisible()) {
+        Q_EMIT dotVisibleChanged();
+    }
+    if (wasPrompt != prompt()) {
+        Q_EMIT promptChanged();
+    }
 }
 
 void AssistModel::setMode(const QString &mode)
@@ -68,10 +100,14 @@ void AssistModel::setMode(const QString &mode)
         return;
     }
     const bool wasHeld = held();
+    const QString wasPrompt = prompt();
     m_mode = next;
     Q_EMIT modeChanged();
     if (wasHeld != held()) {
         Q_EMIT heldChanged();
+    }
+    if (wasPrompt != prompt()) {
+        Q_EMIT promptChanged();
     }
 }
 
@@ -141,6 +177,7 @@ void AssistModel::setConnected(bool connected)
         // The service went away: show nothing rather than a state nobody updates.
         setState(QStringLiteral("idle"));
         setMode(QString());
+        setAwaitingReply(false);
         setStreaming(false);
         setTranscript(QString(), false);
         setResponse(QString());

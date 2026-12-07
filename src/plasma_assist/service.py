@@ -17,6 +17,10 @@ in the unit tests. The rules, from the plan's decisions:
   moment later; it closes again by itself after PREPARE_HOLD. A held turn belongs to the D-Bus
   connection that asked for it: when that connection goes away without `finish` (the remote's
   program stopped), the turn finishes as if it had been sent. Either way it ends after `max_hold`.
+- The microphone is open only while a turn takes audio (or while `prepare` keeps sound, the
+  microphone is tested, or a wake word is listened for): closed while thinking and answering, so
+  a reply or follow-up turn opens it afresh. Some USB microphones send silence once their stream
+  has been open for a while.
 - Other programs give way to a turn (session.py): pausing the media players, ducking, and putting
   both back run one after another in the order the session asked, so a turn that ends while its
   players are still being paused plays them again only after they were paused.
@@ -128,6 +132,7 @@ class Service:
         self._busy = False
         self._published: tuple[str, bool] = ("", False)
         self._published_mode = ""
+        self._published_awaiting = False
         self._streaming = False
         self._tasks: set[asyncio.Task[Any]] = set()
         # Pausing, ducking and putting them back: one at a time, in order.
@@ -266,12 +271,23 @@ class Service:
         return {}
 
     async def _command_toggle(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Idle: the same as activate. Anything else: the same as cancel."""
+        """A press of the button. Idle: the same as activate. Listening: what was heard is sent.
+        Speaking or acting: that stops, and a new turn listens for the reply in the same
+        conversation. Otherwise (thinking, an error): the same as cancel."""
         if self.session.state == session.IDLE:
             await self._command_activate(arguments)
-            return {"action": "activate"}
-        self._apply(self.session.cancel(self.clock()))
-        return {"action": "cancel"}
+            return {"action": session.ACTIVATE}
+        now = self.clock()
+        if self.session.state in (session.RESPONDING, session.EXECUTING):
+            if policy.activation_refusal(self.conditions()) is not None:
+                # No new turn could start: the press only stops the answer.
+                self._apply(self.session.cancel(now))
+                return {"action": session.CANCEL}
+            self._turn_audio = bytearray()
+            self._phrase = None
+        action, effects = self.session.toggle(now)
+        self._apply(effects)
+        return {"action": action}
 
     async def _command_prepare(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """The button went down: open the microphone and keep what it hears, for the turn a hold
@@ -489,6 +505,7 @@ class Service:
             partial_transcription=self._partials_engine() is not None,
             last_outcome=self.session.last_outcome,
             mode=self.session.mode,
+            awaiting_reply=self.session.awaiting_reply,
         )
         return protocol.state_result(status)
 
@@ -629,7 +646,7 @@ class Service:
     def _reconcile(self) -> None:
         state = self.session.state
         conditions = self.conditions()
-        active = state != session.IDLE or self.testing or self._prepared_until is not None
+        active = self.session.hearing or self.testing or self._prepared_until is not None
         wanted = policy.capture_wanted(conditions, active=active)
         if wanted != self.capture.running and self._capturing is None:
             self._capturing = asyncio.create_task(self._set_capture(wanted))
@@ -639,6 +656,11 @@ class Service:
         if mode != self._published_mode:
             self._published_mode = mode
             self.publisher.mode(mode)
+        # Before the state too, so the overlay keeps showing a question asked back as it goes idle.
+        awaiting = self.session.awaiting_reply
+        if awaiting != self._published_awaiting:
+            self._published_awaiting = awaiting
+            self.publisher.awaiting_reply(awaiting)
         if (state, streaming) != self._published:
             if state != self._published[0]:
                 self.publisher.state(state)

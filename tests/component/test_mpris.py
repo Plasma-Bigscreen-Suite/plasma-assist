@@ -1,0 +1,235 @@
+"""The media players adapter against stand-in MPRIS players on the private session bus."""
+
+import asyncio
+import json
+import logging
+
+import pytest
+from dbus_next.aio import MessageBus
+
+from plasma_assist.adapters.mpris import MediaPlayers
+from tests.fake_mpris import PREFIX, serve
+
+
+@pytest.fixture
+async def buses():
+    """Connections opened by a test, closed after it (a closed one takes its names with it)."""
+    opened: list[MessageBus] = []
+    yield opened
+    for bus in opened:
+        bus.disconnect()
+
+
+@pytest.fixture
+async def players(buses, tmp_path):
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    return MediaPlayers(bus, record=tmp_path / "paused.json", timeout=1.0)
+
+
+def warnings(caplog) -> list[str]:
+    """What the adapter warned about (the stand-ins' own errors are logged by asyncio)."""
+    return [r.getMessage() for r in caplog.records if r.name == "plasma_assist.adapters.mpris"]
+
+
+async def player(buses, suffix: str, **state):
+    bus, stand_in = await serve(suffix, **state)
+    buses.append(bus)
+    return bus, stand_in
+
+
+async def test_only_players_that_play_and_can_pause_are_paused(buses, players, tmp_path):
+    film_bus, film = await player(buses, "Sendspin.tv")
+    _, paused = await player(buses, "mpv", status="Paused")
+    _, stopped = await player(buses, "io.github.shreyasajj.StremioTV", status="Stopped")
+    _, stubborn = await player(buses, "chromium.instance42", can_pause=False)
+    other = await MessageBus().connect()
+    buses.append(other)
+    await other.request_name("org.example.NotAPlayer")
+    await players.pause()
+    assert film.called == ["Pause"] and film.status == "Paused"
+    assert paused.called == stopped.called == stubborn.called == []
+    record = json.loads((tmp_path / "paused.json").read_text())
+    assert record == [{"name": PREFIX + "Sendspin.tv", "owner": film_bus.unique_name}]
+    await players.resume()
+    assert film.called == ["Pause", "Play"] and film.status == "Playing"
+    assert paused.called == stopped.called == stubborn.called == []
+    assert not (tmp_path / "paused.json").exists()
+
+
+async def test_pausing_twice_in_one_turn_pauses_once(buses, players):
+    _, film = await player(buses, "Sendspin.tv")
+    await players.pause()
+    film.status = "Playing"  # someone started it again: it is theirs now, not paused a second time
+    await players.pause()
+    assert film.called == ["Pause"]
+
+
+async def test_players_changed_meanwhile_are_left_alone(buses, players):
+    _, restarted = await player(buses, "Sendspin.tv")
+    _, stopped = await player(buses, "mpv")
+    gone_bus, gone = await player(buses, "io.github.shreyasajj.StremioTV")
+    replaced_bus, replaced = await player(buses, "chromium.instance42")
+    kept_bus, kept = await player(buses, "vlc")
+    await players.pause()
+    assert all(p.called == ["Pause"] for p in (restarted, stopped, gone, replaced, kept))
+    restarted.status = "Playing"
+    stopped.status = "Stopped"
+    gone_bus.disconnect()
+    replaced_bus.disconnect()
+    # Another program took the name and is paused there too: not the one that was paused here.
+    _, newcomer = await player(buses, "chromium.instance42", status="Paused")
+    await players.resume()
+    assert restarted.called == stopped.called == ["Pause"]
+    assert newcomer.called == []
+    assert kept.called == ["Pause", "Play"]
+    await players.resume()  # nothing remembered any more
+    assert kept.called == ["Pause", "Play"]
+    assert kept_bus.unique_name != replaced_bus.unique_name
+
+
+async def test_its_own_connection_is_never_paused(buses, tmp_path):
+    bus, own = await serve("plasma_assist")
+    buses.append(bus)
+    _, film = await player(buses, "Sendspin.tv")
+    players = MediaPlayers(bus, record=tmp_path / "paused.json")
+    await players.pause()
+    assert own.called == []
+    assert film.called == ["Pause"]
+
+
+async def test_failures_are_swallowed_and_warned_about_once_a_turn(buses, players, caplog):
+    _, refusing = await player(buses, "mpv")
+    _, hanging = await player(buses, "chromium.instance42")
+    _, film = await player(buses, "Sendspin.tv")
+    refusing.refuse = True
+    hanging.hold = asyncio.Event()
+    players.timeout = 0.2
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await players.pause()
+    assert film.called == ["Pause"]
+    assert refusing.called == hanging.called == ["Pause"]
+    assert len(warnings(caplog)) == 1
+    assert "was not answered" in warnings(caplog)[0] or "refused" in warnings(caplog)[0]
+    # Only the player that was really paused is played again; its refusal is warned about once.
+    film.refuse = True
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await players.resume()
+    assert film.called == ["Pause", "Play"]
+    assert len(warnings(caplog)) == 1  # the same turn: no second warning
+    caplog.clear()
+    film.refuse = False
+    film.status = "Playing"
+    refusing.refuse = False
+    refusing.status = "Stopped"
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await players.pause()  # the next turn warns again when something fails
+    hanging.hold.set()
+    assert film.called == ["Pause", "Play", "Pause"]
+    assert len(warnings(caplog)) == 1
+
+
+async def test_no_bus_is_one_warning_and_no_exception(buses, tmp_path, caplog):
+    bus = await MessageBus().connect()
+    bus.disconnect()
+    players = MediaPlayers(bus, record=tmp_path / "paused.json")
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await players.pause()
+        await players.resume()
+    assert len(warnings(caplog)) == 1
+    assert not (tmp_path / "paused.json").exists()
+
+
+async def test_nothing_remembered_means_no_bus_calls(tmp_path):
+    class NoBus:
+        unique_name = ":1.0"
+
+        async def call(self, message):
+            raise AssertionError(f"{message.member} was called")
+
+    players = MediaPlayers(NoBus(), record=tmp_path / "paused.json")  # type: ignore[arg-type]
+    await players.resume()
+    await players.recover()
+
+
+async def test_players_paused_by_a_service_that_died_are_played_again(buses, tmp_path):
+    record = tmp_path / "plasma-assist" / "paused.json"
+    film_bus, film = await player(buses, "Sendspin.tv")
+    first = await MessageBus().connect()
+    buses.append(first)
+    await MediaPlayers(first, record=record).pause()  # this service "dies" here, before it resumes
+    assert film.called == ["Pause"]
+    assert record.exists()
+    again = await MessageBus().connect()
+    buses.append(again)
+    await MediaPlayers(again, record=record).recover()
+    assert film.called == ["Pause", "Play"]
+    assert not record.exists()
+    await MediaPlayers(again, record=record).recover()  # nothing written down: nothing to do
+    assert film.called == ["Pause", "Play"]
+    assert film_bus.unique_name
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        '{"name": "x"}',
+        '[{"name": "org.example.Other", "owner": ":1.5"}]',
+        '[{"name": "org.mpris.MediaPlayer2.mpv", "owner": "mpv"}]',
+        '[{"name": "org.mpris.MediaPlayer2.mpv"}]',
+        "[3]",
+    ],
+)
+async def test_a_damaged_record_is_ignored(buses, tmp_path, content):
+    _, film = await player(buses, "Sendspin.tv", status="Paused")
+    record = tmp_path / "paused.json"
+    record.write_text(content)
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    await MediaPlayers(bus, record=record).recover()
+    assert film.called == []
+
+
+async def test_recover_in_the_same_run_resumes_what_it_paused(buses, players):
+    _, film = await player(buses, "Sendspin.tv")
+    await players.pause()
+    await players.recover()
+    assert film.called == ["Pause", "Play"]
+
+
+async def test_a_player_that_closes_between_the_list_and_the_pause_is_skipped(buses, tmp_path, caplog):
+    """The bus lists a name whose player closed just after: skipped, without a warning."""
+    from dbus_next import Message, MessageType
+
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, film = await player(buses, "Sendspin.tv")
+
+    class Racing:
+        unique_name = bus.unique_name
+
+        async def call(self, message):
+            reply = await bus.call(message)
+            if message.member != "ListNames":
+                return reply
+            (names,) = reply.body
+            return Message(
+                message_type=MessageType.METHOD_RETURN,
+                reply_serial=reply.reply_serial,
+                signature="as",
+                body=[[*names, PREFIX + "closed"]],
+            )
+
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await MediaPlayers(Racing(), record=tmp_path / "paused.json").pause()  # type: ignore[arg-type]
+    assert film.called == ["Pause"]
+    assert warnings(caplog) == []
+
+
+async def test_nothing_playing_pauses_nothing_and_writes_nothing(buses, players, tmp_path):
+    _, music = await player(buses, "mpv", status="Stopped")
+    await players.pause()
+    await players.resume()
+    assert music.called == []
+    assert not (tmp_path / "paused.json").exists()

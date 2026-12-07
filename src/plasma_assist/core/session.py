@@ -15,6 +15,11 @@ the remote's button is held, with no end-of-speech detection, and `finish` (the 
 ends the audio and lets Home Assistant answer. A held turn asks Home Assistant for its run only
 once it has been held for MIN_HOLD, so a brush of the button sends nothing; one finished sooner is
 cancelled. It ends by itself after `max_hold`, as if `finish` had come.
+
+Other programs give way while a turn listens and answers: media players that play are paused
+first (`pause_playback`), then whatever still sounds is turned down (`ducking`). When the turn
+ends, after its answer was spoken, the sound comes back up and then the players play again. A
+follow-up turn of the same conversation leaves them as they are.
 """
 
 from dataclasses import dataclass, field
@@ -95,6 +100,16 @@ class Unduck:
 
 
 @dataclass(frozen=True)
+class Pause:
+    """Pause the media players that play now, and remember which."""
+
+
+@dataclass(frozen=True)
+class Resume:
+    """Play again the players paused by `Pause` that are still paused."""
+
+
+@dataclass(frozen=True)
 class Caption:
     """What the person said: provisional (a local recogniser's guess) or final (Home Assistant's)."""
 
@@ -109,7 +124,9 @@ class Say:
     text: str
 
 
-Effect = StartRun | EndAudio | CancelRun | Play | StopPlayback | Duck | Unduck | Caption | Say
+Effect = (
+    StartRun | EndAudio | CancelRun | Play | StopPlayback | Duck | Unduck | Pause | Resume | Caption | Say
+)
 
 
 @dataclass
@@ -141,6 +158,9 @@ class Session:
     last_outcome: str | None = None
     _turn: _Turn | None = None
     _quiet_until: float = 0.0
+    # Players were paused for the turn (or the conversation) in progress: they play again at its
+    # end even if `pause_playback` was turned off meanwhile.
+    _paused: bool = False
 
     # Questions.
 
@@ -211,7 +231,7 @@ class Session:
             return []
         self.turns += 1
         self._turn = _Turn(self.turns, "home_assistant", run_requested=True, run_started=True)
-        effects: list[Effect] = [Duck()] if self.settings.ducking else []
+        effects = self._give_way()
         self._enter(LISTENING, now + self.settings.listen_timeout)
         return effects
 
@@ -319,12 +339,22 @@ class Session:
     def _begin(self, source: str, now: float, held: bool = False) -> list[Effect]:
         self.turns += 1
         self._turn = _Turn(self.turns, source, held=held, since=now)
-        effects: list[Effect] = [Duck()] if self.settings.ducking else []
+        effects = self._give_way()
         if held:
             # The audio is kept here until the button has been held for MIN_HOLD.
             self._enter(WAKE, now + MIN_HOLD)
             return effects
         return [*effects, *self._request_run(now)]
+
+    def _give_way(self) -> list[Effect]:
+        """Other programs give way to a new turn: players pause first, then the rest is ducked."""
+        effects: list[Effect] = []
+        if self.settings.pause_playback:
+            self._paused = True
+            effects.append(Pause())
+        if self.settings.ducking:
+            effects.append(Duck())
+        return effects
 
     def _request_run(self, now: float) -> list[Effect]:
         turn = self._turn
@@ -399,10 +429,15 @@ class Session:
         self._enter(IDLE, None)
         if follow_up and self.conversation(now):
             # Home Assistant asked a question back: listen again, in the same conversation. The
-            # other programs stay ducked, so the new turn does not duck them a second time.
+            # other programs stay ducked and paused, so the new turn does not duck or pause them a
+            # second time.
             self.turns += 1
             self._turn = _Turn(self.turns, "follow_up", since=now)
             return [*effects, *self._request_run(now)]
         if self.settings.ducking:
             effects.append(Unduck())
+        if self._paused:
+            # After the volumes are back, so a player plays again at its own volume.
+            self._paused = False
+            effects.append(Resume())
         return effects

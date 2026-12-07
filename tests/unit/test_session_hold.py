@@ -13,6 +13,8 @@ from plasma_assist.core.session import (
     CancelRun,
     Duck,
     EndAudio,
+    Pause,
+    Resume,
     Say,
     Session,
     StartRun,
@@ -25,7 +27,8 @@ STARTED = events.RunStarted(1, "c1")
 
 def held(**settings) -> Session:
     session = Session(Settings(**settings))
-    expected = [Duck()] if session.settings.ducking else []
+    expected = [Pause()] if session.settings.pause_playback else []
+    expected += [Duck()] if session.settings.ducking else []
     assert session.activate("remote", 10.0, "hold") == expected
     return session
 
@@ -59,7 +62,7 @@ def test_a_pause_heard_by_home_assistant_does_not_end_a_held_turn():
 
 def test_a_brush_of_the_button_is_cancelled_and_nothing_is_asked_for():
     session = held()
-    assert session.finish(10.0 + MIN_HOLD - 0.01) == ("too_short", [Unduck()])
+    assert session.finish(10.0 + MIN_HOLD - 0.01) == ("too_short", [Unduck(), Resume()])
     assert session.state == IDLE
     assert session.last_outcome == "cancelled"
     assert session.mode is None
@@ -118,7 +121,7 @@ def test_cancel_still_aborts_a_held_turn():
     session = held()
     session.tick(10.3)
     session.update(STARTED, 10.4)
-    assert session.cancel(11.0) == [CancelRun(1), Unduck()]
+    assert session.cancel(11.0) == [CancelRun(1), Unduck(), Resume()]
     assert session.state == IDLE
     assert session.last_outcome == "cancelled"
 
@@ -131,7 +134,7 @@ def test_activate_while_a_turn_runs_does_not_make_it_held():
 
 
 def test_a_follow_up_after_a_held_turn_listens_as_usual():
-    session = held(ducking=False)
+    session = held(ducking=False, pause_playback=False)
     session.tick(10.3)
     session.update(STARTED, 10.4)
     session.finish(12.0)

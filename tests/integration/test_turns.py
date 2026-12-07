@@ -58,6 +58,38 @@ async def test_full_turn_from_activate_to_idle(harness):
     assert await harness.stop() == 0
 
 
+async def test_players_pause_for_the_turn_and_play_again_after_the_spoken_answer(harness):
+    from tests.fake_mpris import serve
+
+    url = await harness.home_assistant(vad_bytes=32000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    harness.env["STUB_PLAY_SECONDS"] = "0.5"
+    film_bus, film = await serve("Sendspin.integration")
+    idle_bus, idle = await serve("mpv", status="Paused")
+    try:
+        await harness.start()
+        assert film.called == []  # nothing was paused by an earlier run: nothing to play again
+        await harness.command("activate")
+        await harness.states_until_idle()
+        for _ in range(100):
+            if film.called == ["Pause", "Play"]:
+                break
+            await asyncio.sleep(0.1)
+        assert film.called == ["Pause", "Play"]
+        assert film.status == "Playing"
+        assert idle.called == []
+        (play,) = harness.stubs("pw-play")
+        assert play["size"] == len(TTS_BODY)  # the mp3 answer, spoken while the film was paused
+        (paused_at, played_at) = (at for _, at in film.calls)
+        assert paused_at < play["at"]
+        assert played_at >= play["at"] + 0.5  # only once the answer was spoken to its end
+        assert await harness.stop() == 0
+    finally:
+        film_bus.disconnect()
+        idle_bus.disconnect()
+
+
 async def test_wake_word_turn_with_pre_roll(harness):
     pytest.importorskip("pymicro_wakeword")
     from plasma_assist.adapters.recognisers import MicroWakeWord

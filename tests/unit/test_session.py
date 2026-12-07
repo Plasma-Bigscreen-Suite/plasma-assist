@@ -21,7 +21,9 @@ from plasma_assist.core.session import (
     Caption,
     Duck,
     EndAudio,
+    Pause,
     Play,
+    Resume,
     Say,
     Session,
     StartRun,
@@ -44,7 +46,7 @@ def listening(**settings) -> Session:
 
 def test_a_whole_turn_with_speech():
     session = Session(Settings())
-    assert session.activate("remote", 0) == [Duck(), StartRun(1, None)]
+    assert session.activate("remote", 0) == [Pause(), Duck(), StartRun(1, None)]
     assert (session.state, session.turn, session.deadline) == (WAKE, 1, START_TIMEOUT)
     assert not session.streaming
     assert session.update(STARTED, 0.2) == []
@@ -72,14 +74,14 @@ def test_a_whole_turn_with_speech():
     assert session.state == EXECUTING
     assert session.deadline == pytest.approx(3.0 + READ_BASE + 0.05 * 4)
     assert session.tick(4.0) == []
-    assert session.tick(session.deadline) == [Unduck()]
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
     assert (session.state, session.turn) == (IDLE, None)
     assert not session.accepts_wake_word(3.0 + SPEECH_QUIET - 0.01)
     assert session.accepts_wake_word(3.0 + SPEECH_QUIET)
 
 
 def test_a_question_answered_without_speech_settles_on_run_end():
-    session = listening(tts=False, ducking=False)
+    session = listening(tts=False, ducking=False, pause_playback=False)
     assert session.update(events.Transcript("how warm is it"), 1) == [
         EndAudio(1),
         Caption("how warm is it", True),
@@ -109,7 +111,7 @@ def test_response_delta_outside_a_turn_or_in_the_wrong_state():
 
 
 def test_activate_twice_starts_one_run():
-    session = Session(Settings(ducking=False))
+    session = Session(Settings(ducking=False, pause_playback=False))
     assert session.activate("remote", 0) == [StartRun(1, None)]
     assert session.activate("remote", 0.1) == []
     session.update(STARTED, 0.2)
@@ -119,7 +121,7 @@ def test_activate_twice_starts_one_run():
 
 
 def test_run_start_without_a_handler_fails():
-    session = Session(Settings(ducking=False))
+    session = Session(Settings(ducking=False, pause_playback=False))
     session.activate("remote", 0)
     assert session.update(events.RunStarted(None, None), 1) == [
         CancelRun(1),
@@ -129,7 +131,7 @@ def test_run_start_without_a_handler_fails():
 
 
 def test_wake_times_out():
-    session = Session(Settings(ducking=False))
+    session = Session(Settings(ducking=False, pause_playback=False))
     session.activate("remote", 0)
     assert session.tick(START_TIMEOUT - 0.1) == []
     assert session.tick(START_TIMEOUT) == [CancelRun(1), Say("Home Assistant took too long.")]
@@ -140,7 +142,7 @@ def test_wake_times_out():
 
 
 def test_listening_times_out_into_processing_then_processing_times_out():
-    session = listening(listen_timeout=5, response_timeout=10, ducking=False)
+    session = listening(listen_timeout=5, response_timeout=10, ducking=False, pause_playback=False)
     assert session.tick(5.1) == [EndAudio(1)]
     assert session.state == PROCESSING
     assert session.update(events.SpeechEnded(), 5.2) == []
@@ -148,13 +150,13 @@ def test_listening_times_out_into_processing_then_processing_times_out():
 
 
 def test_answer_whose_run_never_ends_times_out():
-    session = listening(response_timeout=10, ducking=False)
+    session = listening(response_timeout=10, ducking=False, pause_playback=False)
     session.update(ANSWER, 1)
     assert session.tick(11) == [CancelRun(1), Say("Home Assistant took too long.")]
 
 
 def test_an_error_event_and_the_run_end_after_it():
-    session = listening(ducking=False)
+    session = listening(ducking=False, pause_playback=False)
     failed = events.Failed("stt-no-text-recognized", "No text recognized")
     assert session.update(failed, 1) == [CancelRun(1), Say("I didn't catch that.")]
     assert session.update(events.RunEnded(), 1.1) == []
@@ -162,7 +164,7 @@ def test_an_error_event_and_the_run_end_after_it():
 
 
 def test_run_end_before_an_answer_is_an_error():
-    session = listening(ducking=False)
+    session = listening(ducking=False, pause_playback=False)
     assert session.update(events.RunEnded(), 1) == [Say(events.DEFAULT_MESSAGE)]
 
 
@@ -182,7 +184,7 @@ def test_cancel_from_every_state():
             session.update(step, 0.5)
         effects = session.cancel(1)
         assert effects[0] == CancelRun(1)
-        assert effects[-1] == Unduck()
+        assert effects[-2:] == [Unduck(), Resume()]
         assert session.state == IDLE
     assert StopPlayback() in effects
 
@@ -192,13 +194,13 @@ def test_cancel_after_the_run_ended_while_speaking():
     session.update(DONE, 1)
     session.update(events.SpeechReady("/x"), 1)
     session.update(events.RunEnded(), 1)
-    assert session.cancel(2) == [StopPlayback(), Unduck()]
+    assert session.cancel(2) == [StopPlayback(), Unduck(), Resume()]
 
 
 def test_cancel_in_error_state():
     session = listening()
     session.update(events.Failed("timeout", ""), 1)
-    assert session.cancel(2) == [Unduck()]
+    assert session.cancel(2) == [Unduck(), Resume()]
 
 
 def test_follow_up_listens_again_in_the_same_conversation():
@@ -210,14 +212,14 @@ def test_follow_up_listens_again_in_the_same_conversation():
     session.update(events.RunStarted(2, "c1"), 6)
     session.update(events.IntentDone("Done", True, "c1", False), 7)
     session.update(events.RunEnded(), 7)
-    assert session.tick(session.deadline) == [Unduck()]
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
 
 
 def test_follow_up_needs_a_conversation_window():
     session = listening(tts=False, conversation_window=0)
     session.update(events.IntentDone("Which room?", False, "c1", True), 1)
     session.update(events.RunEnded(), 1)
-    assert session.tick(session.deadline) == [Unduck()]
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
 
 
 def test_the_next_activation_continues_the_conversation_within_the_window():
@@ -234,13 +236,13 @@ def test_the_next_activation_continues_the_conversation_within_the_window():
 def test_home_assistant_wake_word_turn_uses_the_streaming_run():
     session = Session()
     assert session.update(STARTED, 0) == []  # the wake word run starting is not a turn
-    assert session.heard_by_home_assistant(1) == [Duck()]
+    assert session.heard_by_home_assistant(1) == [Pause(), Duck()]
     assert (session.state, session.streaming) == (LISTENING, True)
     assert session.heard_by_home_assistant(1.1) == []
     assert session.update(events.WakeWordDetected("Okay Nabu"), 1.1) == []
     assert session.update(events.SpeechEnded(), 2) == [EndAudio(1)]
-    assert session.cancel(3) == [CancelRun(1), Unduck()]
-    assert Session(Settings(ducking=False)).heard_by_home_assistant(0) == []
+    assert session.cancel(3) == [CancelRun(1), Unduck(), Resume()]
+    assert Session(Settings(ducking=False, pause_playback=False)).heard_by_home_assistant(0) == []
 
 
 def test_captions_only_while_listening():
@@ -259,7 +261,7 @@ def test_speech_that_never_finishes_is_stopped():
     session.update(events.SpeechReady("/x"), 1)
     session.update(events.RunEnded(), 1)
     assert session.tick(1 + PLAYBACK_MAX - 0.1) == []
-    assert session.tick(1 + PLAYBACK_MAX) == [StopPlayback(), Unduck()]
+    assert session.tick(1 + PLAYBACK_MAX) == [StopPlayback(), Unduck(), Resume()]
     assert session.state == IDLE
 
 

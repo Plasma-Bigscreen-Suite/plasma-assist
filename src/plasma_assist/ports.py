@@ -137,6 +137,9 @@ class Publisher(Protocol):
     def mode(self, mode: str) -> None:
         """How the turn listens: "listen", "hold", or "" when idle."""
 
+    def awaiting_reply(self, on: bool) -> None:
+        """A question asked back waits for a press of the button (or no longer does)."""
+
     def level(self, value: float) -> None: ...
 
     def transcript(self, text: str, final: bool) -> None: ...

@@ -56,6 +56,7 @@ class AssistObject(ServiceInterface):
         self._state = "idle"
         self._streaming = False
         self._mode = ""
+        self._awaiting = False
 
     # The interface.
 
@@ -99,6 +100,10 @@ class AssistObject(ServiceInterface):
     def Mode(self) -> "s":
         return self._mode
 
+    @dbus_property(access=PropertyAccess.READ)
+    def AwaitingReply(self) -> "b":
+        return self._awaiting
+
     # The service's Publisher.
 
     def state(self, state: str) -> None:
@@ -119,6 +124,11 @@ class AssistObject(ServiceInterface):
         if mode != self._mode:
             self._mode = mode
             self.emit_properties_changed({"Mode": mode})
+
+    def awaiting_reply(self, on: bool) -> None:
+        if on != self._awaiting:
+            self._awaiting = on
+            self.emit_properties_changed({"AwaitingReply": on})
 
     def level(self, value: float) -> None:
         self.Level(min(1.0, max(0.0, value)))

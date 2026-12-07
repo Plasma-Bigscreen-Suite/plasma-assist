@@ -230,6 +230,24 @@ async def test_mode_property(service, watcher):
     assert heard == [{"Mode": "hold"}, {"Mode": ""}]
 
 
+async def test_awaiting_reply_property(service, watcher):
+    assist = watcher.get_interface(NAME)
+    properties = watcher.get_interface("org.freedesktop.DBus.Properties")
+    heard = []
+    properties.on_properties_changed(
+        lambda interface, changed, invalidated: heard.append({k: v.value for k, v in changed.items()})
+    )
+    assert await assist.get_awaiting_reply() is False
+    await asyncio.sleep(0.05)
+    service.awaiting_reply(True)
+    service.awaiting_reply(True)
+    assert await assist.get_awaiting_reply() is True
+    service.awaiting_reply(False)
+    await until(lambda: len(heard) >= 2)
+    await asyncio.sleep(0.05)
+    assert heard == [{"AwaitingReply": True}, {"AwaitingReply": False}]
+
+
 async def test_each_call_knows_its_caller_and_closed_connections_are_reported():
     bus = await MessageBus().connect()
     seen: list[str | None] = []

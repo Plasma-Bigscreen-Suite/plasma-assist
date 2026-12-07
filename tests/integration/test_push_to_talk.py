@@ -122,10 +122,43 @@ async def test_a_press_toggles(harness):
     remote = await Remote.connect()
     try:
         assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "activate"}
-        await harness.until(lambda state: state["state"] != "idle", what="a turn")
+        await harness.until(lambda state: state["state"] == "listening", what="a turn")
+        # Pressed again while it listens: what was heard is sent.
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "send"}
+        await harness.until(lambda state: state["state"] == "processing", what="thinking")
+        # And again while Home Assistant thinks: cancelled.
         assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "cancel"}
     finally:
         remote.close()
     state = await harness.until(lambda state: state["state"] == "idle", what="idle")
     assert state["last_outcome"] == "cancelled"
+    assert await harness.stop() == 0
+
+
+async def test_a_question_asked_back_is_answered_with_a_second_press(harness):
+    url = await harness.home_assistant(vad_bytes=16000, continue_conversation=True, answer="Which room?")
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    await harness.start()
+    remote = await Remote.connect()
+    try:
+        await remote.execute("prepare")
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "activate"}
+        state = await harness.until(lambda state: state["awaiting_reply"], what="the question asked back")
+        assert (state["state"], state["conversation"]) == ("idle", True)
+        # The microphone was closed after the first command, and only that once.
+        assert len(harness.stubs("pw-record")) == 1
+        await remote.execute("prepare")
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "activate"}
+        await harness.until(
+            lambda state: len(harness.fake()["runs"]) == 2 and state["awaiting_reply"], what="the reply"
+        )
+    finally:
+        remote.close()
+    first, second = harness.fake()["runs"]
+    assert "conversation_id" not in first
+    assert second["conversation_id"] == f"01conversation{first['id']}"
+    # A fresh microphone for the reply: a second recording, from the start of what it hears.
+    assert len(harness.stubs("pw-record")) == 2
+    assert harness.run_audio(second["id"])[:16000] == pcm("command.wav")[:16000]
     assert await harness.stop() == 0

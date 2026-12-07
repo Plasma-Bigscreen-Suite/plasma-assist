@@ -71,7 +71,7 @@ gives way when it would leave the rows too little room.
 | Home Assistant | Address, Access token (typed, never shown), Test connection, Voice assistant (`pipeline`), Speak answers (`tts`), Forget Home Assistant |
 | Wake word | Wake word (off, on this TV, Home Assistant: `wake_word_enabled` and `wake_word_mode`), Phrase (`wake_word_model`), Sound before the wake word (`wake_word_lead_ms`), Sound kept while waiting (`preroll_ms`) |
 | Microphone | Mute the microphone (`muted`), Device (`microphone`), Test microphone (hold OK), Try it now |
-| Listening | Assistant button (what pressing and holding the remote's button do), Wait for speech (`listen_timeout`), Longest hold (`max_hold`), Wait for the answer (`response_timeout`), Follow-up time (`conversation_window`), Turn other sound down (`ducking`), Turned down to (`ducking_level`), Pause what is playing (`pause_playback`) |
+| Listening | Assistant button (what pressing and holding the remote's button do), Wait for speech (`listen_timeout`), Longest hold (`max_hold`), Wait for the answer (`response_timeout`), Follow-up time (`conversation_window`), Turn other sound down (`ducking`), Turned down to (`ducking_level`), Pause what is playing (`pause_playback`), Answering a question (`follow_up`), Time to answer (`reply_window`) |
 | Look | Colours (`colors`: a palette, or typed), Glow strength (`intensity`), Text size (`text_scale`), Motion (`motion`), Edge margin (`overscan`), Live captions (`captions`), with a preview |
 | Updates and reset | Installed version, Waiting to be installed (and why), Last check (when, and what came of it), Automatic updates (the nightly timer, through systemd), Update now, Reset all settings |
 
@@ -104,6 +104,8 @@ A unit test compares this table with the code and fails when they differ.
 | `max_hold` | `30.0` | a number from 5 to 60 | Seconds a turn listens while the remote's assistant button is held (push-to-talk); held longer, what was heard is sent and answered as if the button had been let go. |
 | `response_timeout` | `30.0` | a number from 5 to 120 | Seconds to wait for each step of Home Assistant's answer. |
 | `conversation_window` | `300.0` | a number from 0 to 900 | Seconds after an answer during which the next question continues the same conversation; 0 starts a new one every time. |
+| `follow_up` | `"press"` | one of: press, auto | When Home Assistant asks a question back: `press` ends the turn once the answer has been spoken and shows "Press to answer"; the next press of the button answers, in the same conversation. `auto` listens again by itself at once. |
+| `reply_window` | `30.0` | a number from 5 to 300 | Seconds "Press to answer" stays on screen after a question asked back (`follow_up` `press`); never longer than `conversation_window`. A later press within the conversation window still answers. |
 | `pipeline` | `null` | text of 1 to 128 characters, or null | The id of the Home Assistant voice assistant (pipeline) to use; null uses the preferred one. |
 | `tts` | `true` | true or false | Speak the answer. Off: the answer is only shown. |
 | `microphone` | `null` | text of 1 to 256 characters, or null | The PipeWire node name of the microphone; null uses the default input. |

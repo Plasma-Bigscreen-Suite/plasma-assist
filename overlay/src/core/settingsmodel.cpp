@@ -49,7 +49,7 @@ const RowSpec Rows[] = {
     {2, "microphone", "Device", "choice", "Which microphone the assistant listens with"},
     {2, "test_microphone", "Test microphone", "hold", "Hold OK and speak; nothing is recorded or sent anywhere"},
     {2, "try", "Try it now", "action", "Listens now, as the assistant button of the remote does"},
-    {3, "remote_button", "Assistant button", "info", "Press: listen, or stop. Hold to talk: it listens until you let go"},
+    {3, "remote_button", "Assistant button", "info", "Press: listen; again: send, or answer while it speaks. Hold to talk: it listens until you let go"},
     {3, "listen_timeout", "Wait for speech", "number", "How long to wait for you to start and finish speaking"},
     {3, "max_hold", "Longest hold", "number", "Holding the button longer sends what was heard and answers"},
     {3, "response_timeout", "Wait for the answer", "number", "How long to wait for each step of the answer"},
@@ -57,6 +57,8 @@ const RowSpec Rows[] = {
     {3, "ducking", "Turn other sound down", "switch", "Lowers other programs while the assistant listens and speaks"},
     {3, "ducking_level", "Turned down to", "number", "The volume other programs are turned down to"},
     {3, "pause_playback", "Pause what is playing", "switch", "While I listen and answer; it plays again once the answer has been spoken"},
+    {3, "follow_up", "Answering a question", "choice", "When Home Assistant asks something back"},
+    {3, "reply_window", "Time to answer", "number", "How long Press to answer stays on the screen"},
     {4, "colors", "Colours", "choice", "The glow along the screen edges"},
     {4, "intensity", "Glow strength", "number", "How bright the glow is"},
     {4, "text_scale", "Text size", "number", "Captions and answers"},
@@ -91,6 +93,7 @@ const NumberSpec Numbers[] = {
     {"max_hold", 5, 60, 5, false, Unit::WholeSeconds},
     {"response_timeout", 5, 120, 5, false, Unit::WholeSeconds},
     {"conversation_window", 0, 900, 15, false, Unit::Duration},
+    {"reply_window", 5, 300, 5, false, Unit::Duration},
     {"ducking_level", 0, 1, 0.05, false, Unit::Percent},
     {"intensity", 0, 1, 0.05, false, Unit::Percent},
     {"text_scale", 0.5, 2, 0.05, false, Unit::Percent},
@@ -286,6 +289,8 @@ QList<SettingsModel::Choice> SettingsModel::choicesFor(const QString &key) const
         list = {{u"Off"_s, u"off"_s}, {u"On this TV"_s, u"local"_s}, {u"Home Assistant (streams all sound)"_s, u"home_assistant"_s}};
     } else if (key == QLatin1String("wake_word_model")) {
         list = {{u"Okay Nabu"_s, u"okay_nabu"_s}, {u"Hey Jarvis"_s, u"hey_jarvis"_s}, {u"Hey Mycroft"_s, u"hey_mycroft"_s}, {u"Alexa"_s, u"alexa"_s}};
+    } else if (key == QLatin1String("follow_up")) {
+        list = {{u"Press the button to answer"_s, u"press"_s}, {u"Listen again by itself"_s, u"auto"_s}};
     } else if (key == QLatin1String("motion")) {
         list = {{u"Full"_s, u"full"_s}, {u"Reduced"_s, u"reduced"_s}, {u"None"_s, u"none"_s}};
     } else if (key == QLatin1String("colors")) {

@@ -70,6 +70,11 @@ void AssistClient::apply(const QVariantMap &properties)
     if (mode.typeId() == QMetaType::QString) {
         m_model->setMode(mode.toString());
     }
+    // Before State too, so a question asked back stays on the screen as the turn goes idle.
+    const QVariant awaiting = properties.value(QStringLiteral("AwaitingReply"));
+    if (awaiting.typeId() == QMetaType::Bool) {
+        m_model->setAwaitingReply(awaiting.toBool());
+    }
     const QVariant state = properties.value(QStringLiteral("State"));
     if (state.typeId() == QMetaType::QString) {
         m_model->setState(state.toString());

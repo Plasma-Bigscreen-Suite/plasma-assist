@@ -20,13 +20,15 @@ class AssistModel : public QObject
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(QString mode READ mode NOTIFY modeChanged)
     Q_PROPERTY(bool held READ held NOTIFY heldChanged)
-    Q_PROPERTY(QString prompt READ prompt NOTIFY heldChanged)
+    Q_PROPERTY(QString prompt READ prompt NOTIFY promptChanged)
+    Q_PROPERTY(bool awaitingReply READ awaitingReply NOTIFY awaitingReplyChanged)
 
 public:
     explicit AssistModel(QObject *parent = nullptr);
 
     QString state() const { return m_state; }
-    bool visible() const { return m_state != QLatin1String("idle"); }
+    // Shown during a turn, and while a question asked back waits for a press.
+    bool visible() const { return m_state != QLatin1String("idle") || m_awaitingReply; }
     bool listening() const { return m_state == QLatin1String("listening"); }
     qreal level() const { return m_level; }
     // How strongly the edge glows: with the voice while listening, steady while answering.
@@ -42,8 +44,10 @@ public:
     QString mode() const { return m_mode; }
     // Push-to-talk, and still taking audio: the button is held.
     bool held() const;
-    // What the screen says while the button is held, before any words are heard.
+    // What the screen says while the button is held, before any words are heard, or while a
+    // question asked back waits for a press.
     QString prompt() const;
+    bool awaitingReply() const { return m_awaitingReply; }
 
 public Q_SLOTS:
     void setState(const QString &state);
@@ -53,6 +57,7 @@ public Q_SLOTS:
     void setStreaming(bool streaming);
     void setConnected(bool connected);
     void setMode(const QString &mode);
+    void setAwaitingReply(bool awaiting);
 
 Q_SIGNALS:
     void stateChanged();
@@ -67,6 +72,8 @@ Q_SIGNALS:
     void connectedChanged();
     void modeChanged();
     void heldChanged();
+    void promptChanged();
+    void awaitingReplyChanged();
 
 private:
     QString m_state = QStringLiteral("idle");
@@ -77,4 +84,5 @@ private:
     bool m_streaming = false;
     bool m_connected = false;
     QString m_mode;
+    bool m_awaitingReply = false;
 };

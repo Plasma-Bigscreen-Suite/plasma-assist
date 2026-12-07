@@ -108,6 +108,31 @@ private Q_SLOTS:
         QTRY_COMPARE(moving.item("holdPrompt")->opacity(), 1.0);
     }
 
+    void aQuestionAskedBackSaysThatAPressAnswersIt()
+    {
+        Appearance still;
+        still.motion = QStringLiteral("none");
+        Fixture f(still);
+        f.views.follow(QSize(1920, 1080));
+        f.model.setState(QStringLiteral("responding"));
+        f.model.setTranscript(QStringLiteral("turn on the light"), true);
+        f.model.setResponse(QStringLiteral("Which room?"));
+        f.model.setAwaitingReply(true);
+        f.model.setState(QStringLiteral("idle"));
+        QVERIFY(f.views.main().isVisible());
+        QQuickItem *prompt = f.item("holdPrompt");
+        QQuickItem *response = f.item("response");
+        QVERIFY(prompt->isVisible());
+        QCOMPARE(prompt->property("text").toString(), QStringLiteral("Press to answer"));
+        QVERIFY(response->isVisible());
+        QVERIFY(!f.item("captions")->isVisible());
+        // Above the question, not over it.
+        QVERIFY(prompt->y() + prompt->height() <= response->y());
+        f.model.setAwaitingReply(false);
+        QVERIFY(!prompt->isVisible());
+        QVERIFY(!f.views.main().isVisible());
+    }
+
     void provisionalCaptionsAreItalic()
     {
         Fixture f;

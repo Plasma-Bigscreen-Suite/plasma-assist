@@ -18,7 +18,7 @@ async def world(settings: Settings | None = None, **kwargs) -> World:
     return w
 
 
-async def test_toggle_starts_a_turn_when_idle_and_cancels_one_otherwise():
+async def test_toggle_starts_a_turn_when_idle_and_sends_it_while_listening():
     w = await world()
     reply = await w.execute("toggle", source="remote")
     assert reply["result"] == {"action": "activate"}
@@ -28,10 +28,10 @@ async def test_toggle_starts_a_turn_when_idle_and_cancels_one_otherwise():
     w.ha.runs[0].emit("run-start", STARTED)
     await settle()
     reply = await w.execute("toggle")
-    assert reply["result"] == {"action": "cancel"}
-    assert w.state == "idle"
-    assert w.service.session.last_outcome == "cancelled"
-    assert w.ha.runs[0].cancelled
+    assert reply["result"] == {"action": "send"}
+    assert w.state == "processing"
+    assert w.ha.runs[0].ended == 1
+    assert not w.ha.runs[0].cancelled
 
 
 async def test_toggle_is_refused_like_activate():
@@ -69,7 +69,7 @@ async def test_a_hold_streams_until_finish_without_end_of_speech():
     assert reply["result"] == {"finished": "sent"}
     assert run.ended == 1
     assert w.state == "processing"
-    await w.audio(b"\x04\x00")
+    assert not w.capture.running  # nothing more is heard
     assert run.audio == [FIRST, SECOND, THIRD]
 
 
@@ -102,7 +102,7 @@ async def test_let_go_before_home_assistant_started_the_run():
     await w.clock.advance(MIN_HOLD)
     await w.audio(SECOND)
     assert (await w.execute("finish"))["result"] == {"finished": "sent"}
-    await w.audio(THIRD)  # after the button was let go: not part of the command
+    assert not w.capture.running  # let go: nothing more is heard
     (run,) = w.ha.runs
     run.emit("run-start", STARTED)
     await settle()

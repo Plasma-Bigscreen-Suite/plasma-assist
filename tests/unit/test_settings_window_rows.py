@@ -41,3 +41,5 @@ def test_choices_are_the_files_values():
         assert f'u"{name}"_s' in SOURCE
     for name in settings.WAKE_WORD_MODES:
         assert f'u"{name}"_s' in SOURCE
+    for name in settings.FOLLOW_UP:
+        assert f'u"{name}"_s' in SOURCE

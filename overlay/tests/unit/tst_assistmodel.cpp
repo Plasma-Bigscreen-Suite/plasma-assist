@@ -89,6 +89,52 @@ private Q_SLOTS:
         QVERIFY(!model.held());
     }
 
+    void aQuestionAskedBackWaitsForAPress()
+    {
+        AssistModel model;
+        model.setState(QStringLiteral("responding"));
+        model.setTranscript(QStringLiteral("turn on the light"), true);
+        model.setResponse(QStringLiteral("Which room?"));
+        QSignalSpy awaiting(&model, &AssistModel::awaitingReplyChanged);
+        QSignalSpy prompt(&model, &AssistModel::promptChanged);
+        QSignalSpy visible(&model, &AssistModel::visibleChanged);
+        QVERIFY(!model.awaitingReply());
+        model.setAwaitingReply(true);
+        model.setAwaitingReply(true);
+        QVERIFY(model.awaitingReply());
+        QCOMPARE(awaiting.count(), 1);
+        QCOMPARE(model.transcript(), QString());
+        QCOMPARE(model.prompt(), QString()); // still answering
+        QCOMPARE(prompt.count(), 0);
+        model.setState(QStringLiteral("idle"));
+        QVERIFY(model.visible());
+        QCOMPARE(visible.count(), 0);
+        QCOMPARE(model.prompt(), QStringLiteral("Press to answer"));
+        QCOMPARE(prompt.count(), 1);
+        QCOMPARE(model.response(), QStringLiteral("Which room?"));
+        model.setAwaitingReply(false); // the time to answer is over
+        QVERIFY(!model.visible());
+        QCOMPARE(visible.count(), 1);
+        QCOMPARE(model.prompt(), QString());
+        QCOMPARE(prompt.count(), 2);
+        // Waiting while idle shows the surface, and the microphone dot gives way to it.
+        model.setStreaming(true);
+        QVERIFY(model.dotVisible());
+        QSignalSpy dot(&model, &AssistModel::dotVisibleChanged);
+        model.setAwaitingReply(true);
+        QVERIFY(model.visible());
+        QVERIFY(!model.dotVisible());
+        QCOMPARE(dot.count(), 1);
+        QCOMPARE(visible.count(), 2);
+        // A new turn: the wait is over and nothing of the last one stays.
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(model.prompt(), QString());
+        QCOMPARE(prompt.count(), 4);
+        model.setConnected(true);
+        model.setConnected(false);
+        QVERIFY(!model.awaitingReply());
+    }
+
     void sameStateTwiceNotifiesOnce()
     {
         AssistModel model;

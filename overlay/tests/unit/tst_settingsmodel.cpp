@@ -31,6 +31,8 @@ QJsonObject defaults()
         {u"max_hold"_s, 30.0},
         {u"response_timeout"_s, 30.0},
         {u"conversation_window"_s, 300.0},
+        {u"follow_up"_s, u"press"_s},
+        {u"reply_window"_s, 30.0},
         {u"pipeline"_s, QJsonValue::Null},
         {u"tts"_s, true},
         {u"microphone"_s, QJsonValue::Null},
@@ -186,7 +188,7 @@ private Q_SLOTS:
     void everyRowIsInTheLayout()
     {
         const QList<QVariantMap> rows = SettingsModel::layout();
-        QCOMPARE(rows.size(), 34);
+        QCOMPARE(rows.size(), 36);
         SettingsModel model;
         QCOMPARE(model.sections().size(), 6);
         for (const QVariant &section : model.sections()) {
@@ -372,6 +374,7 @@ private Q_SLOTS:
         QTest::newRow("minutes") << 3 << 4 << "conversation_window" << 300.0 << "5 min";
         QTest::newRow("under a minute") << 3 << 4 << "conversation_window" << 45.0 << "45 s";
         QTest::newRow("minutes and seconds") << 3 << 4 << "conversation_window" << 75.0 << "1 min 15 s";
+        QTest::newRow("time to answer") << 3 << 9 << "reply_window" << 30.0 << "30 s";
     }
 
     void numbersAreShownInTheirUnits()
@@ -384,6 +387,14 @@ private Q_SLOTS:
         Harness h(snapshot({{key, number}}));
         h.go(section, row);
         QCOMPARE(h.value(), shown);
+    }
+
+    void aQuestionAskedBackIsAnsweredWithAPressByDefault()
+    {
+        Harness h;
+        h.go(3, 8);
+        QCOMPARE(h.row().value(u"label"_s).toString(), u"Answering a question"_s);
+        QCOMPARE(h.value(), u"Press the button to answer"_s);
     }
 
     void theAssistantButtonIsExplainedAndTheLongestHoldSteps()

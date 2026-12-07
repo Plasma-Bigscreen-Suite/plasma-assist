@@ -103,6 +103,18 @@ async def test_microphone_present(stubs):
     assert not await microphone_present("alsa_input.missing")
 
 
+async def test_a_chosen_microphone_is_found_by_its_name(stubs):
+    # The real wpctl inspects an id or @DEFAULT_AUDIO_SOURCE@ only: it refuses a node name, so a
+    # chosen microphone is looked up among the sources instead.
+    source = {"media.class": "Audio/Source", "node.name": "alsa_input.usb", "node.description": "USB"}
+    sink = {"media.class": "Audio/Sink", "node.name": "alsa_output.hdmi"}
+    stubs.state(nodes=[{"id": 62, "props": source}, {"id": 59, "props": sink}])
+    assert await microphone_present("alsa_input.usb")
+    assert not await microphone_present("alsa_output.hdmi")
+    assert not await microphone_present("alsa_input.unplugged")
+    assert stubs.calls("wpctl") == []
+
+
 async def test_tool_missing_or_hanging(stubs, tmp_path):
     assert await tool("/nonexistent/tool") == (127, "")
     assert await tool("sleep", "5", limit=0.1) == (124, "")

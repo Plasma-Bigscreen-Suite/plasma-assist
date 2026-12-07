@@ -117,5 +117,5 @@ A unit test compares this table with the code and fails when they differ.
 | `wake_word_lead_ms` | `200` | a whole number from 0 to 1000 | How much audio from just before the wake word is sent, so a command said in the same breath keeps its first sound. |
 | `ducking` | `true` | true or false | Turn other programs' sound down while the assistant listens and speaks. |
 | `ducking_level` | `0.3` | a number from 0 to 1 | The volume other programs are turned down to, as a share of their volume. |
-| `pause_playback` | `true` | true or false | Pause what is playing (media players that take part in MPRIS, such as a film, music or a video in the browser) while the assistant listens and answers, and play it again once the answer has been spoken. A player you start again or close meanwhile is left as you left it. |
+| `pause_playback` | `true` | true or false | Pause what is playing (media players that take part in MPRIS, such as a film, music or a video in the browser) while the assistant listens and answers, and play it again once the answer has been spoken. A player you start again or close meanwhile is left as you left it. A question asked back keeps them paused until the exchange is over. |
 <!-- end of settings table -->

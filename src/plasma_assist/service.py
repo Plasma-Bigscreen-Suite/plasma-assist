@@ -339,8 +339,9 @@ class Service:
     async def _command_cancel(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Stop the turn in progress; when idle with a question asked back waiting for a press,
         dismiss it (and its conversation)."""
-        if self.session.dismiss():
-            self._reconcile()
+        dismissed, effects = self.session.dismiss()
+        if dismissed:
+            self._apply(effects)
             self.publisher.changed()
             return {"action": "dismissed"}
         self._apply(self.session.cancel(self.clock()))

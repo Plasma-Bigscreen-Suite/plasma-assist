@@ -84,10 +84,12 @@ default): every media player that takes part in MPRIS on the session bus (Couchs
 player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
 again once the answer has been spoken. A player you start again or close meanwhile is left as you
 left it (one you stop is played again: some players, Sendspin among them, report a pause as
-stopped), and a follow-up question in the same conversation keeps them paused. Sound that does not
-come from such a player is turned down instead (`ducking`, to `ducking_level`), and the
-assistant's own voice never is. A crash mid-turn is no reason to stay paused: the next start of
-the assistant plays them again.
+stopped). A question asked back keeps them paused, and other sound turned down, while
+"Tap to answer · Back to dismiss" shows and while you answer: they come back once, when the
+exchange is over (answered without a further question, cancelled, dismissed, or the prompt's time
+ran out). Sound that does not come from such a player is turned down instead (`ducking`, to
+`ducking_level`), and the assistant's own voice never is. A crash mid-turn, or while a question
+waits, is no reason to stay paused: the next start of the assistant plays them again.
 
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you

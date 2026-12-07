@@ -53,11 +53,11 @@ def test_the_setting_off_pauses_nothing():
     assert session.cancel(1) == [CancelRun(1), Unduck()]
 
 
-def test_what_was_paused_is_played_again_even_if_the_setting_went_off_meanwhile():
+def test_what_was_paused_or_ducked_comes_back_even_if_the_settings_went_off_meanwhile():
     session = Session(Settings())
     session.activate("remote", 0)
     session.settings = Settings(pause_playback=False, ducking=False)
-    assert session.cancel(1) == [CancelRun(1), Resume()]
+    assert session.cancel(1) == [CancelRun(1), Unduck(), Resume()]
 
 
 @pytest.mark.parametrize(

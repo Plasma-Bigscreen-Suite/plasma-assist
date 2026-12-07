@@ -154,12 +154,24 @@ async def test_a_question_asked_back_waits_for_a_press_then_continues_the_conver
     assert w.publisher.awaiting == [True]
     state = w.service.get_state()
     assert (state["awaiting_reply"], state["conversation"]) == (True, True)
-    assert w.order[-2:] == ["unduck", "resume"]
+    # One exchange: the players stay paused and other sound ducked while the question waits.
+    assert w.order[2:] == ["pause", "duck", "speech", "speech done"]
     assert not w.capture.running
     # The press answers: prepare and toggle, as the remote sends them.
     await w.execute("prepare")
     assert (await w.execute("toggle", source="remote"))["result"] == {"action": "activate"}
     assert w.ha.requests[-1]["conversation_id"] == "c1"
+    await settle()
+    assert w.order[2:] == ["pause", "duck", "speech", "speech done"]  # not paused a second time
+    second = w.ha.runs[-1]
+    second.emit("run-start", STARTED)
+    second.emit("stt-vad-end", {"timestamp": 1})
+    second.emit("intent-end", intent("Done", False))
+    second.emit("run-end")
+    await settle()
+    await w.clock.advance(20)
+    assert w.state == "idle"
+    assert w.order[2:] == ["pause", "duck", "speech", "speech done", "unduck", "resume"]
     assert w.publisher.awaiting == [True, False]
     assert w.service.get_state()["awaiting_reply"] is False
 
@@ -172,10 +184,13 @@ async def test_the_wait_for_a_press_ends_after_the_reply_window():
     w.player.finish()
     await w.clock.advance(10)
     assert w.publisher.awaiting == [True]
+    assert "resume" not in w.order
     await w.clock.advance(20)
     assert w.publisher.awaiting == [True, False]
     assert w.service.get_state()["awaiting_reply"] is False
     assert w.service.get_state()["conversation"] is True
+    assert w.order[-2:] == ["unduck", "resume"]
+    assert w.order.count("resume") == 1
 
 
 async def test_automatic_follow_up_listens_again_with_a_fresh_microphone():
@@ -200,16 +215,20 @@ async def test_cancel_dismisses_a_question_asked_back_and_ends_the_conversation(
     await w.clock.advance(10)
     assert w.service.get_state()["awaiting_reply"] is True
     order, changes = list(w.order), w.publisher.changes
+    assert "resume" not in order
     reply = await w.execute("cancel")
     assert reply["result"] == {"action": "dismissed"}
+    await settle()
+    assert w.order == [*order, "unduck", "resume"]  # the exchange is over
     assert w.publisher.awaiting == [True, False]
     assert w.publisher.changes > changes
     state = w.service.get_state()
     assert (state["awaiting_reply"], state["conversation"], state["state"]) == (False, False, "idle")
-    assert w.order == order  # nothing resumed or unducked a second time
+    order = list(w.order)
     # Nothing left to dismiss: a no-op, as before.
     assert (await w.execute("cancel"))["result"] == {}
     assert w.publisher.awaiting == [True, False]
+    assert w.order == order  # nothing given back a second time
     # The next tap starts a new conversation.
     assert (await w.execute("toggle"))["result"] == {"action": "activate"}
     assert w.ha.requests[-1]["conversation_id"] is None
@@ -221,3 +240,16 @@ async def test_cancel_during_a_turn_still_cancels_it():
     assert (await w.execute("cancel"))["result"] == {}
     assert w.state == "idle"
     assert w.service.session.last_outcome == "cancelled"
+
+
+async def test_stopping_while_a_question_waits_gives_way_back():
+    w = await world()
+    run = await answered(w)
+    run.emit("run-end")
+    await settle()
+    w.player.finish()
+    await w.clock.advance(10)
+    assert w.service.session.awaiting_reply
+    assert "resume" not in w.order
+    await w.service.stop()
+    assert w.order[-2:] == ["unduck", "resume"]

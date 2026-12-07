@@ -171,8 +171,13 @@ async def sources() -> list[dict[str, str]]:
 
 
 async def microphone_present(target: str | None) -> bool:
-    """Whether the source to record from exists. Reads the graph; records nothing."""
-    code, _ = await tool("wpctl", "inspect", target or "@DEFAULT_AUDIO_SOURCE@")
+    """Whether the source to record from exists. Reads the graph; records nothing.
+
+    A chosen microphone is a node name, which `wpctl inspect` refuses (it takes an id or
+    `@DEFAULT_AUDIO_SOURCE@`), so it is looked up among the sources by that name."""
+    if target:
+        return any(source["name"] == target for source in await sources())
+    code, _ = await tool("wpctl", "inspect", "@DEFAULT_AUDIO_SOURCE@")
     return code == 0
 
 

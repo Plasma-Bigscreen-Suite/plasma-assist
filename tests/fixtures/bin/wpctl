@@ -15,7 +15,9 @@ if log:
         file.write(json.dumps({"tool": "wpctl", "argv": sys.argv[1:]}) + "\n")
 command, target = sys.argv[1], sys.argv[2]
 if command == "inspect":
-    sys.exit(0 if target in state.get("sources", []) else 1)
+    # Like the real one, it inspects an id or an @...@ name, never a node name.
+    known = target.isdigit() or target.startswith("@")
+    sys.exit(0 if known and target in state.get("sources", []) else 1)
 volumes = state.setdefault("volumes", {})
 if target not in volumes:
     print(f"Translate ID error: {target}", file=sys.stderr)

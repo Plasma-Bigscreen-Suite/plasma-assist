@@ -116,7 +116,8 @@ async def test_the_holding_program_going_away_sends_what_was_heard(harness):
 
 
 async def test_a_press_toggles(harness):
-    url = await harness.home_assistant(hold=True)  # Home Assistant never answers: it listens on
+    # Home Assistant never hears the end of speech and never answers: only the presses end it.
+    url = await harness.home_assistant(hold=True, vad_bytes=10**9)
     harness.credentials(url)
     await harness.start()
     remote = await Remote.connect()

@@ -2,11 +2,13 @@
 listens and answers, and played again afterwards.
 
 Only a player that plays and says it can pause is paused. Only what was paused here is played
-again, and only if nothing changed meanwhile: the same program (unique bus name) still owns the
-player's name and the player is still paused. A player the person started, stopped or closed
-meanwhile is theirs. What was paused is also written down, so a service that dies mid-turn plays
-them again when it starts (`recover`). A player that refuses or does not answer is skipped, with
-one warning a turn; nothing here raises."""
+again, and only if the same program (unique bus name) still owns the player's name and it does not
+play: Paused, or Stopped, because some players report a pause as Stopped (Music Assistant reports
+a paused Sendspin player as idle, and Play carries on from there). A player the person started
+again, or closed, meanwhile is theirs; one the person stopped is played again too, as the bus
+cannot tell it from a paused one that says Stopped. What was paused is also written down, so a
+service that dies mid-turn plays them again when it starts (`recover`). A player that refuses or
+does not answer is skipped, with one warning a turn; nothing here raises."""
 
 import asyncio
 import json
@@ -150,7 +152,7 @@ class MediaPlayers:
             item = self._paused[0]
             try:
                 same = await self._owner(item.name) == item.owner
-                if same and await self._property(item.owner, "PlaybackStatus") == "Paused":
+                if same and await self._property(item.owner, "PlaybackStatus") != "Playing":
                     await self._call(item.owner, PATH, PLAYER, "Play")
             except Failed as error:
                 if error.name != NO_OWNER:  # closed meanwhile: nothing to play

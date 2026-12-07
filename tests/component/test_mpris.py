@@ -67,25 +67,36 @@ async def test_pausing_twice_in_one_turn_pauses_once(buses, players):
 
 async def test_players_changed_meanwhile_are_left_alone(buses, players):
     _, restarted = await player(buses, "Sendspin.tv")
-    _, stopped = await player(buses, "mpv")
     gone_bus, gone = await player(buses, "io.github.shreyasajj.StremioTV")
     replaced_bus, replaced = await player(buses, "chromium.instance42")
     kept_bus, kept = await player(buses, "vlc")
     await players.pause()
-    assert all(p.called == ["Pause"] for p in (restarted, stopped, gone, replaced, kept))
+    assert all(p.called == ["Pause"] for p in (restarted, gone, replaced, kept))
     restarted.status = "Playing"
-    stopped.status = "Stopped"
     gone_bus.disconnect()
     replaced_bus.disconnect()
     # Another program took the name and is paused there too: not the one that was paused here.
     _, newcomer = await player(buses, "chromium.instance42", status="Paused")
     await players.resume()
-    assert restarted.called == stopped.called == ["Pause"]
+    assert restarted.called == ["Pause"]
     assert newcomer.called == []
     assert kept.called == ["Pause", "Play"]
     await players.resume()  # nothing remembered any more
     assert kept.called == ["Pause", "Play"]
     assert kept_bus.unique_name != replaced_bus.unique_name
+
+
+async def test_a_player_that_reports_stopped_once_paused_is_played_again(buses, players):
+    """Music Assistant reports a paused Sendspin player as idle: Stopped, not Paused, after Pause;
+    Play from there carries on."""
+    _, music = await player(buses, "Sendspin.living_room")
+    _, stopped = await player(buses, "mpv")
+    await players.pause()
+    music.status = "Stopped"
+    stopped.status = "Stopped"
+    await players.resume()
+    assert music.called == ["Pause", "Play"] and music.status == "Playing"
+    assert stopped.called == ["Pause", "Play"]
 
 
 async def test_its_own_connection_is_never_paused(buses, tmp_path):

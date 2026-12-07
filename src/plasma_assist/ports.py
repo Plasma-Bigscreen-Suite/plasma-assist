@@ -94,7 +94,8 @@ class MediaPlayers(Protocol):
         players it paused have not been played again."""
 
     async def resume(self) -> None:
-        """Play again the players it paused that are still paused, by the same program."""
+        """Play again the players it paused that do not play now (Paused or Stopped), if the
+        same program still owns them."""
 
     async def recover(self) -> None:
         """Play again what an earlier run of the service paused and never played again."""

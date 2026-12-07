@@ -82,8 +82,9 @@ in [privacy.md](docs/privacy.md).
 **What is playing** pauses while the assistant listens and answers (`pause_playback`, on by
 default): every media player that takes part in MPRIS on the session bus (Couchside's Sendspin
 player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
-again once the answer has been spoken. A player you start, stop or close meanwhile is left as you
-left it, and a follow-up question in the same conversation keeps them paused. Sound that does not
+again once the answer has been spoken. A player you start again or close meanwhile is left as you
+left it (one you stop is played again: some players, Sendspin among them, report a pause as
+stopped), and a follow-up question in the same conversation keeps them paused. Sound that does not
 come from such a player is turned down instead (`ducking`, to `ducking_level`), and the
 assistant's own voice never is. A crash mid-turn is no reason to stay paused: the next start of
 the assistant plays them again.

@@ -167,7 +167,7 @@ def test_a_question_asked_back_ends_the_turn_and_waits_for_a_press():
     assert not session.awaiting_reply
     ended = session.deadline
     effects = session.tick(ended)
-    assert effects == [Unduck(), Resume()]
+    assert effects == []  # the exchange goes on: players stay paused, other sound ducked
     assert (session.state, session.turn) == (IDLE, None)
     assert session.awaiting_reply
     assert session.deadline == pytest.approx(ended + 30)
@@ -175,17 +175,20 @@ def test_a_question_asked_back_ends_the_turn_and_waits_for_a_press():
     # The window passes: no longer waiting, the conversation still continues on a later press.
     assert session.tick(session.deadline - 0.1) == []
     assert session.awaiting_reply
-    assert session.tick(session.deadline) == []
+    assert session.tick(session.deadline) == [Unduck(), Resume()]  # the exchange is over
     assert not session.awaiting_reply
     assert session.deadline is None
-    assert session.activate("remote", 60)[-1] == StartRun(2, "c1")
+    assert session.cancel(59) == []
+    # A later press still continues the conversation, and gives way again.
+    assert session.activate("remote", 60) == [Pause(), Duck(), StartRun(2, "c1")]
 
 
 def test_a_press_while_waiting_answers_in_the_same_conversation():
     session = asked_back()
     session.tick(session.deadline)
     assert session.awaiting_reply
-    assert session.activate("remote", 10) == [Pause(), Duck(), StartRun(2, "c1")]
+    # Players are still paused and other sound ducked: the reply turn does not do it again.
+    assert session.activate("remote", 10) == [StartRun(2, "c1")]
     assert not session.awaiting_reply
     assert session.deadline != pytest.approx(10 + 30)  # the turn's own timers, not the wait
 
@@ -231,3 +234,86 @@ def test_automatic_follow_up_listens_again_by_itself_as_before():
     assert session.tick(session.deadline) == [StartRun(2, "c1")]
     assert (session.state, session.hearing) == (WAKE, True)
     assert not session.awaiting_reply
+
+
+# Dismissing a question asked back (the remote's Back button sends cancel).
+
+
+def test_dismissing_a_question_asked_back_ends_the_wait_and_the_conversation():
+    session = asked_back()
+    session.tick(session.deadline)
+    assert session.awaiting_reply
+    assert session.dismiss() == (True, [Unduck(), Resume()])
+    assert not session.awaiting_reply
+    assert session.deadline is None
+    assert not session.conversation(session.conversation_until - 1)
+    assert session.conversation_id is None
+    # Nothing to put back: the turn had ended already.
+    assert session.cancel(20) == []
+    assert session.dismiss() == (False, [])
+    # The next press starts a new conversation, and gives way again.
+    assert session.activate("remote", 21) == [Pause(), Duck(), StartRun(2, None)]
+
+
+def test_nothing_to_dismiss_during_a_turn_or_without_a_question():
+    assert Session().dismiss() == (False, [])
+    session = Session(Settings())
+    session.activate("remote", 0)
+    assert session.dismiss() == (False, [])
+    assert session.turn == 1
+
+
+# One exchange, one pause: a question asked back keeps other programs paused and ducked.
+
+
+def replied(**settings) -> Session:
+    """A question asked back, waited for, and answered with a press at 10 s: the reply listens."""
+    session = asked_back(**settings)
+    session.tick(session.deadline)
+    session.activate("remote", 10)
+    session.update(events.RunStarted(2, "c1"), 10.1)
+    return session
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        # Answered without a further question.
+        lambda s: (
+            s.update(events.SpeechEnded(), 11),
+            s.update(ANSWER, 12),
+            s.update(events.RunEnded(), 12),
+            s.tick(s.deadline),
+        )[-1],
+        lambda s: s.cancel(11),
+        lambda s: (s.update(events.Failed("stt-no-text-recognized", ""), 11), s.tick(s.deadline))[-1],
+        lambda s: (s.update(events.SpeechEnded(), 11), s.tick(s.deadline), s.tick(s.deadline))[-1],
+    ],
+    ids=["answered", "cancelled", "error", "timeout"],
+)
+def test_the_reply_turn_ending_gives_way_back_once(end):
+    session = replied()
+    effects = end(session)
+    assert effects[-2:] == [Unduck(), Resume()]
+    assert effects.count(Resume()) == effects.count(Unduck()) == 1
+    assert not session.awaiting_reply
+    assert session.cancel(100) == []
+
+
+def test_another_question_asked_back_keeps_waiting_paused():
+    session = replied()
+    session.update(events.SpeechEnded(), 11)
+    session.update(events.IntentDone("Which lamp?", False, "c1", True), 12)
+    session.update(events.RunEnded(), 12)
+    assert session.tick(session.deadline) == []
+    assert session.awaiting_reply
+    assert session.dismiss() == (True, [Unduck(), Resume()])
+
+
+def test_without_pausing_or_ducking_there_is_nothing_to_give_back():
+    session = asked_back(pause_playback=False, ducking=False)
+    assert session.tick(session.deadline) == []
+    assert session.dismiss() == (True, [])
+    ducking_only = asked_back(pause_playback=False)
+    ducking_only.tick(ducking_only.deadline)
+    assert ducking_only.tick(ducking_only.deadline) == [Unduck()]

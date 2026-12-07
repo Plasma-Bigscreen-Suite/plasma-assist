@@ -84,10 +84,12 @@ default): every media player that takes part in MPRIS on the session bus (Couchs
 player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
 again once the answer has been spoken. A player you start again or close meanwhile is left as you
 left it (one you stop is played again: some players, Sendspin among them, report a pause as
-stopped), and a follow-up question in the same conversation keeps them paused. Sound that does not
-come from such a player is turned down instead (`ducking`, to `ducking_level`), and the
-assistant's own voice never is. A crash mid-turn is no reason to stay paused: the next start of
-the assistant plays them again.
+stopped). A question asked back keeps them paused, and other sound turned down, while
+"Tap to answer · Back to dismiss" shows and while you answer: they come back once, when the
+exchange is over (answered without a further question, cancelled, dismissed, or the prompt's time
+ran out). Sound that does not come from such a player is turned down instead (`ducking`, to
+`ducking_level`), and the assistant's own voice never is. A crash mid-turn, or while a question
+waits, is no reason to stay paused: the next start of the assistant plays them again.
 
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
@@ -105,9 +107,11 @@ ready-made actions in its settings app. One button can do both:
   command; its result says what it did (`activate`, `send`, `reply` or `cancel`). `cancel`
   always stops.
 - **A question asked back** (Home Assistant wants to know more): once the question has been
-  spoken the assistant stops listening and shows "Press to answer" for `reply_window` (30 s);
-  press the button and answer, in the same conversation. With `follow_up` set to `auto` it
-  listens again by itself instead.
+  spoken the assistant stops listening and shows "Tap to answer · Back to dismiss" for
+  `reply_window` (30 s); press the button and answer, in the same conversation. `cancel` while
+  it waits dismisses the question and ends the conversation, so the next press starts a new one
+  (its result is `{"action": "dismissed"}`); see the Back button below. With `follow_up` set to
+  `auto` it listens again by itself instead.
 - **Hold** it to talk: the assistant listens for exactly as long as the button is down, however
   long you pause, and answers when you let go. A brush shorter than 0.3 s sends nothing. A hold
   ends by itself after `max_hold` (30 s), and when the remote's program stops while the button
@@ -143,6 +147,24 @@ whole file. Only a press, with `tap` alone, is the older single action:
 
 ```toml
 tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote"}'] } }
+```
+
+**The Back button dismisses a question asked back.** Only while the assistant waits for a reply
+(its `AwaitingReply` property is true), Back sends `cancel`; at any other time Back does what it
+always does. In the remote's config:
+
+```toml
+[state.assist_reply]
+service = "org.bigscreen.Assist"
+path = "/org/bigscreen/Assist"
+interface = "org.bigscreen.Assist"
+property = "AwaitingReply"
+
+[buttons.back]
+key = "KEY_BACK"
+when = [
+    { state = "assist_reply", equals = "true", tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "cancel"}'] } } },
+]
 ```
 
 The remote replaces `{id}` with a new id on every press. A fixed id would not work: requests with

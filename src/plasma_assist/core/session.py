@@ -19,13 +19,16 @@ cancelled. It ends by itself after `max_hold`, as if `finish` had come.
 Other programs give way while a turn listens and answers: media players that play are paused
 first (`pause_playback`), then whatever still sounds is turned down (`ducking`). When the turn
 ends, after its answer was spoken, the sound comes back up and then the players play again. A
-follow-up turn of the same conversation leaves them as they are.
+question asked back keeps the exchange going: a follow-up or reply turn, and the wait for a press
+in between, leave them as they are, and they come back once, when the exchange ends (answered
+without a further question, cancelled, failed, the prompt dismissed or its time over).
 
 When Home Assistant asks a question back, `follow_up` says what happens once the answer has been
 spoken. `auto`: a new turn listens at once, in the same conversation. `press` (the default): the
 turn ends as any other, and `awaiting_reply` is true for `reply_window` seconds (never longer than
 the conversation), so the screen can ask for a press; a press within the conversation window
-answers in the same conversation.
+answers in the same conversation. `dismiss` (the remote's Back button sends `cancel` then) ends
+the wait and the conversation, so the next press starts a new one.
 
 A press of the button (`toggle`) does what fits the state: while the turn listens it sends what
 was heard; while the answer is spoken or carried out it stops it and listens for a reply in the
@@ -177,9 +180,11 @@ class Session:
     _quiet_until: float = 0.0
     # A question asked back waits for a press until then (follow_up "press"); None: not waiting.
     reply_until: float | None = None
-    # Players were paused for the turn (or the conversation) in progress: they play again at its
-    # end even if `pause_playback` was turned off meanwhile.
+    # Players were paused, and other sound ducked, for the exchange in progress (a turn, and the
+    # questions asked back after it): they come back at its end even if `pause_playback` or
+    # `ducking` was turned off meanwhile.
     _paused: bool = False
+    _ducked: bool = False
 
     # Questions.
 
@@ -261,6 +266,18 @@ class Session:
         if self.state in (RESPONDING, EXECUTING):
             return REPLY, self._reply(now)
         return CANCEL, self.cancel(now)
+
+    def dismiss(self) -> tuple[bool, list[Effect]]:
+        """The question asked back is not answered: the wait ends, and so do the conversation and
+        the exchange (other programs come back). Whether there was one to dismiss, and the
+        effects."""
+        if self.state != IDLE or not self.awaiting_reply:
+            return False, []
+        self.reply_until = None
+        self.deadline = None
+        self.conversation_id = None
+        self.conversation_until = 0.0
+        return True, self._give_back()
 
     def heard_by_home_assistant(self, now: float) -> list[Effect]:
         """Home Assistant detected the wake word in the run that was streaming all along: that run
@@ -358,10 +375,10 @@ class Session:
             return []
         if self.state == IDLE:
             # The question asked back is no longer waited for (a press still continues the
-            # conversation within its window).
+            # conversation within its window): the exchange is over.
             self.reply_until = None
             self.deadline = None
-            return []
+            return self._give_back()
         if self.state == WAKE:
             turn = self._turn
             if turn is not None and not turn.run_requested:
@@ -394,13 +411,27 @@ class Session:
         return [*effects, *self._request_run(now)]
 
     def _give_way(self) -> list[Effect]:
-        """Other programs give way to a new turn: players pause first, then the rest is ducked."""
+        """Other programs give way to a new turn: players pause first, then the rest is ducked. A
+        reply to a question asked back finds them so already, and does not do it again."""
         effects: list[Effect] = []
-        if self.settings.pause_playback:
+        if self.settings.pause_playback and not self._paused:
             self._paused = True
             effects.append(Pause())
-        if self.settings.ducking:
+        if self.settings.ducking and not self._ducked:
+            self._ducked = True
             effects.append(Duck())
+        return effects
+
+    def _give_back(self) -> list[Effect]:
+        """The exchange is over: the volumes come back up first, so a player plays again at its
+        own volume, then the players paused for it play again."""
+        effects: list[Effect] = []
+        if self._ducked:
+            self._ducked = False
+            effects.append(Unduck())
+        if self._paused:
+            self._paused = False
+            effects.append(Resume())
         return effects
 
     def _reply(self, now: float) -> list[Effect]:
@@ -494,13 +525,9 @@ class Session:
             self._turn = _Turn(self.turns, "follow_up", since=now)
             return [*effects, *self._request_run(now)]
         if asked_back:
-            # The reply comes with a press of the button.
+            # The reply comes with a press of the button; until then other programs stay paused
+            # and ducked.
             self.reply_until = min(now + self.settings.reply_window, self.conversation_until)
             self.deadline = self.reply_until
-        if self.settings.ducking:
-            effects.append(Unduck())
-        if self._paused:
-            # After the volumes are back, so a player plays again at its own volume.
-            self._paused = False
-            effects.append(Resume())
-        return effects
+            return effects
+        return [*effects, *self._give_back()]

@@ -163,3 +163,56 @@ async def test_a_question_asked_back_is_answered_with_a_second_press(harness):
     assert len(harness.stubs("pw-record")) == 2
     assert harness.run_audio(second["id"])[:16000] == pcm("command.wav")[:16000]
     assert await harness.stop() == 0
+
+
+async def asked_back(harness) -> None:
+    """A turn whose answer asks a question back, ending in the prompt."""
+    url = await harness.home_assistant(vad_bytes=16000, continue_conversation=True, answer="Which room?")
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    await harness.start()
+    code, _, _ = await harness.command("toggle")
+    assert code == 0
+    await harness.until(lambda state: state["awaiting_reply"], what="the question asked back")
+
+
+async def test_music_stays_paused_while_a_question_waits_and_plays_when_it_is_dismissed(harness):
+    from tests.fake_mpris import serve
+
+    music_bus, music = await serve("Sendspin.integration")
+    try:
+        await asked_back(harness)
+        await asyncio.sleep(0.5)
+        assert music.called == ["Pause"]  # still paused while "Tap to answer" shows
+        code, out, _ = await harness.command("cancel")
+        assert (code, json.loads(out)) == (0, {"action": "dismissed"})
+        for _ in range(50):
+            if music.called == ["Pause", "Play"]:
+                break
+            await asyncio.sleep(0.1)
+        assert music.called == ["Pause", "Play"]
+        state = await harness.state()
+        assert (state["awaiting_reply"], state["conversation"]) == (False, False)
+        assert await harness.stop() == 0
+    finally:
+        music_bus.disconnect()
+
+
+async def test_music_paused_for_a_waiting_question_plays_after_a_crash(harness):
+    from tests.fake_mpris import serve
+
+    music_bus, music = await serve("Sendspin.integration")
+    try:
+        await asked_back(harness)
+        assert music.called == ["Pause"]
+        harness.service.kill()  # dies while the question waits
+        await harness.service.wait()
+        await harness.start()
+        for _ in range(50):
+            if music.called == ["Pause", "Play"]:
+                break
+            await asyncio.sleep(0.1)
+        assert music.called == ["Pause", "Play"]
+        assert await harness.stop() == 0
+    finally:
+        music_bus.disconnect()

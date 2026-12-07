@@ -58,7 +58,7 @@ const RowSpec Rows[] = {
     {3, "ducking_level", "Turned down to", "number", "The volume other programs are turned down to"},
     {3, "pause_playback", "Pause what is playing", "switch", "While I listen and answer; it plays again once the answer has been spoken"},
     {3, "follow_up", "Answering a question", "choice", "When Home Assistant asks something back"},
-    {3, "reply_window", "Time to answer", "number", "How long Press to answer stays on the screen"},
+    {3, "reply_window", "Time to answer", "number", "How long the answer prompt stays on the screen"},
     {4, "colors", "Colours", "choice", "The glow along the screen edges"},
     {4, "intensity", "Glow strength", "number", "How bright the glow is"},
     {4, "text_scale", "Text size", "number", "Captions and answers"},

@@ -60,7 +60,20 @@ def install(tmp_path: Path, with_uv: bool) -> tuple[subprocess.CompletedProcess,
         "STUB_LOG": str(tmp_path / "calls.log"),
         "TMPDIR": str(tmp_path),
     }
-    for name in ("UV_CACHE_DIR", "PIP_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"):
+    # Dependency downloads use the same proxy and CA trust as the invoking test runner.
+    for name in (
+        "UV_CACHE_DIR",
+        "PIP_CACHE_DIR",
+        "UV_PYTHON_INSTALL_DIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+    ):
         if name in os.environ:
             env[name] = os.environ[name]
     installer = str(ROOT / "packaging/install.sh")

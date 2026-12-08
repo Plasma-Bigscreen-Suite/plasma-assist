@@ -163,7 +163,7 @@ async def test_ducking_and_restoring(stubs):
         volumes={"41": 0.8, "42": 1.0, "43": 1.0, "45": 0.0},
     )
     ducker = Ducker()
-    assert await ducker.streams() == [41, 42, 45, 46]
+    assert [stream.node for stream in await ducker.streams()] == [41, 42, 45, 46]
     await ducker.duck(0.3)
     await ducker.duck(0.3)  # already ducked: not lowered twice
     assert stubs.state()["volumes"] == {"41": 0.24, "42": 0.3, "43": 1.0, "45": 0.0}
@@ -278,3 +278,110 @@ async def test_sources_without_pipewire(stubs, monkeypatch):
     assert await pipewire.sources() == []
     monkeypatch.setenv("PATH", "/nonexistent")
     assert await pipewire.sources() == []
+
+
+def app_node(node_id, app, process, binary="python3.13"):
+    props = {
+        "media.class": "Stream/Output/Audio",
+        "node.name": "alsa_playback.python3.13",
+        "application.name": app,
+        "application.process.binary": binary,
+        "application.process.id": process,
+    }
+    return {"id": node_id, "props": props}
+
+
+SENDSPIN = "ALSA plug-in [python3.13]"
+
+
+async def test_the_streams_of_paused_players_are_not_ducked(stubs):
+    stubs.state(
+        nodes=[app_node(70, SENDSPIN, 270), app_node(71, "Firefox", "1200", "firefox")],
+        volumes={"70": 0.2, "71": 0.8},
+    )
+    ducker = Ducker()
+    await ducker.duck(0.2, spare={270})
+    assert stubs.state()["volumes"] == {"70": 0.2, "71": 0.16}
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"70": 0.2, "71": 0.8}
+
+
+async def test_a_duck_does_not_outlive_its_stream(stubs, tmp_path):
+    """The player closes its stream once paused; WirePlumber gives its next stream the ducked
+    volume. That one is put back when it appears, and the next turn does not duck it lower."""
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.2})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    assert stubs.state()["volumes"] == {"70": 0.04}
+    stubs.state(nodes=[], volumes={})  # paused: the stream is gone
+    await ducker.restore()
+    assert (tmp_path / "plasma-assist" / "ducked.json").exists()  # still looked for
+
+    async def played_again():
+        await asyncio.sleep(0.05)
+        # Another program of the same name, at another volume, is not touched.
+        stubs.state(
+            nodes=[app_node(80, SENDSPIN, 300), app_node(81, SENDSPIN, 270)],
+            volumes={"80": 0.5, "81": 0.04},
+        )
+
+    await asyncio.gather(played_again(), ducker.settle(wait=2.0, every=0.02))
+    assert stubs.state()["volumes"] == {"80": 0.5, "81": 0.2}
+    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+    await ducker.settle()  # nothing looked for: returns at once
+
+
+async def test_a_program_that_never_comes_back_is_forgotten(stubs, tmp_path):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.2})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[app_node(72, "other", 9)], volumes={"72": 0.04})
+    await ducker.restore()
+    await ducker.settle(wait=0.05, every=0.02)
+    assert stubs.state()["volumes"] == {"72": 0.04}
+    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+
+
+async def test_the_next_turn_puts_back_a_new_stream_before_ducking(stubs):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.2})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[], volumes={})
+    await ducker.restore()
+    # The next turn starts before the settle found it: no 0.2 -> 0.04 -> 0.008.
+    stubs.state(nodes=[app_node(81, SENDSPIN, 270)], volumes={"81": 0.04})
+    await ducker.duck(0.2)
+    assert stubs.state()["volumes"] == {"81": 0.04}
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"81": 0.2}
+
+
+async def test_a_reused_node_id_is_not_a_ducked_stream(stubs):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.2})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    # The stream closed and PipeWire gave its id to another program's stream at the same volume.
+    stubs.state(nodes=[app_node(70, "Firefox", 1200, "firefox")], volumes={"70": 0.04})
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"70": 0.04}
+
+
+async def test_recover_puts_back_the_new_stream_of_a_ducked_program(stubs, tmp_path):
+    stubs.state(nodes=[app_node(70, SENDSPIN, "270")], volumes={"70": 0.2})
+    await Ducker().duck(0.2)  # this service "dies" here, before it restores
+    stubs.state(nodes=[app_node(90, SENDSPIN, 270)], volumes={"90": 0.04})
+    await Ducker().recover()
+    assert stubs.state()["volumes"] == {"90": 0.2}
+    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+
+
+async def test_an_old_record_without_programs_still_restores_its_nodes(stubs, tmp_path):
+    record = tmp_path / "plasma-assist" / "ducked.json"
+    record.parent.mkdir(exist_ok=True)
+    record.write_text(
+        json.dumps([{"node": 41, "before": 0.5, "set_to": 0.25}, {"node": 9, "before": 1, "set_to": 0.5}])
+    )
+    stubs.state(nodes=[node(41, "a")], volumes={"41": 0.25})
+    await Ducker().recover()
+    assert stubs.state()["volumes"] == {"41": 0.5}
+    assert not record.exists()

@@ -195,10 +195,16 @@ class FakeDucker:
     def __init__(self, order: list[str] | None = None) -> None:
         self.log: list[Any] = []
         self.order = order if order is not None else []
+        self.spared: list[set[int]] = []
+        self.settled = 0
 
-    async def duck(self, level: float) -> None:
+    async def duck(self, level: float, spare=()) -> None:
         self.log.append(("duck", level))
         self.order.append("duck")
+        self.spared.append(set(spare))
+
+    async def settle(self) -> None:
+        self.settled += 1
 
     async def restore(self) -> None:
         self.log.append("restore")
@@ -216,6 +222,10 @@ class FakeMediaPlayers:
         self.log: list[str] = []
         self.order = order if order is not None else []
         self.gate: asyncio.Event | None = None
+        self.paused_processes: set[int] = set()
+
+    def processes(self) -> set[int]:
+        return set(self.paused_processes)
 
     async def pause(self) -> None:
         if self.gate is not None:

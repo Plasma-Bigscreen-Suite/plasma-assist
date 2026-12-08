@@ -2,6 +2,7 @@
 
 import asyncio
 import itertools
+import json
 import struct
 import sys
 import wave
@@ -50,8 +51,15 @@ async def test_full_turn_from_activate_to_idle(harness):
     assert fake["tts_fetches"] == 1
     (play,) = harness.stubs("pw-play")
     assert play["size"] == len(TTS_BODY)
-    volumes = [entry["argv"] for entry in harness.stubs("wpctl") if entry["argv"][0] == "set-volume"]
-    assert volumes == [["set-volume", "50", "0.24"], ["set-volume", "50", "0.80"]]
+
+    def volumes() -> list[list[str]]:
+        return [entry["argv"] for entry in harness.stubs("wpctl") if entry["argv"][0] == "set-volume"]
+
+    for _ in range(50):  # the volume comes back up after the state goes idle
+        if len(volumes()) == 2:
+            break
+        await asyncio.sleep(0.1)
+    assert volumes() == [["set-volume", "50", "0.24"], ["set-volume", "50", "0.80"]]
     (overlay,) = harness.stubs("plasma-assist-overlay")
     assert overlay["argv"][:4] == ["--colors", "#102030,#405060", "--intensity", "0.8"]
     assert "reduced" in overlay["argv"]
@@ -243,3 +251,84 @@ async def test_a_second_service_is_refused(harness):
     assert b"already owned" in err
     assert (await harness.state())["ready"]
     await harness.stop()
+
+
+async def test_a_turn_that_fails_plays_the_paused_player_again(harness):
+    """Sendspin reports Stopped once paused; the run fails; the turn ends after its error shows."""
+    from tests.fake_mpris import serve
+
+    url = await harness.home_assistant(error="stt-no-text-recognized")
+    harness.credentials(url)
+    music_bus, music = await serve("Sendspin.instance270", stopped_when_paused=True)
+    try:
+        await harness.start()
+        code, _, _ = await harness.command("activate")
+        assert code == 0
+        await harness.until(lambda state: state["state"] == "error", what="the error")
+        assert music.called == ["Pause"] and music.status == "Stopped"
+        state = await harness.until(lambda state: state["state"] == "idle", what="idle")
+        assert state["last_outcome"] == "error"
+        for _ in range(50):
+            if music.called == ["Pause", "Play"]:
+                break
+            await asyncio.sleep(0.1)
+        assert music.called == ["Pause", "Play"]
+        assert not (harness.tmp / "runtime" / "plasma-assist" / "paused.json").exists()
+        assert await harness.stop() == 0
+    finally:
+        music_bus.disconnect()
+
+
+async def test_a_player_that_closes_its_stream_gets_its_own_volume_back(harness):
+    """Sendspin closes its stream once paused and opens a new one on Play; WirePlumber gives the new
+    stream the volume the old one had last. Its own volume is back after the turn either way: its
+    stream is not ducked (the bus knows its process), or the new stream is put back."""
+    import os
+
+    from tests.fake_mpris import serve
+
+    def stream(node: int, volume: float) -> None:
+        props = {
+            "media.class": "Stream/Output/Audio",
+            "node.name": "alsa_playback.python3.13",
+            "application.name": "ALSA plug-in [python3.13]",
+            "application.process.binary": "python3.13",
+            "application.process.id": os.getpid(),
+        }
+        harness.pw(
+            volumes={str(node): volume},
+            nodes=[{"id": node, "props": props}],
+            sources=["@DEFAULT_AUDIO_SOURCE@"],
+        )
+
+    def volumes() -> dict:
+        return json.loads(harness.pw_state.read_text())["volumes"]
+
+    stream(70, 0.2)
+    url = await harness.home_assistant(error="stt-no-text-recognized")
+    harness.credentials(url)
+    music_bus, music = await serve("Sendspin.instance270", stopped_when_paused=True)
+    remembered: list[float] = []
+
+    def closed() -> None:
+        remembered.append(volumes().get("70", 0.2))
+        harness.pw(volumes={}, nodes=[], sources=["@DEFAULT_AUDIO_SOURCE@"])
+
+    # Music Assistant stops the player, then the player closes its stream: a moment after Pause.
+    music.on_pause = lambda: asyncio.get_running_loop().call_later(1.0, closed)
+    music.on_play = lambda: stream(81, remembered[-1])
+    try:
+        await harness.start()
+        assert (await harness.command("activate"))[0] == 0
+        await harness.until(
+            lambda state: state["state"] == "idle" and state["last_outcome"] == "error", what="the end"
+        )
+        for _ in range(100):
+            if volumes() == {"81": 0.2}:
+                break
+            await asyncio.sleep(0.1)
+        assert music.called == ["Pause", "Play"]
+        assert volumes() == {"81": 0.2}
+        assert await harness.stop() == 0
+    finally:
+        music_bus.disconnect()

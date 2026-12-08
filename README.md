@@ -90,8 +90,12 @@ stopped). A question asked back keeps them paused, and other sound turned down, 
 "Tap to answer · Back to dismiss" shows and while you answer: they come back once, when the
 exchange is over (answered without a further question, cancelled, dismissed, or the prompt's time
 ran out). Sound that does not come from such a player is turned down instead (`ducking`, to
-`ducking_level`), and the assistant's own voice never is. A crash mid-turn, or while a question
-waits, is no reason to stay paused: the next start of the assistant plays them again.
+`ducking_level`), and the assistant's own voice never is. PipeWire (WirePlumber) remembers a
+program's volume for its next stream, so a turned-down volume must not outlive its stream: a paused
+player's stream is not turned down, and a program that closed its turned-down stream meanwhile gets
+its volume back on the new one it opens. A crash mid-turn, or while a question waits, is no reason
+to stay paused or turned down: the next start of the assistant plays them again and puts the
+volumes back.
 
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you

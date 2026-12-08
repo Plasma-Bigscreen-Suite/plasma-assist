@@ -1,7 +1,7 @@
 """What the service needs from the world, as Protocols. The adapters implement them; the tests
 use fakes (tests/fakes.py) or the real adapters against fake peers."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from typing import Any, Protocol
 
 from .core.settings import Settings
@@ -79,9 +79,14 @@ class Player(Protocol):
 
 
 class Ducker(Protocol):
-    async def duck(self, level: float) -> None: ...
+    async def duck(self, level: float, spare: Collection[int] = ()) -> None:
+        """Turn other programs down, but the processes in `spare`."""
 
     async def restore(self) -> None: ...
+
+    async def settle(self) -> None:
+        """After `restore`: wait a moment for the programs whose ducked stream was gone to open a
+        new one, and put that back too."""
 
     async def recover(self) -> None: ...
 
@@ -92,6 +97,9 @@ class MediaPlayers(Protocol):
     async def pause(self) -> None:
         """Pause the players that play now and can pause, and remember them. Does nothing while
         players it paused have not been played again."""
+
+    def processes(self) -> set[int]:
+        """The process ids of the players it paused."""
 
     async def resume(self) -> None:
         """Play again the players it paused that do not play now (Paused or Stopped), if the

@@ -573,9 +573,9 @@ class Service:
             elif isinstance(effect, session.Pause):
                 self._spawn(self._in_order(self.media.pause))
             elif isinstance(effect, session.Duck):
-                self._spawn(self._in_order(partial(self.ducker.duck, self.settings.ducking_level)))
+                self._spawn(self._in_order(partial(self._duck, self.settings.ducking_level)))
             elif isinstance(effect, session.Unduck):
-                self._spawn(self._in_order(self.ducker.restore))
+                self._spawn(self._unduck())
             elif isinstance(effect, session.Resume):
                 self._spawn(self._in_order(self.media.resume))
             elif isinstance(effect, session.Caption):
@@ -586,7 +586,19 @@ class Service:
 
     async def _in_order(self, work: Callable[[], Awaitable[None]]) -> None:
         async with self._giving_way:
-            await work()
+            try:
+                await work()
+            except Exception:  # a bug: the next step (playing the players again) still happens
+                log.exception("giving way to the assistant, or back")
+
+    async def _duck(self, level: float) -> None:
+        # After the pause, which came first: the streams of the players paused are left alone.
+        await self.ducker.duck(level, spare=self.media.processes())
+
+    async def _unduck(self) -> None:
+        await self._in_order(self.ducker.restore)
+        # Outside the order: the players are played again meanwhile, and open their new streams.
+        await self.ducker.settle()
 
     @staticmethod
     async def _end_audio(run: PipelineRun, waiting: bytes) -> None:

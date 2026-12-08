@@ -244,3 +244,82 @@ async def test_nothing_playing_pauses_nothing_and_writes_nothing(buses, players,
     await players.resume()
     assert music.called == []
     assert not (tmp_path / "paused.json").exists()
+
+
+async def test_the_processes_of_the_players_paused_are_known(buses, players):
+    """So that their streams are not ducked: the stand-ins run in this process. (A bus on macOS
+    does not know the process of a connection.)"""
+    import os
+    import sys
+
+    _, film = await player(buses, "Sendspin.instance270")
+    _, idle = await player(buses, "mpv", status="Paused")
+    assert players.processes() == set()
+    await players.pause()
+    assert players.processes() == ({os.getpid()} if sys.platform == "linux" else set())
+    await players.resume()
+    assert players.processes() == set()
+    assert film.called == ["Pause", "Play"] and idle.called == []
+
+
+def _shaped(bus, member: str, body: list, signature: str):
+    """A connection on which every `member` call is answered with `body`."""
+    from dbus_next import Message, MessageType
+
+    class Shaped:
+        unique_name = bus.unique_name
+
+        async def call(self, message):
+            reply = await bus.call(message)
+            if message.member != member:
+                return reply
+            return Message(
+                message_type=MessageType.METHOD_RETURN,
+                reply_serial=reply.reply_serial,
+                signature=signature,
+                body=body,
+            )
+
+    return Shaped()
+
+
+async def test_a_process_that_is_not_known_is_left_out(buses, tmp_path, caplog):
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, film = await player(buses, "Sendspin.tv")
+    odd = MediaPlayers(_shaped(bus, "GetConnectionUnixProcessID", ["x"], "s"), record=tmp_path / "a.json")  # type: ignore[arg-type]
+    await odd.pause()
+    assert film.called == ["Pause"] and odd.processes() == set()
+    await odd.resume()
+
+    class Refusing:
+        unique_name = bus.unique_name
+
+        async def call(self, message):
+            if message.member == "GetConnectionUnixProcessID":
+                raise OSError("refused")
+            return await bus.call(message)
+
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        refusing = MediaPlayers(Refusing(), record=tmp_path / "b.json")  # type: ignore[arg-type]
+        await refusing.pause()
+    assert film.called == ["Pause", "Play", "Pause"] and refusing.processes() == set()
+    assert warnings(caplog) == []
+
+
+async def test_a_resume_that_meets_an_odd_answer_still_clears_the_record(buses, tmp_path, caplog):
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, film = await player(buses, "Sendspin.tv")
+    _, music = await player(buses, "vlc")
+    record = tmp_path / "paused.json"
+    players = MediaPlayers(bus, record=record)
+    await players.pause()
+    assert record.exists()
+    # The first player answers GetNameOwner with nothing at all: skipped, with a warning.
+    players.bus = _shaped(bus, "GetNameOwner", [], "")  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await players.resume()
+    assert not record.exists()
+    assert len(warnings(caplog)) == 1
+    assert film.called == music.called == ["Pause"]

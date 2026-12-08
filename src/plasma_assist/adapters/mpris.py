@@ -8,7 +8,10 @@ a paused Sendspin player as idle, and Play carries on from there). A player the 
 again, or closed, meanwhile is theirs; one the person stopped is played again too, as the bus
 cannot tell it from a paused one that says Stopped. What was paused is also written down, so a
 service that dies mid-turn plays them again when it starts (`recover`). A player that refuses or
-does not answer is skipped, with one warning a turn; nothing here raises."""
+does not answer is skipped, with one warning a turn; nothing here raises, and a resume always ends
+with the record cleared.
+
+The processes of the players paused are known too (`processes`), so their streams are not ducked."""
 
 import asyncio
 import json
@@ -52,6 +55,7 @@ class MediaPlayers:
         self.bus = bus
         self.timeout = timeout
         self._paused: list[_Paused] = []
+        self._processes: set[int] = set()
         self._warned = False
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
         self.record = record or Path(runtime) / "plasma-assist" / "paused.json"
@@ -110,6 +114,14 @@ class MediaPlayers:
         (owner,) = await self._call(BUS, BUS_PATH, BUS, "GetNameOwner", name)
         return owner
 
+    async def _process(self, owner: str) -> int | None:
+        try:
+            (process,) = await self._call(BUS, BUS_PATH, BUS, "GetConnectionUnixProcessID", owner)
+        except Failed as error:
+            log.debug("the process of %s is not known: %s", owner, error)
+            return None
+        return process if type(process) is int else None
+
     def _warn(self, error: Failed) -> None:
         if self._warned:
             log.debug("media player: %s", error)
@@ -143,10 +155,17 @@ class MediaPlayers:
                     self._warn(error)
                 continue
             self._paused.append(_Paused(name, owner))
+            process = await self._process(owner)
+            if process is not None:
+                self._processes.add(process)
         if self._paused:
             await asyncio.to_thread(self._write)
 
+    def processes(self) -> set[int]:
+        return set(self._processes)
+
     async def resume(self) -> None:
+        self._processes.clear()
         while self._paused:
             # Forgotten only once handled, so a resume that is interrupted can be done again.
             item = self._paused[0]
@@ -157,6 +176,8 @@ class MediaPlayers:
             except Failed as error:
                 if error.name != NO_OWNER:  # closed meanwhile: nothing to play
                     self._warn(error)
+            except Exception as error:  # an answer of a shape no player should give
+                self._warn(Failed(item.name, type(error).__name__))
             self._paused.pop(0)
         await asyncio.to_thread(self._forget)
 

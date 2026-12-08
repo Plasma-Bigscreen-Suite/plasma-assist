@@ -32,7 +32,9 @@ installer says so and the assistant works by voice without visuals.
 
 Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again with
 `sh ~/.local/share/plasma-assist/current/share/plasma-assist/packaging/uninstall.sh`; your
-settings and credentials in `~/.config/plasma-assist` are kept.
+settings and credentials in `~/.config/plasma-assist` are kept. If stopping an installed service
+or timer fails, the uninstaller keeps the installed files and reports the failed unit. Correct
+the user-service error and run the same uninstall command again.
 
 **Updates.** The updater looks for a newer release, downloads it, checks it against the release's
 checksums and stages it beside the running one. It switches to it only while the assistant is

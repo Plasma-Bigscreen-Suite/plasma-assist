@@ -427,8 +427,27 @@ def test_uninstall_removes_everything_but_the_settings(home):
     assert (home.config / "settings.json").read_text() == "{}"
     assert f"kept in {home.config}" in result.stdout
     calls = home.calls()
-    assert calls[0] == "systemctl --user disable --now plasma-assist-update.timer plasma-assist.service"
+    assert calls[:2] == [
+        "systemctl --user disable --now plasma-assist-update.timer",
+        "systemctl --user disable --now plasma-assist.service",
+    ]
     assert "systemctl --user daemon-reload" in calls
+
+
+@pytest.mark.parametrize("unit", ["plasma-assist-update.timer", "plasma-assist.service"])
+def test_uninstall_keeps_installed_files_when_stopping_a_unit_fails(home, unit):
+    home.install()
+    systemctl = home.stubs / "systemctl"
+    original = systemctl.read_text()
+    systemctl.write_text('#!/bin/sh\ncase "$*" in *"' + unit + '"*) exit 1 ;; esac\nexit 0\n')
+    result = home.run("packaging/uninstall.sh")
+    assert result.returncode != 0
+    assert unit in result.stderr
+    assert home.data.is_dir() and home.launcher.is_file() and home.dbus.is_file()
+    assert all((home.units / name).is_file() for name in UNITS)
+    systemctl.write_text(original)
+    assert home.run("packaging/uninstall.sh").returncode == 0
+    assert not home.data.exists() and not home.launcher.exists()
 
 
 def test_the_settings_window_gets_a_launcher_entry(home):

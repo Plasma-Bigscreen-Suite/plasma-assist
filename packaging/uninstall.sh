@@ -10,7 +10,12 @@ units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 services=${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services
 applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 
-systemctl --user disable --now plasma-assist-update.timer plasma-assist.service 2>/dev/null || true
+for unit in plasma-assist-update.timer plasma-assist.service; do
+    if [ -f "$units/$unit" ] && ! systemctl --user disable --now "$unit"; then
+        echo "Could not stop $unit; installed files were kept. Fix the user service error and retry uninstall.sh." >&2
+        exit 1
+    fi
+done
 rm -f "$units/plasma-assist.service" "$units/plasma-assist-update.service" "$units/plasma-assist-update.timer"
 systemctl --user daemon-reload 2>/dev/null || true
 rm -f "$services/org.bigscreen.Assist.service" "$applications/plasma-assist.desktop" \

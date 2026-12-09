@@ -186,8 +186,8 @@ class Glance(Protocol):
     async def state(self) -> dict[str, Any] | None:
         """Its get_state result; None when it is not on the bus or does not answer."""
 
-    async def open(self, experience: str, params: dict[str, Any]) -> str:
-        """Open an experience; its overlay id. GlanceError when refused."""
+    async def open(self, experience: str, params: dict[str, Any], presentation: str) -> str:
+        """Open an experience as `presentation`; its overlay id. GlanceError when refused."""
 
     async def dismiss(self, overlay_id: str) -> None:
         """Dismiss an overlay. Never raises: one that is gone is gone."""

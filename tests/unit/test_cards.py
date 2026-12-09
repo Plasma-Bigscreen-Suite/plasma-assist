@@ -23,7 +23,7 @@ def hourly(start: int, count: int) -> list[dict]:
 
 def test_a_forecast_card_shows_the_current_conditions_and_the_next_hours():
     card = cards.weather(STATE, hourly(12, 10), NOW, BERLIN)
-    assert card.experience == "weather"
+    assert (card.experience, card.presentation) == ("weather", "interactive")
     assert card.params["title"] == "Home"
     assert card.params["current"] == {"condition": "cloudy", "temperature": 4.3, "unit": "°C"}
     # From the current hour on (14:00 UTC), six of them, at the television's time of day.
@@ -67,6 +67,8 @@ def test_no_forecast_card_without_the_current_conditions():
 
 def test_a_timer_card_counts_down_to_its_end():
     assert cards.timer(1_765_290_000.0, 300) == Card("timer", {"ends_at": 1_765_290_000, "duration": 300})
+    # Over the application, never fullscreen.
+    assert cards.timer(1_765_290_000.0, 300).presentation == "interactive"
     labelled = cards.timer(1_765_290_000, 300, "  pasta ")
     assert labelled.params["label"] == "pasta"
     assert "label" not in cards.timer(1_765_290_000, 300, "").params

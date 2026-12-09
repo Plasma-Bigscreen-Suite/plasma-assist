@@ -44,16 +44,28 @@ async def test_an_evening_of_questions_back_and_cards(harness):
         state = await harness.until(lambda state: state["expandable"] == "weather", what="the forecast card")
         assert state["presented"] is True
         await harness.until(lambda state: len(harness.stubs("pw-play")) == 1, what="the spoken answer")
+        # A Glance from before `presentation` refuses the card: the refusal is passed on and the
+        # answer stays readable.
+        glance.legacy = True
+        assert (await remote.execute("expand"))["error"]["code"] == "invalid_request"
+        state = await harness.state()
+        assert (state["presented"], state["expanded"], state["expandable"]) == (True, None, "weather")
+        glance.legacy = False
         assert (await remote.execute("expand"))["result"] == {"experience": "weather"}
         opened = glance.requests[-2]  # open, then get_state to see that it shows
-        assert (opened["command"], opened["experience"]) == ("open", "weather")
+        assert (opened["command"], opened["experience"], opened["presentation"]) == (
+            "open",
+            "weather",
+            "interactive",
+        )
         assert opened["params"]["current"] == {"condition": "cloudy", "temperature": 4.0, "unit": "°C"}
         assert len(opened["params"]["hours"]) == 6 and opened["params"]["title"] == "Home"
         state = await harness.state()
         assert (state["expanded"], state["expandable"]) == ("weather", None)
         # Glance's own Back (it has the keyboard) closes the card: the compact answer comes back.
         glance.back()
-        await harness.until(lambda state: state["expanded"] is None, what="the compact answer")
+        state = await harness.until(lambda state: state["expanded"] is None, what="the compact answer")
+        assert (state["presented"], state["expandable"], state["state"]) == (True, "weather", "responding")
         # Opened again, and Back sent by the remote closes it once more.
         assert (await remote.execute("expand"))["ok"]
         card = glance.active["overlay_id"]

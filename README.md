@@ -182,8 +182,8 @@ card it opened). One press does one thing:
 | The compact panel | The turn stops, the microphone closes, the voice is silenced, the panel goes, and the conversation ends (the next press starts a new one) | `{"action": "dismissed"}` |
 | Nothing of the assistant | Nothing | `{"action": "none"}` |
 
-While a card is open it has the keyboard (Glance's `State` is `fullscreen`), so the physical Back
-goes to Glance, which closes it; the assistant sees the card gone (Glance's `StateChanged`) and
+While a card is open it has the keyboard (Glance's `State` is `interactive`), so the physical
+Back goes to Glance, which closes it; the assistant sees the card gone (Glance's `StateChanged`) and
 brings the compact panel back by itself, as `back` would have. `cancel` still stops a turn and
 dismisses a question waiting for a press (`{"action": "dismissed"}`), as before.
 
@@ -217,9 +217,14 @@ that sends `cancel` while `AwaitingReply` is true keeps working.
 
 ### Cards
 
-Some answers say more on the whole screen. The assistant does not draw them: it opens them as
-Glance experiences with Glance's `open`, and only when Glance is on the bus and lists the
-experience in its `get_state` (`experiences`). Without Glance, the answer stays compact.
+Some answers say more as a card. The assistant does not draw them: it opens them as Glance
+experiences with Glance's `open` and `"presentation": "interactive"`: centred over what plays,
+half the width of the screen, with the programme still visible around it, and with the keyboard
+until it closes. Never fullscreen. A card is offered only when Glance is on the bus and lists the
+experience in its `get_state` (`experiences`) with the `interactive` presentation. Without Glance,
+the answer stays compact. A Glance that refuses the card (one from before `presentation` on
+`open` answers `invalid_request`) has its refusal passed on by `expand`; the compact answer stays
+on screen.
 
 - **A forecast** (Glance's `weather`): for a weather question. Home Assistant's `intent-end`
   names the weather entity and nothing of the forecast, so the assistant asks Home Assistant for
@@ -228,7 +233,7 @@ experience in its `get_state` (`experiences`). Without Glance, the answer stays 
 - **A timer** (Glance's `timer`, a large countdown) and **a video** (Glance's `video`): the
   mechanism is there, the data is not; see "Limits".
 
-While the answer on screen has a card, the panel says "Expand for the full view" and the
+While the answer on screen has a card, the panel says "Expand for more" and the
 `Expandable` property is `true`. The `expand` command opens it; the panel steps aside while the
 card is open (`Expanded` names the experience), and Back brings it back. The panel takes no
 keys, so a remote button sends `expand`; for example the Info button, only while there is

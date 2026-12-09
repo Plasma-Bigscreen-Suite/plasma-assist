@@ -35,7 +35,8 @@ in the unit tests. The rules, from the plan's decisions:
   back with the same question and answer, nothing is asked again), then the compact view (the
   turn stops, the microphone closes, the voice is silenced, the conversation ends). A card closed
   on Glance itself (its own Back, while it has the keyboard) ends in the same place.
-- Cards (cards.py): an answer whose data makes a card, and whose experience Glance offers, can be
+- Cards (cards.py): an answer whose data makes a card, and whose experience Glance offers in the
+  card's presentation (interactive: over the application, with the keyboard), can be
   opened with `expand`. An offer belongs to its turn: once the turn is over, cancelled or
   followed by another, it is never opened. A new turn leaves an open card on Glance, as Glance's
   own; it is no longer the assistant's to close.
@@ -129,19 +130,23 @@ class Shown:
 
 
 def showing(state: dict[str, Any] | None, overlay_id: str) -> bool:
-    """Whether Glance's state says it shows the experience opened as `overlay_id`."""
-    if not isinstance(state, dict) or state.get("experience") is None:
-        return False
-    active = state.get("active")
+    """Whether Glance's state says it shows the overlay `overlay_id` (its top-level `experience`
+    names only a fullscreen one, so the active overlay's id is what tells)."""
+    active = state.get("active") if isinstance(state, dict) else None
     return isinstance(active, dict) and active.get("overlay_id") == overlay_id
 
 
-def offers(state: dict[str, Any] | None, experience: str) -> bool:
-    """Whether Glance can open `experience` now: it answers, takes `open`, and has it."""
+def offers(state: dict[str, Any] | None, card: Card) -> bool:
+    """Whether Glance can open `card` now: it answers, takes `open`, and has its experience, in
+    the card's presentation when it lists the presentations it has. A Glance that does not list
+    them is asked anyway; its refusal is passed on by `expand`."""
     if not isinstance(state, dict) or "open" not in (state.get("capabilities") or []):
         return False
-    listed = state.get("experiences") or []
-    return any(isinstance(item, dict) and item.get("id") == experience for item in listed)
+    for item in state.get("experiences") or []:
+        if isinstance(item, dict) and item.get("id") == card.experience:
+            presentations = item.get("presentations")
+            return not isinstance(presentations, list) or card.presentation in presentations
+    return False
 
 
 class Service:
@@ -467,7 +472,7 @@ class Service:
         self._opening = True
         try:
             try:
-                overlay_id = await self.glance.open(experience, offer.card.params)
+                overlay_id = await self.glance.open(experience, offer.card.params, offer.card.presentation)
             except GlanceError as error:
                 code = error.code if error.code in protocol.ERROR_CODES else "unavailable"
                 raise Refusal(code, f"Glance: {error.message}"[:300]) from None
@@ -522,7 +527,7 @@ class Service:
         card = await self.cards.card_for(answer)
         if card is None or key != self._key():
             return
-        if not offers(await self.glance.state(), card.experience) or key != self._key():
+        if not offers(await self.glance.state(), card) or key != self._key():
             return
         self._offer = Offer(key, card, self._question, self._answer)
         self._reconcile()

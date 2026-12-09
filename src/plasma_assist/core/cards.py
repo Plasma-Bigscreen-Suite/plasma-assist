@@ -1,10 +1,11 @@
 """Cards: an answer shown in full on Glance, when the content gains from it.
 
-The compact panel of the overlay holds the question and a short answer. Some answers say more on
-the whole screen: a forecast, a timer counting down, a video. Those are Glance experiences that
-the assistant opens with Glance's `open` (contracts.md, section 2); it never draws them itself.
-Here the parameters of each are built and checked, from data the adapters fetched; nothing here
-does I/O.
+The compact panel of the overlay holds the question and a short answer. Some answers say more as
+a card: a forecast, a timer counting down, a video. Those are Glance experiences that the
+assistant opens with Glance's `open` (contracts.md, section 2); it never draws them itself. A card
+opens `interactive`: centred over what plays, which stays visible around it, and with the
+keyboard, so Back closes it on Glance. Here the parameters of each are built and checked, from
+data the adapters fetched; nothing here does I/O.
 
 Experiences and their parameters, as Glance defines them:
 
@@ -20,6 +21,8 @@ from datetime import datetime, tzinfo
 from typing import Any
 
 WEATHER, TIMER, VIDEO = "weather", "timer", "video"
+# How Glance presents a card: over the application, never fullscreen (all three take it).
+INTERACTIVE = "interactive"
 # How many hours of the forecast a card shows (Glance takes up to 8).
 HOURS = 6
 MAX_DURATION = 86400
@@ -30,10 +33,11 @@ MAX_UNIT = 16
 
 @dataclass(frozen=True)
 class Card:
-    """A Glance experience and its parameters."""
+    """A Glance experience, its parameters and how Glance presents it."""
 
     experience: str
     params: dict[str, Any] = field(default_factory=dict)
+    presentation: str = INTERACTIVE
 
 
 def _text(value: object, limit: int) -> str | None:

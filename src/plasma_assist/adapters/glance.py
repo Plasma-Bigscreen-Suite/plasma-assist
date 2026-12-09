@@ -79,8 +79,10 @@ class GlanceClient:
             log.debug("Glance's state: %s", error)
             return None
 
-    async def open(self, experience: str, params: dict[str, Any]) -> str:
-        result = await self._execute(self.open_timeout, "open", experience=experience, params=params)
+    async def open(self, experience: str, params: dict[str, Any], presentation: str) -> str:
+        result = await self._execute(
+            self.open_timeout, "open", experience=experience, params=params, presentation=presentation
+        )
         overlay_id = result.get("overlay_id")
         if not isinstance(overlay_id, str) or not overlay_id:
             raise GlanceError("internal", "open answered without an overlay id")

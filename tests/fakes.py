@@ -385,15 +385,26 @@ class RecordingPublisher:
 
 class FakeGlance:
     """Glance: what it shows, what it was asked, and a way to close what it shows (its own Back).
-    `present` False: not on the bus. `queue_behind`: an experience it shows and never preempts."""
+    `present` False: not on the bus. `queue_behind`: an experience it shows and never preempts.
+    It refuses a presentation an experience does not have, as Glance does; `presentations` None
+    is a Glance that does not list them in its state."""
 
     EXPERIENCES = ("camera", "video", "weather", "timer")
+    PRESENTATIONS: ClassVar[dict[str, list[str]]] = {
+        "camera": ["passive", "interactive", "fullscreen"],
+        "video": ["passive", "interactive", "fullscreen"],
+        "weather": ["interactive", "fullscreen"],
+        "timer": ["interactive", "fullscreen"],
+    }
 
     def __init__(self) -> None:
         self.present = True
         self.experiences = list(self.EXPERIENCES)
+        self.presentations: dict[str, list[str]] | None = {
+            name: list(names) for name, names in self.PRESENTATIONS.items()
+        }
         self.active: dict[str, Any] | None = None
-        self.opened: list[tuple[str, dict[str, Any]]] = []
+        self.opened: list[tuple[str, dict[str, Any], str]] = []
         self.dismissed: list[str] = []
         self.refuse: str | None = None
         self.queue_behind: str | None = None
@@ -405,28 +416,35 @@ class FakeGlance:
     def state(self) -> dict[str, Any] | None:
         if not self.present:
             return None
+        fullscreen = self.active is not None and self.active["presentation"] == "fullscreen"
+        listed = []
+        for name in self.experiences:
+            item: dict[str, Any] = {"id": name, "params": []}
+            if self.presentations is not None:
+                item["presentations"] = self.presentations[name]
+            listed.append(item)
         return {
-            "state": "fullscreen" if self.active else "idle",
+            "state": self.active["presentation"] if self.active else "idle",
             "capabilities": ["show", "open", "expand", "minimize", "dismiss", "toggle", "get_state"],
             "active": self.active,
-            "experience": self.active["experience"] if self.active else None,
-            "experiences": [
-                {"id": name, "presentations": ["fullscreen"], "params": []} for name in self.experiences
-            ],
+            "experience": self.active["experience"] if fullscreen else None,
+            "experiences": listed,
         }
 
-    async def open(self, experience: str, params: dict[str, Any]) -> str:
+    async def open(self, experience: str, params: dict[str, Any], presentation: str) -> str:
         if self.gate is not None:
             await self.gate.wait()
         if not self.present:
             raise GlanceError("unavailable", "org.bigscreen.Glance is not on the bus")
         if self.refuse:
             raise GlanceError(self.refuse, "refused")
+        if presentation not in self.PRESENTATIONS[experience]:
+            raise GlanceError("invalid_request", "presentation is not supported by this experience")
         self._ids += 1
         overlay_id = f"o{self._ids}"
-        self.opened.append((experience, params))
+        self.opened.append((experience, params, presentation))
         if self.queue_behind is None:
-            self.active = {"overlay_id": overlay_id, "experience": experience}
+            self.active = {"overlay_id": overlay_id, "experience": experience, "presentation": presentation}
         self.changed()
         return overlay_id
 

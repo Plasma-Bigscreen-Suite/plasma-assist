@@ -119,7 +119,7 @@ async def test_a_weather_answer_opens_as_a_card_and_back_brings_the_answer_back(
     assert state["expandable"] == "weather" and state["expanded"] is None
     assert w.publisher.expandables == [True]
     assert (await w.execute("expand"))["result"] == {"experience": "weather"}
-    assert w.glance.opened == [("weather", WEATHER.params)]
+    assert w.glance.opened == [("weather", WEATHER.params, "interactive")]
     assert w.publisher.expansions == ["weather"]
     assert w.service.get_state()["expandable"] is None
     # The answer ends while the card is open: the card keeps the assistant on screen.
@@ -203,6 +203,12 @@ async def test_no_card_without_glance_or_its_experience():
     w.glance.experiences = ["camera", "video"]
     await turn(w, "what is the weather", FORECAST)
     assert w.service.get_state()["expandable"] is None
+    # A Glance that has the forecast only fullscreen: no card either.
+    w.glance.experiences = ["camera", "video", "weather"]
+    w.glance.presentations = {"camera": [], "video": [], "weather": ["fullscreen"]}
+    await turn(w, "what is the weather", FORECAST)
+    assert w.service.get_state()["expandable"] is None
+    assert w.glance.opened == []
 
 
 async def test_a_card_for_a_turn_that_is_over_is_never_offered():
@@ -272,6 +278,68 @@ async def test_glance_refusing_a_card_is_said():
     assert w.service.get_state()["expanded"] is None
 
 
+async def collapsed(by_glance: bool) -> tuple:
+    """What is on screen and what was asked after a forecast card closes, by Glance's own Back (it
+    has the keyboard while the card is interactive) or by `back`."""
+    w = await world()
+    await turn(w, "what is the weather", FORECAST)
+    assert (await w.execute("expand"))["ok"]
+    assert w.glance.active["presentation"] == "interactive"
+    if by_glance:
+        w.glance.back()
+        await settle()
+    else:
+        assert (await w.execute("back"))["result"] == {"action": "collapsed"}
+    p = w.publisher
+    return (
+        w.service.get_state(),
+        p.transcripts[-1],
+        p.responses[-1],
+        p.expansions,
+        p.presents,
+        p.expandables,
+        len(w.ha.runs),
+        len(w.player.played),
+        w.glance.active,
+    )
+
+
+async def test_glance_closing_the_card_ends_where_back_does():
+    by_glance, by_back = await collapsed(True), await collapsed(False)
+    assert by_glance == by_back
+    state, transcript, response, expansions, *_ = by_glance
+    assert (state["presented"], state["expanded"], state["expandable"]) == (True, None, "weather")
+    assert (transcript, response, expansions) == (("what is the weather", True), FORECAST, ["weather", ""])
+
+
+async def test_a_glance_that_refuses_the_presentation_leaves_the_answer_readable():
+    # One from before `presentation` on `open`, which does not list presentations and refuses
+    # the field as unknown.
+    w = await world()
+    w.glance.presentations = None
+    await turn(w, "what is the weather", FORECAST)
+    assert w.service.get_state()["expandable"] == "weather"
+    w.glance.refuse = "invalid_request"
+    reply = await w.execute("expand")
+    assert reply["error"]["code"] == "invalid_request"
+    state = w.service.get_state()
+    assert (state["presented"], state["expanded"], state["state"]) == (True, None, "responding")
+    assert (w.publisher.transcripts[-1], w.publisher.responses[-1]) == (
+        ("what is the weather", True),
+        FORECAST,
+    )
+    assert w.glance.active is None and w.publisher.expansions == []
+    # One that lists the experience, but not in this presentation, refuses it as Glance does.
+    w = await world()
+    w.cards.cards[FORECAST] = Card("weather", WEATHER.params, "passive")
+    w.glance.presentations = None
+    await turn(w, "what is the weather", FORECAST)
+    reply = await w.execute("expand")
+    assert reply["error"] == {**reply["error"], "code": "invalid_request"}
+    assert "presentation" in reply["error"]["message"]
+    assert w.service.get_state()["presented"] is True and w.glance.opened == []
+
+
 async def test_a_new_turn_leaves_the_card_to_glance():
     w = await world()
     await turn(w, "what is the weather", FORECAST)
@@ -331,7 +399,7 @@ async def test_the_whole_evening():
     await turn(w, "five minutes", "Timer set for five minutes.", press=False)
     assert w.service.get_state()["expandable"] == "timer"
     assert (await w.execute("expand"))["result"] == {"experience": "timer"}
-    assert w.glance.opened == [("timer", TIMER.params)]
+    assert w.glance.opened == [("timer", TIMER.params, "interactive")]
     assert (await w.execute("back"))["result"] == {"action": "collapsed"}
     assert w.publisher.transcripts[-1] == ("five minutes", True)
     assert w.publisher.responses[-1] == "Timer set for five minutes."

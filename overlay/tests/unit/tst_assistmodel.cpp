@@ -356,7 +356,7 @@ private Q_SLOTS:
         model.setExpandable(true);
         model.setExpandable(true);
         QVERIFY(model.expandable());
-        QCOMPARE(model.expandHint(), QStringLiteral("Expand for the full view"));
+        QCOMPARE(model.expandHint(), QStringLiteral("Expand for more"));
         model.setExpandable(false);
         QCOMPARE(model.expandHint(), QString());
         QCOMPARE(spy.count(), 2);

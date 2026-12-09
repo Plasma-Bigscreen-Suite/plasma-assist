@@ -204,7 +204,7 @@ void AssistModel::setExpandable(bool expandable)
 
 QString AssistModel::expandHint() const
 {
-    return m_expandable ? tr("Expand for the full view") : QString();
+    return m_expandable ? tr("Expand for more") : QString();
 }
 
 void AssistModel::setResponse(const QString &text)

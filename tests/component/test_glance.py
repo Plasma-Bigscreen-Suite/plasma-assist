@@ -34,12 +34,19 @@ async def test_open_watch_and_dismiss(bus, glance):
     state = await client.state()
     assert state["experience"] is None and "open" in state["capabilities"]
     params = {"ends_at": 1_765_290_300, "duration": 300}
-    overlay_id = await client.open("timer", params)
-    assert glance.requests[-1]["command"] == "open"
-    assert (glance.requests[-1]["experience"], glance.requests[-1]["params"]) == ("timer", params)
+    overlay_id = await client.open("timer", params, "interactive")
+    opened = glance.requests[-1]
+    assert opened["command"] == "open"
+    assert (opened["experience"], opened["params"], opened["presentation"]) == (
+        "timer",
+        params,
+        "interactive",
+    )
     await until(lambda: changes)
+    # Over the application: Glance names the experience only while it is fullscreen.
     state = await client.state()
-    assert (state["active"]["overlay_id"], state["experience"]) == (overlay_id, "timer")
+    assert (state["active"]["overlay_id"], state["active"]["presentation"]) == (overlay_id, "interactive")
+    assert (state["state"], state["experience"]) == ("interactive", None)
     # Every request has its own id.
     assert len({request["id"] for request in glance.requests}) == len(glance.requests)
     count = len(changes)
@@ -52,7 +59,7 @@ async def test_open_watch_and_dismiss(bus, glance):
     await until(lambda: len(changes) > count)
     assert await client.state() is None
     with pytest.raises(GlanceError) as caught:
-        await client.open("timer", params)
+        await client.open("timer", params, "interactive")
     assert caught.value.code == "unavailable"
     await client.dismiss(overlay_id)  # never raises
 
@@ -60,8 +67,20 @@ async def test_open_watch_and_dismiss(bus, glance):
 async def test_refusals_and_odd_replies(bus, glance):
     client = GlanceClient(bus)
     with pytest.raises(GlanceError) as caught:
-        await client.open("dashboard", {})
+        await client.open("dashboard", {}, "interactive")
     assert (caught.value.code, caught.value.message) == ("not_found", "no such experience")
+    # A presentation the experience does not have, and a Glance from before `presentation`.
+    with pytest.raises(GlanceError) as caught:
+        await client.open("timer", {}, "passive")
+    assert (caught.value.code, caught.value.message) == (
+        "invalid_request",
+        "presentation is not supported by this experience",
+    )
+    glance.legacy = True
+    with pytest.raises(GlanceError) as caught:
+        await client.open("timer", {}, "interactive")
+    assert caught.value.code == "invalid_request"
+    glance.legacy = False
     for raw, code in (
         ("not json", "internal"),
         ("[1]", "internal"),
@@ -70,7 +89,7 @@ async def test_refusals_and_odd_replies(bus, glance):
     ):
         glance.raw_reply = raw
         with pytest.raises(GlanceError) as caught:
-            await client.open("timer", {})
+            await client.open("timer", {}, "interactive")
         assert caught.value.code == code
     assert await client.state() is None
 
@@ -91,7 +110,7 @@ async def test_a_glance_that_does_not_answer(bus):
     client = GlanceClient(bus, timeout=0.1, open_timeout=0.1)
     try:
         with pytest.raises(GlanceError) as caught:
-            await client.open("timer", {})
+            await client.open("timer", {}, "interactive")
         assert caught.value.code == "timeout"
         assert await client.state() is None
     finally:
@@ -103,7 +122,7 @@ async def test_a_glance_whose_interface_is_missing(bus):
     await other.request_name(NAME)
     try:
         with pytest.raises(GlanceError) as caught:
-            await GlanceClient(bus).open("timer", {})
+            await GlanceClient(bus).open("timer", {}, "interactive")
         assert caught.value.code == "unavailable"
     finally:
         other.disconnect()
@@ -127,5 +146,5 @@ async def test_a_broken_connection():
             raise EOFError
 
     with pytest.raises(GlanceError) as caught:
-        await GlanceClient(Broken()).open("timer", {})
+        await GlanceClient(Broken()).open("timer", {}, "interactive")
     assert caught.value.code == "unavailable"

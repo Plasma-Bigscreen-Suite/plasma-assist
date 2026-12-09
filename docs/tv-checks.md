@@ -24,9 +24,10 @@ remote. Each step says what to look for. Run them with Home Assistant connected,
 
 ## Back
 
-5. Ask "what is the weather". When "Expand for the full view" shows, send `expand` (the button
+5. Ask "what is the weather". When "Expand for more" shows, send `expand` (the button
    bound to it, or `plasma-assist expand`).
-   - The forecast opens full screen on Glance, the panel steps aside.
+   - The forecast opens on Glance as a card in the middle, half the width of the screen, with the
+     video still visible around it; the panel steps aside. The card has the keyboard.
 6. Press Back.
    - The forecast closes; the panel comes back with the same question and answer. Nothing is
      spoken again, nothing is asked again (Home Assistant's Assist debug shows no new run).

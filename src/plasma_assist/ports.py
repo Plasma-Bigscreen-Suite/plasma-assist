@@ -53,6 +53,10 @@ class HomeAssistant(Protocol):
     def version(self) -> str | None:
         """Home Assistant's version, from the last login."""
 
+    @property
+    def device_id(self) -> str | None:
+        """The television's device in Home Assistant, which runs carry; None when not known."""
+
     async def pipelines(self) -> tuple[list[dict[str, Any]], str | None]:
         """The pipelines and the id of the preferred one; raises when not connected."""
 

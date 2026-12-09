@@ -39,13 +39,31 @@ remote. Each step says what to look for. Run them with Home Assistant connected,
 9. Repeat 5 and close the forecast with Glance's own handling (Back while it has the keyboard, if
    the remote's Back passes the key to Glance first): the panel comes back by itself, as in 6.
 
-## A timer (once Home Assistant can set one for the television)
+## A timer
 
-Not possible yet: see the README, "Limits". When it is:
+Needs the Bigscreen Bridge integration with voice timers in Home Assistant, and the bridge
+running on the television.
 
-10. Say "set a timer for five minutes", open the countdown with `expand`, press Back twice.
-    - First Back: the countdown closes and the panel shows "set a timer for five minutes" and the
-      answer again. Second Back: the panel goes.
-    - The timer still runs (Home Assistant's timer list shows it) and is announced when it ends.
+10. `journalctl --user -u plasma-assist.service -g "Timers are set"` shows the line after the
+    assistant connected (otherwise `-g "No voice timers"` says why).
+11. Start a video. Say "set a timer for five minutes".
+    - The answer is spoken and the panel says "Expand for more". Home Assistant's **Settings →
+      Voice assistants → Assist → debug** shows the run with the television's device.
+12. Send `expand`.
+    - The countdown opens over the video, in the middle, half the width of the screen; the video
+      is still visible around it; the panel steps aside.
+13. Press Back.
+    - The countdown closes; the panel shows "set a timer for five minutes" and the answer again.
+      Nothing is spoken again.
+14. Press Back again.
+    - The panel goes; the video has the remote again (play/pause works).
+    - The timer still runs: Home Assistant's timer of the device, or "how much time is left on my
+      timer", says so.
+15. Set another one and open its countdown. Press the assistant button and say "add a minute to
+    the timer": the countdown opens again with a minute more. Then say "pause the timer" (or
+    "cancel the timer"): the countdown closes, and the answer to that request is shown.
+16. Let a timer end with the countdown closed: the television shows "Timer finished" (from the
+    integration, through Glance) once, and the assistant says nothing.
+17. A command without an area ("turn on the lights") now goes to the television's area.
 
 Write the result of each step, with the date and the release, in the README's validation log.

@@ -230,8 +230,17 @@ on screen.
   names the weather entity and nothing of the forecast, so the assistant asks Home Assistant for
   the entity's state (`get_states`) and its hourly forecast (`weather.get_forecasts`) on the
   connection it already has: the current conditions and the next six hours.
-- **A timer** (Glance's `timer`, a large countdown) and **a video** (Glance's `video`): the
-  mechanism is there, the data is not; see "Limits".
+- **A timer** (Glance's `timer`, a large countdown): for a timer set or changed in the turn,
+  "set a timer for five minutes", or "set a timer", "How long?", "five minutes" in the
+  follow-up. It needs the Bigscreen Bridge integration with voice timers in Home Assistant: see
+  [docs/home-assistant.md](docs/home-assistant.md), "Voice timers". A countdown the assistant
+  opened follows its timer, also after later turns ("pause the timer"): it closes when the timer
+  is paused, cancelled or finished (if it is the card of the answer on screen, that answer comes
+  back, as after Back) and opens again with the new end when time is added. Closing it never
+  stops the timer. A finished timer is announced on the television by the integration, through
+  Glance, not by the assistant. Timers changed outside a turn (from another device, or from an
+  automation) are not shown.
+- **A video** (Glance's `video`): the mechanism is there, the data is not; see "Limits".
 
 While the answer on screen has a card, the panel says "Expand for more" and the
 `Expandable` property is `true`. The `expand` command opens it; the panel steps aside while the
@@ -276,16 +285,11 @@ do nothing. A remote that cannot do this can run `plasma-assist activate` as a c
 - Whether a question is asked back is Home Assistant's decision (`continue_conversation`). The
   assistant never reads it out of the words of an answer; how Home Assistant arrives at it for a
   given conversation agent is Home Assistant's business.
-- No timer cards yet. Home Assistant (2026.12) starts a voice timer only for a device that
-  registered a timer handler (Assist satellites do) or that has a `timer_list` entity; a
-  pipeline run without such a `device_id` gets "Sorry, timers are not supported on this device".
-  The assistant is a WebSocket client, not a satellite, so "set a timer for five minutes" does
-  not make a timer, and `intent-end` carries no data of one either. A timer card needs the
-  television's device in Home Assistant to own a `timer_list` entity (the Bigscreen Bridge
-  integration could add one) and the assistant to send that device's id with its runs and read
-  the timers from that entity; until then the answer stays compact. Home Assistant's built-in
-  sentences for a timer all name a duration, so "set a timer" alone is not understood; only a
-  conversation integration that asks back ("How long?") gets there in two turns.
+- Timers need the Bigscreen Bridge integration with voice timers (ha-bigscreen-bridge) in Home
+  Assistant. Without it, "set a timer for five minutes" is answered "Sorry, timers are not
+  supported on this device", as before. Home Assistant's built-in sentences for a timer all name
+  a duration, so "set a timer" alone is not understood by the built-in conversation agent; only
+  a conversation integration that asks back ("How long?") gets there in two turns.
 - No video cards: no Home Assistant answer carries a video to show.
 - Push-to-talk asks Home Assistant not to end the audio at a pause with `input.no_vad`, which Home
   Assistant reads for every audio run but documents nowhere and names in its schema only for runs
@@ -317,6 +321,15 @@ microphone, speakers or display):
   is over never opened, at the service level with fakes and with the real service program, the
   fake Home Assistant (a weather question with its forecast, a question asked back and answered
   in the follow-up turn) and a fake Glance on the private bus.
+- Voice timers: the timer subscription with and without the bridge's id, `device_id` in every
+  run once the integration answers, a Home Assistant without the integration or refusing it (runs
+  as before, asked again only on the next connection), the snapshot sent again after the
+  integration reloads; the countdown offered for a timer of the turn, closed when the timer is
+  paused, cancelled or finished, opened again when time is added, and never offered for a turn
+  that was interrupted or dismissed, at the service level, and with the real service program,
+  the fake Home Assistant speaking the integration's command, a fake Glance and a fake bridge:
+  the weather, a press, "set a timer", "five minutes" in the follow-up, the countdown, Back twice,
+  and the timer still running.
 - The installer, the updater and `get.sh` with every outside tool replaced by a stand-in.
 - The release build (wheel, overlay, source, checksums) on the television's toolchain.
 
@@ -330,7 +343,8 @@ Not yet checked on the television itself:
 - Push-to-talk with the real remote and a real Home Assistant (that it honours `no_vad` for a run
   that starts at speech to text).
 - How the overlay looks and that it never takes focus, under KWin on the real display; Back
-  twice from an open card with the real remote: [docs/tv-checks.md](docs/tv-checks.md).
+  twice from an open card with the real remote; a voice timer with the real integration:
+  [docs/tv-checks.md](docs/tv-checks.md).
 - A press to send, to answer while the assistant speaks, and to answer a question asked back,
   with the real remote and its USB microphone (that a reopened microphone hears sound again).
 - Ducking of a playing video, and pausing and playing again the real players (Sendspin,

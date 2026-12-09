@@ -364,13 +364,30 @@ async def test_fetch_refuses_a_streamed_answer_that_grows_too_large(connected):
 # Servers that are not quite Home Assistant.
 
 
+class Unsubscribed:
+    """A WebSocket whose handler never sees the timer subscription: left unanswered, as by a
+    server that knows nothing of it."""
+
+    def __init__(self, ws):
+        self.ws = ws
+
+    async def receive(self):
+        while True:
+            message = await self.ws.receive()
+            if message.type != aiohttp.WSMsgType.TEXT or homeassistant.TIMERS not in message.data:
+                return message
+
+    def __getattr__(self, name):
+        return getattr(self.ws, name)
+
+
 async def odd_server(handler):
     app = web.Application()
 
     async def websocket(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        await handler(ws)
+        await handler(Unsubscribed(ws))
         await ws.close()
         return ws
 

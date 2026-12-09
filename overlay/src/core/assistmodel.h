@@ -23,13 +23,21 @@ class AssistModel : public QObject
     Q_PROPERTY(QString prompt READ prompt NOTIFY promptChanged)
     Q_PROPERTY(bool awaitingReply READ awaitingReply NOTIFY awaitingReplyChanged)
     Q_PROPERTY(QString playbackStatus READ playbackStatus NOTIFY playbackStatusChanged)
+    Q_PROPERTY(bool hearing READ hearing NOTIFY stateChanged)
+    Q_PROPERTY(QString question READ question NOTIFY questionChanged)
+    Q_PROPERTY(bool presented READ presented NOTIFY presentedChanged)
+    Q_PROPERTY(QString expanded READ expanded NOTIFY expandedChanged)
+    Q_PROPERTY(bool expandable READ expandable NOTIFY expandableChanged)
+    Q_PROPERTY(QString expandHint READ expandHint NOTIFY expandableChanged)
 
 public:
     explicit AssistModel(QObject *parent = nullptr);
 
     QString state() const { return m_state; }
-    // Shown during a turn, and while a question asked back waits for a press.
-    bool visible() const { return m_state != QLatin1String("idle") || m_awaitingReply; }
+    // Shown during a turn, while a question asked back waits for a press, and while the service
+    // says that something of it is on screen (Presented: an answer brought back by Back); not
+    // while its card is open on Glance, which shows the answer in full instead.
+    bool visible() const { return (m_state != QLatin1String("idle") || m_awaitingReply || m_presented) && m_expanded.isEmpty(); }
     bool listening() const { return m_state == QLatin1String("listening"); }
     qreal level() const { return m_level; }
     // How strongly the edge glows: with the voice while listening, steady while answering.
@@ -51,6 +59,17 @@ public:
     bool awaitingReply() const { return m_awaitingReply; }
     // A short line under the answer when it could not be spoken; empty otherwise.
     QString playbackStatus() const { return m_playbackStatus; }
+    // The turn takes in what is said (waiting for Home Assistant, or listening).
+    bool hearing() const { return m_state == QLatin1String("wake") || m_state == QLatin1String("listening"); }
+    // What the person asked: the last final transcript, kept apart from the live captions and
+    // never overwritten by the answer streaming in. A new turn clears it.
+    QString question() const { return m_question; }
+    bool presented() const { return m_presented; }
+    // The Glance experience of the card the assistant opened, or "".
+    QString expanded() const { return m_expanded; }
+    bool expandable() const { return m_expandable; }
+    // Says that the answer has more to show, while it has.
+    QString expandHint() const;
 
 public Q_SLOTS:
     void setState(const QString &state);
@@ -63,6 +82,9 @@ public Q_SLOTS:
     void setAwaitingReply(bool awaiting);
     // The service's Playback signal: "failed" when the answer could not be spoken.
     void setPlayback(const QString &status);
+    void setPresented(bool presented);
+    void setExpanded(const QString &experience);
+    void setExpandable(bool expandable);
 
 Q_SIGNALS:
     void stateChanged();
@@ -80,6 +102,10 @@ Q_SIGNALS:
     void promptChanged();
     void awaitingReplyChanged();
     void playbackStatusChanged();
+    void questionChanged();
+    void presentedChanged();
+    void expandedChanged();
+    void expandableChanged();
 
 private:
     QString m_state = QStringLiteral("idle");
@@ -92,4 +118,11 @@ private:
     QString m_mode;
     bool m_awaitingReply = false;
     QString m_playbackStatus;
+    QString m_question;
+    bool m_presented = false;
+    QString m_expanded;
+    bool m_expandable = false;
+
+    // Emits visibleChanged and dotVisibleChanged for whatever `change` does to them.
+    template <typename Change> void changingVisibility(Change change);
 };

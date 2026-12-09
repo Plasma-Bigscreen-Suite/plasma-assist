@@ -233,6 +233,43 @@ async def test_mode_property(service, watcher):
     assert heard == [{"Mode": "hold"}, {"Mode": ""}]
 
 
+async def test_what_is_on_screen(service, watcher):
+    assist = watcher.get_interface(NAME)
+    properties = watcher.get_interface("org.freedesktop.DBus.Properties")
+    heard = []
+    properties.on_properties_changed(
+        lambda interface, changed, invalidated: heard.append({k: v.value for k, v in changed.items()})
+    )
+    assert (await assist.get_presented(), await assist.get_expanded(), await assist.get_expandable()) == (
+        False,
+        "",
+        False,
+    )
+    await asyncio.sleep(0.05)
+    for _ in range(2):
+        service.presented(True)
+        service.expandable(True)
+        service.expanded("timer")
+    assert (await assist.get_presented(), await assist.get_expanded(), await assist.get_expandable()) == (
+        True,
+        "timer",
+        True,
+    )
+    service.expanded("")
+    service.expandable(False)
+    service.presented(False)
+    await until(lambda: len(heard) >= 6)
+    await asyncio.sleep(0.05)
+    assert heard == [
+        {"Presented": True},
+        {"Expandable": True},
+        {"Expanded": "timer"},
+        {"Expanded": ""},
+        {"Expandable": False},
+        {"Presented": False},
+    ]
+
+
 async def test_awaiting_reply_property(service, watcher):
     assist = watcher.get_interface(NAME)
     properties = watcher.get_interface("org.freedesktop.DBus.Properties")

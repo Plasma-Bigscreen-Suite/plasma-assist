@@ -96,9 +96,9 @@ A unit test compares this table with the code and fails when they differ.
 | --- | --- | --- | --- |
 | `colors` | `["#3d7bff", "#8f5bff", "#ff5fa2", "#35d0ba"]` | a list of 2 to 6 colours such as #3d7bff | The colours of the glow along the screen edges. |
 | `intensity` | `0.8` | a number from 0 to 1 | How strong the glow is. |
-| `text_scale` | `1.0` | a number from 0.5 to 2 | The size of the captions and the answer, times the size for the screen. |
-| `motion` | `"full"` | one of: full, reduced, none | `reduced` halves the animations and stops the drifting colours; `none` switches without animation. |
-| `overscan` | `0.05` | a number from 0 to 0.15 | The part of the screen height kept clear at the edges, for televisions that crop the picture. |
+| `text_scale` | `1.0` | a number from 0.5 to 2 | The size of the captions, the question and the answer, times the size for the screen. |
+| `motion` | `"full"` | one of: full, reduced, none | `reduced` halves the animations, stops the drifting colours, and the answer panel fades in and out instead of sliding from the right edge; `none` switches without animation. |
+| `overscan` | `0.05` | a number from 0 to 0.15 | The part of the screen height kept clear at the edges, for televisions that crop the picture; the answer panel sits inside it at the right edge, and gets narrower rather than reach into the middle third of the screen. |
 | `captions` | `true` | true or false | Show what you say while you say it, when live captions are installed (`plasma-assist setup --captions`). |
 | `listen_timeout` | `15.0` | a number from 3 to 60 | Seconds to wait for you to start and finish speaking. |
 | `max_hold` | `30.0` | a number from 5 to 60 | Seconds a turn listens while the remote's assistant button is held (push-to-talk); held longer, what was heard is sent and answered as if the button had been let go. |

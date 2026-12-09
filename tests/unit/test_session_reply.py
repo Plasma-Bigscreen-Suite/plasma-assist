@@ -531,3 +531,39 @@ def test_without_pausing_or_ducking_there_is_nothing_to_give_back():
     ducking_only = asked_back(pause_playback=False)
     ducking_only.tick(ducking_only.deadline)
     assert ducking_only.tick(ducking_only.deadline) == [Unduck()]
+
+
+# Back: everything of the exchange goes.
+
+
+def test_back_ends_a_turn_and_its_conversation():
+    session = asked_back(follow_up="auto")
+    # The question was spoken: the follow-up turn listens, in the same conversation.
+    assert session.state == WAKE and session.conversation_id == "c1"
+    ended, effects = session.end(3.5)
+    assert ended
+    assert effects == [CancelRun(2), Unduck(), Resume()]
+    assert session.state == IDLE and session.last_outcome == "cancelled"
+    assert session.conversation_id is None and not session.conversation(3.6)
+    # The next press starts a new conversation.
+    assert session.activate("remote", 4) == [Pause(), Duck(), StartRun(3, None)]
+
+
+def test_back_silences_an_answer_being_spoken():
+    session = Session(Settings())
+    session.activate("remote", 0)
+    session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
+    session.update(ANSWER, 1)
+    session.update(events.SpeechReady("/a.mp3"), 1)
+    assert session.end(1.5) == (True, [CancelRun(1), StopPlayback(), Unduck(), Resume()])
+    assert not session.accepts_wake_word(1.6)
+
+
+def test_back_dismisses_a_question_waiting_for_a_press():
+    session = asked_back()
+    session.tick(session.deadline)
+    assert session.awaiting_reply
+    assert session.end(10) == (True, [Unduck(), Resume()])
+    assert not session.awaiting_reply and session.conversation_id is None
+    assert session.end(11) == (False, [])

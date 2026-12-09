@@ -91,6 +91,11 @@ FOLLOW_UP_WINDOW = 15.0
 PEOPLE = ("remote", "wake_word", "cli")
 
 
+def reading_time(text: str) -> float:
+    """How long an answer stays on screen to be read, in seconds."""
+    return min(READ_MAX, READ_BASE + READ_PER_CHAR * len(text))
+
+
 # Effects: what the service does for the session.
 @dataclass(frozen=True)
 class StartRun:
@@ -314,6 +319,17 @@ class Session:
         self.conversation_id = None
         self.conversation_until = 0.0
         return True, self._give_back()
+
+    def end(self, now: float) -> tuple[bool, list[Effect]]:
+        """Back while the assistant is on screen: the turn stops (its run is cancelled, its voice
+        silenced), a question waiting for a press is dismissed, and the conversation is forgotten,
+        so the next press starts a new one. Whether there was a turn or a question to end."""
+        if self.state == IDLE:
+            return self.dismiss()
+        effects = self.cancel(now)
+        self.conversation_id = None
+        self.conversation_until = 0.0
+        return True, effects
 
     def heard_by_home_assistant(self, now: float) -> list[Effect]:
         """Home Assistant detected the wake word in the run that was streaming all along: that run
@@ -551,8 +567,7 @@ class Session:
             # The question was heard to its end: the follow-up turn listens now, not after the
             # time it takes to read.
             return self._finish(now, follow_up=True, outcome="done")
-        reading = min(READ_MAX, READ_BASE + READ_PER_CHAR * len(turn.answer))
-        self.deadline = now + reading
+        self.deadline = now + reading_time(turn.answer)
         return []
 
     def _fail(self, code: str, now: float) -> list[Effect]:

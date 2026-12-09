@@ -155,11 +155,12 @@ class MediaPlayers:
                     self._warn(error)
                 continue
             self._paused.append(_Paused(name, owner))
+            # Written down at once: a service that dies while the next player is asked (which may
+            # take CALL_TIMEOUT for each call) still plays this one again when it starts.
+            await asyncio.to_thread(self._write)
             process = await self._process(owner)
             if process is not None:
                 self._processes.add(process)
-        if self._paused:
-            await asyncio.to_thread(self._write)
 
     def processes(self) -> set[int]:
         return set(self._processes)

@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QQmlEngine>
+#include <QQuickItem>
 #include <QScreen>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -127,9 +128,22 @@ void OverlayViews::follow(QSize screen)
     m_appearance->setScreen(screen);
     configureLayer(m_main.get(), LayerRole::Fullscreen);
     m_main->resize(screen);
+    // Sized now, not at the first resize event of the platform: the panel's place depends on it.
+    m_main->rootObject()->setSize(QSizeF(screen));
     configureLayer(m_dot.get(), LayerRole::Dot, m_appearance->scale(), m_appearance->margin());
+    // Shown at once; hidden once the panel has left (it slides or fades out first).
+    m_hide.setSingleShot(true);
+    m_hide.setInterval(m_appearance->exitDuration());
+    QObject::connect(&m_hide, &QTimer::timeout, m_main.get(), [this] {
+        m_main->setVisible(false);
+    });
     const auto showMain = [this] {
-        m_main->setVisible(m_model->visible());
+        if (m_model->visible()) {
+            m_hide.stop();
+            m_main->setVisible(true);
+        } else if (m_main->isVisible() && !m_hide.isActive()) {
+            m_hide.start();
+        }
     };
     const auto showDot = [this] {
         m_dot->setVisible(m_model->dotVisible());

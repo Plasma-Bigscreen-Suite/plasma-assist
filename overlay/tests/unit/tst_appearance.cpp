@@ -98,6 +98,31 @@ private Q_SLOTS:
         QCOMPARE(appearance.marginFor(QSize(3840, 2160)), 108);
     }
 
+    void thePanelLeavesTheCentreThirdClear_data()
+    {
+        QTest::addColumn<QSize>("screen");
+        QTest::addColumn<qreal>("overscan");
+        QTest::addColumn<int>("width");
+        QTest::newRow("1080p") << QSize(1920, 1080) << 0.05 << 576;
+        QTest::newRow("720p") << QSize(1280, 720) << 0.05 << 384;
+        QTest::newRow("4k") << QSize(3840, 2160) << 0.05 << 1152;
+        // A wide overscan margin makes the panel narrower, not the centre smaller.
+        QTest::newRow("1080p, widest margin") << QSize(1920, 1080) << 0.15 << 478;
+        QTest::newRow("720p, widest margin") << QSize(1280, 720) << 0.15 << 318;
+    }
+
+    void thePanelLeavesTheCentreThirdClear()
+    {
+        QFETCH(QSize, screen);
+        QFETCH(qreal, overscan);
+        QFETCH(int, width);
+        Appearance appearance;
+        appearance.overscan = overscan;
+        QCOMPARE(appearance.panelWidthFor(screen), width);
+        const int left = screen.width() - appearance.marginFor(screen) - width;
+        QVERIFY(left >= screen.width() * 2 / 3);
+    }
+
     void durations()
     {
         Appearance appearance;
@@ -106,6 +131,23 @@ private Q_SLOTS:
         QCOMPARE(appearance.durationFor(220), 110);
         appearance.motion = QStringLiteral("none");
         QCOMPARE(appearance.durationFor(220), 0);
+    }
+
+    void thePanelSlidesOnlyWithFullMotion()
+    {
+        Appearance appearance;
+        QVERIFY(appearance.slides());
+        AppearanceObject full(appearance);
+        QCOMPARE(full.slide(), 320);
+        QCOMPARE(full.exitDuration(), 320);
+        appearance.motion = QStringLiteral("reduced");
+        AppearanceObject reduced(appearance);
+        QVERIFY(!reduced.slides());
+        QCOMPARE(reduced.slide(), 0);
+        // It fades instead, briefly.
+        QCOMPARE(reduced.exitDuration(), 110);
+        appearance.motion = QStringLiteral("none");
+        QCOMPARE(AppearanceObject(appearance).exitDuration(), 0);
     }
 
     void objectForTheViews()
@@ -130,6 +172,8 @@ private Q_SLOTS:
         QCOMPARE(object.scale(), 2.0);
         QCOMPARE(object.captionPixelSize(), 88.0);
         QCOMPARE(object.responsePixelSize(), 80.0);
+        QCOMPARE(object.questionPixelSize(), 60.0);
+        QCOMPARE(object.panelWidth(), 1152);
         QCOMPARE(object.glowThickness(), 0.035 * 2160 * 0.8);
     }
 };

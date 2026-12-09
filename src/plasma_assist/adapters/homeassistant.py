@@ -23,6 +23,15 @@ without it: the turn still works, and Home Assistant may then end it at a long p
 A rejected token is not tried again until the credentials change or `poke()` is called: Home
 Assistant counts failed logins and can ban the address.
 
+Voice timers: on every connection the client sends `bigscreen_bridge/timers/subscribe` once
+(Home Assistant's Bigscreen integration, ha-bigscreen-bridge `timers.py`), with the bridge's own
+device id when the bridge says it. The subscription's events give the television's device id in
+Home Assistant, which then goes into every `assist_pipeline/run` (`device_id`), so that Home
+Assistant starts timers for the television, and every change of its timers, which go to
+`on_timer`. A Home Assistant without the integration, or one that refuses (`unknown_command`,
+`not_found`, anything), has no timers: runs go without `device_id`, as before, and it is asked
+again only on the next connection.
+
 The token is read from the credentials file on every connection attempt (so `plasma-assist setup`
 takes effect without a restart) and never logged. TLS certificates are always verified."""
 
@@ -39,6 +48,7 @@ import aiohttp
 from ..core import credentials, redact
 from ..core.audio import SAMPLE_RATE
 from ..core.credentials import Target
+from ..core.timers import DEVICE_ID
 
 log = logging.getLogger(__name__)
 
@@ -50,8 +60,13 @@ MAX_FETCH = 16 * 1024 * 1024
 # A run that streams for the wake word stays open this long before it is started again.
 WAKE_RUN_TIMEOUT = 3600
 CONNECT = aiohttp.ClientTimeout(total=None, connect=10, sock_connect=10, sock_read=None)
+TIMERS = "bigscreen_bridge/timers/subscribe"
 
 Credentials = tuple[Target, str]
+
+
+async def _no_bridge() -> str | None:
+    return None
 
 
 class HomeAssistantError(Exception):
@@ -134,6 +149,8 @@ class _Connection:
         self.ids = itertools.count(1)
         self.results: dict[int, asyncio.Future[Any]] = {}
         self.runs: dict[int, Run] = {}
+        # Subscriptions other than runs: message id -> what gets their events.
+        self.streams: dict[int, Callable[[Any], None]] = {}
         self.lock = asyncio.Lock()
 
     async def send_bytes(self, data: bytes) -> None:
@@ -142,7 +159,13 @@ class _Connection:
         except (aiohttp.ClientError, ConnectionError, RuntimeError) as error:
             raise HomeAssistantError("connection-lost", type(error).__name__) from None
 
-    async def command(self, message: dict[str, Any], *, register: Run | None = None) -> Any:
+    async def command(
+        self,
+        message: dict[str, Any],
+        *,
+        register: Run | None = None,
+        stream: Callable[[Any], None] | None = None,
+    ) -> Any:
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         async with self.lock:
             # Home Assistant wants ids to increase, so taking one and sending it happen together.
@@ -151,16 +174,23 @@ class _Connection:
             if register is not None:
                 register.id = message_id
                 self.runs[message_id] = register
+            if stream is not None:
+                self.streams[message_id] = stream
             try:
                 await self.ws.send_str(json.dumps({"id": message_id, **message}))
             except (aiohttp.ClientError, ConnectionError, RuntimeError) as error:
                 self.results.pop(message_id, None)
                 self.runs.pop(message_id, None)
+                self.streams.pop(message_id, None)
                 raise HomeAssistantError("connection-lost", type(error).__name__) from None
         try:
             return await asyncio.wait_for(future, COMMAND_TIMEOUT)
-        except TimeoutError:
-            raise HomeAssistantError("timeout", "Home Assistant did not answer") from None
+        except BaseException as error:
+            # A refused or unanswered subscription gets no events.
+            self.streams.pop(message_id, None)
+            if isinstance(error, TimeoutError):
+                raise HomeAssistantError("timeout", "Home Assistant did not answer") from None
+            raise
         finally:
             self.results.pop(message_id, None)
 
@@ -183,6 +213,8 @@ class _Connection:
             event = message.get("event")
             if run is not None and isinstance(event, dict):
                 run._deliver(str(event.get("type")), event.get("data"))
+            elif message_id in self.streams:
+                self.streams[message_id](event)
 
     def lost(self) -> None:
         for future in self.results.values():
@@ -191,6 +223,7 @@ class _Connection:
         for run in list(self.runs.values()):
             run._deliver("error", {"code": "connection-lost", "message": "the connection closed"})
         self.runs.clear()
+        self.streams.clear()
 
 
 class Client:
@@ -205,6 +238,8 @@ class Client:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_change: Callable[[], None] = lambda: None,
         stamp: Callable[[], object] = lambda: None,
+        bridge_id: Callable[[], Awaitable[str | None]] = _no_bridge,
+        on_timer: Callable[[Any], None] = lambda event: None,
     ) -> None:
         self._load = load
         self._stamp = stamp
@@ -212,6 +247,8 @@ class Client:
         self._resolver = resolver
         self._sleep = sleep
         self._on_change = on_change
+        self._bridge_id = bridge_id
+        self._on_timer = on_timer
         self._session: aiohttp.ClientSession | None = None
         self._connection: _Connection | None = None
         self._target: Target | None = None
@@ -219,6 +256,9 @@ class Client:
         self._wake = asyncio.Event()
         self.last_error: str | None = None
         self.version: str | None = None
+        # The television's device in Home Assistant, from the timer subscription of this
+        # connection; None without one.
+        self.device_id: str | None = None
 
     @property
     def configured(self) -> bool:
@@ -268,7 +308,13 @@ class Client:
                     continue
                 failures = 0
                 self.last_error = None
-                await self._listen()
+                assert self._connection is not None
+                timers = asyncio.create_task(self._subscribe_timers(self._connection))
+                try:
+                    await self._listen()
+                finally:
+                    timers.cancel()
+                    await asyncio.gather(timers, return_exceptions=True)
                 await self._pause(BACKOFF[0])
         finally:
             await self.close()
@@ -366,6 +412,30 @@ class Client:
         version = answer.get("ha_version")
         self.version = version[:32] if isinstance(version, str) else None
 
+    async def _subscribe_timers(self, connection: _Connection) -> None:
+        """Follow the television's timers on this connection, if Home Assistant has them."""
+        message: dict[str, Any] = {"type": TIMERS}
+        try:
+            bridge_id = await self._bridge_id()
+        except Exception as error:  # the bridge is optional: without its id, the only television
+            log.debug("the bridge's device id: %s", type(error).__name__)
+            bridge_id = None
+        if bridge_id is not None:
+            message["bridge_id"] = bridge_id
+        try:
+            await connection.command(message, stream=self._timer_event)
+        except HomeAssistantError as error:
+            log.info("No voice timers on this Home Assistant (%s)", error.code)
+
+    def _timer_event(self, event: Any) -> None:
+        device_id = event.get("device_id") if isinstance(event, dict) else None
+        if isinstance(device_id, str) and DEVICE_ID.match(device_id) and device_id != self.device_id:
+            self.device_id = device_id
+            log.info("Timers are set for this television in Home Assistant")
+            # Runs already open (the wake word's) were asked for without it.
+            self._on_change()
+        self._on_timer(event)
+
     async def _listen(self) -> None:
         connection = self._connection
         assert connection is not None
@@ -381,6 +451,7 @@ class Client:
                     connection.dispatch(item)
         finally:
             self._connection = None
+            self.device_id = None
             connection.lost()
             await connection.ws.close()
             log.warning("The connection to Home Assistant closed")
@@ -447,6 +518,9 @@ class Client:
             message["pipeline"] = pipeline_id
         if conversation_id is not None:
             message["conversation_id"] = conversation_id
+        if self.device_id is not None:
+            # Timers said in this run are the television's (and its area is the default one).
+            message["device_id"] = self.device_id
         if hold and start_stage == "stt":
             audio_input["no_vad"] = True
             try:

@@ -241,9 +241,11 @@ def settings_program() -> str:
 
 
 async def run_service() -> int:
+    from functools import partial
+
     from dbus_next.aio import MessageBus
 
-    from .adapters import pipewire
+    from .adapters import bridge, pipewire
     from .adapters.cards import HomeAssistantCards
     from .adapters.dbus_api import CALLER, AlreadyRunning, AssistObject, LocalObject, serve
     from .adapters.glance import GlanceClient
@@ -279,7 +281,13 @@ async def run_service() -> int:
         log.error("%s", error)
         bus.disconnect()
         return REFUSED
-    ha = Client(keys.load, stamp=keys.stamp, on_change=lambda: holder[0].on_home_assistant_changed())
+    ha = Client(
+        keys.load,
+        stamp=keys.stamp,
+        on_change=lambda: holder[0].on_home_assistant_changed(),
+        bridge_id=partial(bridge.device_id, bus),
+        on_timer=lambda event: holder[0].timer_event(event),
+    )
     models = files.data_dir() / "models"
     service = Service(
         store=store,

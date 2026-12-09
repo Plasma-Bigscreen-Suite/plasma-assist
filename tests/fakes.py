@@ -93,6 +93,7 @@ class FakeHomeAssistant:
         self.pokes = 0
         self.fetched: list[str] = []
         self.version: str | None = "2025.12.0"
+        self.device_id: str | None = None
         self.pipeline_list: list[dict[str, Any]] = [{"id": "p1", "name": "Home"}]
         self.preferred: str | None = "p1"
         self.reloads = 0

@@ -33,6 +33,7 @@ Q_SIGNALS:
     void Level(double value);
     void Transcript(const QString &text, bool final);
     void Response(const QString &text);
+    void Playback(const QString &status);
 };
 
 class TestAssistClient : public QObject
@@ -126,6 +127,9 @@ private Q_SLOTS:
         QVERIFY(!model.streaming());
         Q_EMIT m_fake->Response(QStringLiteral("Turned on the lights"));
         QTRY_COMPARE(model.response(), QStringLiteral("Turned on the lights"));
+        Q_EMIT m_fake->Playback(QStringLiteral("failed"));
+        QTRY_COMPARE(model.playbackStatus(), QStringLiteral("Couldn't play the answer"));
+        QCOMPARE(model.response(), QStringLiteral("Turned on the lights"));
     }
 
     void wrongTypesAndOtherInterfacesAreIgnored()

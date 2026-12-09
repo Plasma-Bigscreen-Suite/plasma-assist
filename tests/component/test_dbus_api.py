@@ -67,6 +67,7 @@ async def test_signals(service, watcher):
     assist.on_level(lambda value: heard.append(("Level", value)))
     assist.on_transcript(lambda text, final: heard.append(("Transcript", text, final)))
     assist.on_response(lambda text: heard.append(("Response", text)))
+    assist.on_playback(lambda status: heard.append(("Playback", status)))
     properties.on_properties_changed(
         lambda interface, changed, invalidated: heard.append({k: v.value for k, v in changed.items()})
     )
@@ -75,18 +76,20 @@ async def test_signals(service, watcher):
     service.level(7)
     service.transcript("turn on", False)
     service.response("Done")
+    service.playback("failed")
     service.streaming(True)
     service.streaming(True)
     service.state("listening")
     service.state("listening")  # the same state: only get_state changed
     service.changed()
-    await until(lambda: len(heard) >= 9)
+    await until(lambda: len(heard) >= 10)
     await asyncio.sleep(0.05)
     assert heard == [
         ("Level", 0.5),
         ("Level", 1.0),
         ("Transcript", "turn on", False),
         ("Response", "Done"),
+        ("Playback", "failed"),
         {"Streaming": True},
         {"State": "listening"},
         "StateChanged",

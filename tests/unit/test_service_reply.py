@@ -1,6 +1,8 @@
 """The service with fakes: the microphone open only while a turn takes audio, a press of the button
 by state, and a question asked back answered with a press."""
 
+import asyncio
+
 from plasma_assist.core.settings import Settings
 from tests.fakes import World, settle
 
@@ -253,3 +255,31 @@ async def test_stopping_while_a_question_waits_gives_way_back():
     assert "resume" not in w.order
     await w.service.stop()
     assert w.order[-2:] == ["unduck", "resume"]
+
+
+async def test_an_answer_still_downloading_when_interrupted_is_never_played():
+    w = await world()
+    w.ha.fetch_gate = asyncio.Event()
+    await answered(w, question=False)
+    assert w.ha.fetched and not w.player.played
+    reply = await w.execute("toggle")
+    assert reply["ok"]
+    await settle()
+    w.ha.fetch_gate.set()
+    await settle()
+    assert w.player.played == []
+
+
+async def test_a_question_that_could_not_be_spoken_never_opens_the_microphone():
+    w = await world(Settings(follow_up="auto"))
+    w.player.failure = RuntimeError("pw-play stopped (exit code 1)")
+    run = await answered(w)
+    run.emit("run-end")
+    await settle()
+    assert w.publisher.playbacks == ["failed"]
+    assert w.publisher.responses[-1] == "Which room?"  # still there to be read
+    await w.clock.advance(30)
+    assert w.state == "idle"
+    assert w.capture.starts == 1 and not w.capture.running
+    assert len(w.ha.runs) == 1
+    assert w.service.get_state()["awaiting_reply"] is False

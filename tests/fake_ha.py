@@ -47,6 +47,9 @@ WAKE_INPUT = {
     "no_vad",
 }
 TTS_BODY = b"ID3fake-mp3-answer"
+# A longer answer, sent in pieces by the streaming endpoint.
+STREAMED_BODY = b"ID3" + bytes(range(256)) * 64
+STREAMED_PIECE = 1000
 
 
 @dataclass
@@ -147,10 +150,21 @@ class FakeHomeAssistant:
         temporary.write_text(json.dumps(data))
         temporary.replace(self._log)  # a reader never sees half a log
 
-    async def _tts(self, request: web.Request) -> web.Response:
+    async def _tts(self, request: web.Request) -> web.StreamResponse:
         self.received.tts_fetches += 1
         self._write_log()
-        if not request.match_info["name"].endswith(".mp3"):
+        name = request.match_info["name"]
+        if name.startswith("streamed") and name.endswith(".mp3"):
+            # Home Assistant's streaming text to speech: the answer arrives as it is spoken, in
+            # pieces, with no length given beforehand.
+            response = web.StreamResponse(headers={"Content-Type": "audio/mpeg"})
+            await response.prepare(request)
+            for start in range(0, len(STREAMED_BODY), STREAMED_PIECE):
+                await response.write(STREAMED_BODY[start : start + STREAMED_PIECE])
+                await asyncio.sleep(0.01)
+            await response.write_eof()
+            return response
+        if not name.endswith(".mp3"):
             raise web.HTTPNotFound()
         return web.Response(body=TTS_BODY, content_type="audio/mpeg")
 

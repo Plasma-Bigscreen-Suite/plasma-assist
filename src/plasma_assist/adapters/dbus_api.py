@@ -80,6 +80,10 @@ class AssistObject(ServiceInterface):
     def Response(self, text: str) -> "s":
         return text
 
+    @signal()
+    def Playback(self, status: str) -> "s":
+        return status
+
     @dbus_property(access=PropertyAccess.READ)
     def Protocol(self) -> "u":
         return protocol.PROTOCOL
@@ -138,6 +142,9 @@ class AssistObject(ServiceInterface):
 
     def response(self, text: str) -> None:
         self.Response(text)
+
+    def playback(self, status: str) -> None:
+        self.Playback(status)
 
 
 class LocalObject(ServiceInterface):

@@ -94,6 +94,8 @@ class FakeHomeAssistant:
         self.pipeline_list: list[dict[str, Any]] = [{"id": "p1", "name": "Home"}]
         self.preferred: str | None = "p1"
         self.reloads = 0
+        # While set and not open, fetching the spoken answer waits (a slow download).
+        self.fetch_gate: asyncio.Event | None = None
 
     async def run(
         self,
@@ -126,6 +128,8 @@ class FakeHomeAssistant:
 
     async def fetch(self, path: str) -> bytes:
         self.fetched.append(path)
+        if self.fetch_gate is not None:
+            await self.fetch_gate.wait()
         return b"ID3 answer"
 
     def poke(self) -> None:
@@ -173,11 +177,15 @@ class FakePlayer:
     def __init__(self, order: list[str] | None = None) -> None:
         self.played: list[bytes] = []
         self.stops = 0
+        # Raised by play: the answer could not be played.
+        self.failure: Exception | None = None
         self.order = order if order is not None else []
         self._done = asyncio.Event()
 
     async def play(self, audio: bytes) -> None:
         self.played.append(audio)
+        if self.failure is not None:
+            raise self.failure
         self.order.append("speech")
         self._done = asyncio.Event()
         await self._done.wait()
@@ -330,6 +338,7 @@ class RecordingPublisher:
     responses: list[str] = field(default_factory=list)
     modes: list[str] = field(default_factory=list)
     awaiting: list[bool] = field(default_factory=list)
+    playbacks: list[str] = field(default_factory=list)
     clock: Any = None
 
     def state(self, state: str) -> None:
@@ -346,6 +355,9 @@ class RecordingPublisher:
 
     def awaiting_reply(self, on: bool) -> None:
         self.awaiting.append(on)
+
+    def playback(self, status: str) -> None:
+        self.playbacks.append(status)
 
     def level(self, value: float) -> None:
         self.levels.append((self.clock() if self.clock else 0.0, value))

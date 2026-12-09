@@ -22,6 +22,7 @@ class AssistModel : public QObject
     Q_PROPERTY(bool held READ held NOTIFY heldChanged)
     Q_PROPERTY(QString prompt READ prompt NOTIFY promptChanged)
     Q_PROPERTY(bool awaitingReply READ awaitingReply NOTIFY awaitingReplyChanged)
+    Q_PROPERTY(QString playbackStatus READ playbackStatus NOTIFY playbackStatusChanged)
 
 public:
     explicit AssistModel(QObject *parent = nullptr);
@@ -48,6 +49,8 @@ public:
     // question asked back waits for a press.
     QString prompt() const;
     bool awaitingReply() const { return m_awaitingReply; }
+    // A short line under the answer when it could not be spoken; empty otherwise.
+    QString playbackStatus() const { return m_playbackStatus; }
 
 public Q_SLOTS:
     void setState(const QString &state);
@@ -58,6 +61,8 @@ public Q_SLOTS:
     void setConnected(bool connected);
     void setMode(const QString &mode);
     void setAwaitingReply(bool awaiting);
+    // The service's Playback signal: "failed" when the answer could not be spoken.
+    void setPlayback(const QString &status);
 
 Q_SIGNALS:
     void stateChanged();
@@ -74,6 +79,7 @@ Q_SIGNALS:
     void heldChanged();
     void promptChanged();
     void awaitingReplyChanged();
+    void playbackStatusChanged();
 
 private:
     QString m_state = QStringLiteral("idle");
@@ -85,4 +91,5 @@ private:
     bool m_connected = false;
     QString m_mode;
     bool m_awaitingReply = false;
+    QString m_playbackStatus;
 };

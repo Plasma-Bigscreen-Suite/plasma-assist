@@ -27,6 +27,7 @@ AssistClient::AssistClient(const QDBusConnection &bus, AssistModel *model, QObje
     m_bus.connect(service, path, interface, QStringLiteral("Level"), this, SLOT(onLevel(double)));
     m_bus.connect(service, path, interface, QStringLiteral("Transcript"), this, SLOT(onTranscript(QString, bool)));
     m_bus.connect(service, path, interface, QStringLiteral("Response"), this, SLOT(onResponse(QString)));
+    m_bus.connect(service, path, interface, QStringLiteral("Playback"), this, SLOT(onPlayback(QString)));
     if (m_bus.interface()->isServiceRegistered(service)) {
         onRegistered();
     }
@@ -98,4 +99,9 @@ void AssistClient::onTranscript(const QString &text, bool final)
 void AssistClient::onResponse(const QString &text)
 {
     m_model->setResponse(text);
+}
+
+void AssistClient::onPlayback(const QString &status)
+{
+    m_model->setPlayback(status);
 }

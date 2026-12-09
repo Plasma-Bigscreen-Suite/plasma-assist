@@ -75,6 +75,13 @@ private Q_SLOTS:
         QVERIFY(f.item("response")->isVisible());
         QVERIFY(!f.item("captions")->isVisible());
         QCOMPARE(f.item("responseText")->property("text").toString(), QStringLiteral("Turned on the lights"));
+        QVERIFY(!f.item("playbackStatus")->isVisible());
+        const qreal spoken = f.item("response")->height();
+        f.model.setPlayback(QStringLiteral("failed"));
+        QVERIFY(f.item("playbackStatus")->isVisible());
+        QVERIFY(f.item("response")->height() > spoken);
+        // The answer stays to be read.
+        QCOMPARE(f.item("responseText")->property("text").toString(), QStringLiteral("Turned on the lights"));
         f.model.setState(QStringLiteral("idle"));
         QVERIFY(!f.views.main().isVisible());
     }

@@ -478,7 +478,15 @@ class Client:
             async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
                 if response.status != 200:
                     raise HomeAssistantError("unavailable", f"HTTP {response.status}")
-                body = await response.content.read(MAX_FETCH + 1)
+                # Read to the end: a streamed answer arrives in pieces, and one read returns only
+                # what has arrived so far (a truncated file that plays as silence).
+                body = bytearray()
+                while len(body) <= MAX_FETCH:
+                    piece = await response.content.read(MAX_FETCH + 1 - len(body))
+                    if not piece:
+                        break
+                    body.extend(piece)
+                body = bytes(body)
         except (aiohttp.ClientError, OSError, TimeoutError) as error:
             raise HomeAssistantError("unavailable", type(error).__name__) from None
         if len(body) > MAX_FETCH:

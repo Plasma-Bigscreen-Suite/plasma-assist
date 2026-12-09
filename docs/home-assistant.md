@@ -52,6 +52,30 @@ plasma-assist state      # "home_assistant": {"configured": true, "connected": t
 plasma-assist activate   # the overlay appears; say "turn on the kitchen light"
 ```
 
+## 5. Check that the answer is spoken
+
+The answer is fetched from Home Assistant (`tts-end`, a path under `/api/tts_proxy/`), written to
+a private file and played with `pw-play` on PipeWire's default output, with the media role
+`Assistant` and the node name `plasma-assist-speech`. The assistant never turns its own stream
+down: ducking skips every node whose name starts with `plasma-assist`.
+
+Tests cannot hear a television. After an update, and whenever an answer shows but is not heard,
+check on the television itself:
+
+1. Ask something with a long answer ("what's the weather") and listen: the whole answer is
+   spoken, not only its first word. Home Assistant streams the audio in pieces; up to 0.8.4 only
+   the first piece was fetched, which plays as a click or as nothing.
+2. While it speaks, `pw-dump | grep -c plasma-assist-speech` prints 1 or more, and
+   `wpctl status` shows the stream under the output you expect (the television's speakers or the
+   receiver, not a headset left paired).
+3. If the overlay shows "Couldn't play the answer", the text stays to be read and the reason is
+   in the log: `journalctl --user -u plasma-assist.service -g "could not be played"`.
+   `exit code 1` from `pw-play` means it could not decode the file or reach an output.
+4. Press the button while it speaks, then let the next turn end. Afterwards the volume of what
+   was playing is what it was before the first press (`wpctl get-volume <id>` of that stream),
+   and the answer that was cut off is not heard again.
+5. Your own mute and volume are not touched: mute the output, ask again, and it stays muted.
+
 ## What it is not
 
 Plasma Assist is not an Assist satellite: Home Assistant shows no `assist_satellite` entity for

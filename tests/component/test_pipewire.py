@@ -8,7 +8,14 @@ from pathlib import Path
 import pytest
 
 from plasma_assist.adapters import pipewire
-from plasma_assist.adapters.pipewire import Capture, Ducker, Player, microphone_present, tool
+from plasma_assist.adapters.pipewire import (
+    Capture,
+    Ducker,
+    PlaybackFailed,
+    Player,
+    microphone_present,
+    tool,
+)
 from tests.helpers import until
 
 BIN = Path(__file__).parent.parent / "fixtures" / "bin"
@@ -141,9 +148,26 @@ async def test_player_stop_ends_playback(stubs, monkeypatch):
     await player.stop()
 
 
-async def test_player_without_the_tool(stubs, tmp_path, caplog):
-    await Player(program="/nonexistent/pw-play", directory=tmp_path / "p").play(b"x")
-    assert "cannot be started" in caplog.text
+async def test_player_without_the_tool(stubs, tmp_path):
+    with pytest.raises(PlaybackFailed, match="cannot be started"):
+        await Player(program="/nonexistent/pw-play", directory=tmp_path / "p").play(b"x")
+
+
+async def test_player_reports_a_file_that_could_not_be_played(stubs, monkeypatch, tmp_path):
+    # An answer pw-play cannot decode, or no output to play it on: not a silent success.
+    monkeypatch.setenv("STUB_PLAY_EXIT", "1")
+    with pytest.raises(PlaybackFailed, match="exit code 1"):
+        await Player().play(b"not audio")
+    assert list((tmp_path / "plasma-assist").iterdir()) == []
+
+
+async def test_player_stopped_on_purpose_is_not_a_failure(stubs, monkeypatch):
+    monkeypatch.setenv("STUB_PLAY_SECONDS", "30")
+    player = Player()
+    playing = asyncio.create_task(player.play(b"x"))
+    await until(lambda: player._process is not None)
+    await player.stop()
+    await asyncio.wait_for(playing, 5)
 
 
 def node(node_id, name, media_class="Stream/Output/Audio"):

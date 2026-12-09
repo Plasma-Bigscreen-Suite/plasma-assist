@@ -155,6 +155,10 @@ class Publisher(Protocol):
 
     def response(self, text: str) -> None: ...
 
+    def playback(self, status: str) -> None:
+        """What became of the spoken answer: "failed" when it could not be played (the answer
+        stays on screen to be read)."""
+
 
 class Overlay(Protocol):
     async def start(self, appearance: dict[str, Any]) -> None: ...

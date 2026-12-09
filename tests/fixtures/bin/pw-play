@@ -14,3 +14,5 @@ if log:
         entry = {"tool": "pw-play", "argv": sys.argv[1:], "size": size, "at": time.time()}
         file.write(json.dumps(entry) + "\n")
 time.sleep(float(os.environ.get("STUB_PLAY_SECONDS", "0.2")))
+# pw-play exits 1 when it cannot open or decode the file, or reach an output.
+sys.exit(int(os.environ.get("STUB_PLAY_EXIT", "0")))

@@ -11,7 +11,7 @@ from aiohttp import web
 from plasma_assist.adapters import homeassistant
 from plasma_assist.adapters.homeassistant import Client, HomeAssistantError, Run, _Connection
 from plasma_assist.core import credentials
-from tests.fake_ha import TTS_BODY, Behaviour, FakeHomeAssistant
+from tests.fake_ha import STREAMED_BODY, TTS_BODY, Behaviour, FakeHomeAssistant
 from tests.helpers import fast, until
 
 TOKEN = "t" * 40
@@ -346,6 +346,19 @@ async def test_fetch_rules(fake, connected):
     assert error.value.code == "unavailable"
     with pytest.raises(HomeAssistantError):
         await client_for(base).fetch("/x")
+
+
+async def test_fetch_reads_a_streamed_answer_to_its_end(connected):
+    # Home Assistant streams spoken answers in pieces: the whole file is played, not the first one.
+    assert await connected.fetch("/api/tts_proxy/streamed-answer.mp3") == STREAMED_BODY
+
+
+async def test_fetch_refuses_a_streamed_answer_that_grows_too_large(connected):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(homeassistant, "MAX_FETCH", len(STREAMED_BODY) - 1)
+        with pytest.raises(HomeAssistantError) as error:
+            await connected.fetch("/api/tts_proxy/streamed-answer.mp3")
+    assert "too large" in error.value.message
 
 
 # Servers that are not quite Home Assistant.

@@ -71,8 +71,8 @@ async def test_an_evening_of_questions_back_and_cards(harness):
             lambda state: len(harness.fake()["runs"]) == 3, what="the follow-up turn", limit=40
         )
         state = await harness.until(
-            lambda state: harness.fake()["tts_fetches"] == 3 and state["state"] == "executing",
-            what="the timer",
+            lambda state: len(harness.stubs("pw-play")) == 3 and state["state"] == "executing",
+            what="the timer, spoken",
         )
         assert state["expandable"] is None
         runs = harness.fake()["runs"]

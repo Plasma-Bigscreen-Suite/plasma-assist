@@ -66,6 +66,8 @@ class Behaviour:
     deltas: list[str] = field(default_factory=list)
     action: bool = True
     continue_conversation: bool = False
+    # With continue_conversation: only this many runs ask a question back (None: every run).
+    ask_back_runs: int | None = None
     tts: bool = True
     # Failures.
     refuse: str | None = None  # error code of the result
@@ -394,7 +396,10 @@ class _Connection:
             output = {
                 "response": response,
                 "conversation_id": conversation,
-                "continue_conversation": behaviour.continue_conversation,
+                "continue_conversation": behaviour.continue_conversation
+                and (
+                    behaviour.ask_back_runs is None or len(self.fake.received.runs) <= behaviour.ask_back_runs
+                ),
             }
             await self.event(run_id, "intent-end", {"processed_locally": True, "intent_output": output})
             if behaviour.tts and message["end_stage"] == "tts":

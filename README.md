@@ -108,18 +108,26 @@ speak. Home Assistant's own transcript replaces them when you stop.
 [Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as
 ready-made actions in its settings app. One button can do both:
 
-- **Press** it to start listening. Press it again while it listens to send what you said at
-  once, without waiting for the end of speech to be heard. Press it while the answer is spoken
-  (or carried out) to stop it and answer straight away, in the same conversation. A press while
-  Home Assistant thinks, or while an error shows, stops the assistant. That is the `toggle`
-  command; its result says what it did (`activate`, `send`, `reply` or `cancel`). `cancel`
-  always stops.
-- **A question asked back** (Home Assistant wants to know more): once the question has been
-  spoken the assistant stops listening and shows "Tap to answer · Back to dismiss" for
-  `reply_window` (30 s); press the button and answer, in the same conversation. `cancel` while
-  it waits dismisses the question and ends the conversation, so the next press starts a new one
-  (its result is `{"action": "dismissed"}`); see the Back button below. With `follow_up` set to
-  `auto` it listens again by itself instead.
+- **Press** it to start listening. Press it again while your own turn listens to send what you
+  said at once, without waiting for the end of speech to be heard. Press it at any other moment
+  of a turn (Home Assistant thinks, the answer is spoken or carried out, an error shows, a
+  follow-up listens) to start over: the old turn stops, its voice is silenced at once, and the
+  assistant listens for a new request on that same press, from a microphone opened afresh.
+  Nothing of the old turn is shown, spoken or acted on afterwards, and its conversation is not
+  continued. That is the `toggle` command; its result says what it did (`activate`, `send` or
+  `restart`; `cancel` when no new turn could start, for example with the microphone muted).
+  `cancel` always stops.
+- **A question asked back** (Home Assistant wants to know more, and says so with
+  `continue_conversation` in its answer): once the question has been spoken to its end the
+  microphone opens once more by itself, for at most 15 seconds, in the same conversation. It
+  closes when you stop speaking; if you say nothing the exchange ends. The microphone stays
+  closed while Home Assistant thinks and while it speaks. One question opens one such turn: a
+  further one needs a further answer from you and a further question from Home Assistant. It
+  does not open when the question could not be played, the microphone is muted, the turn was
+  stopped or dismissed, or the exchange was not started at the television. With `follow_up` set
+  to `press` the assistant instead shows "Tap to answer · Back to dismiss" for `reply_window`
+  (30 s) and the next press answers, in the same conversation; `cancel` while it waits dismisses
+  the question (its result is `{"action": "dismissed"}`); see the Back button below.
 - **Hold** it to talk: the assistant listens for exactly as long as the button is down, however
   long you pause, and answers when you let go. A brush shorter than 0.3 s sends nothing. A hold
   ends by itself after `max_hold` (30 s), and when the remote's program stops while the button
@@ -189,7 +197,11 @@ do nothing. A remote that cannot do this can run `plasma-assist activate` as a c
   screen takes video off the graphics card's direct path to the display, which costs some power
   and may cost smoothness in demanding video; the other modes have that cost only during a turn.
 - One microphone turn at a time; a second `activate` during a turn is ignored. Holding the button
-  while the assistant answers does not interrupt it: press it to stop the answer, then hold it.
+  while the assistant answers does not interrupt it: press it to start over, or press and then
+  hold.
+- Whether a question is asked back is Home Assistant's decision (`continue_conversation`). The
+  assistant never reads it out of the words of an answer; how Home Assistant arrives at it for a
+  given conversation agent is Home Assistant's business.
 - Push-to-talk asks Home Assistant not to end the audio at a pause with `input.no_vad`, which Home
   Assistant reads for every audio run but documents nowhere and names in its schema only for runs
   that start at the wake word. If a Home Assistant refuses it, the run is asked for again without

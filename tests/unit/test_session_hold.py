@@ -138,6 +138,7 @@ def test_a_follow_up_after_a_held_turn_listens_as_usual():
     session.tick(10.3)
     session.update(STARTED, 10.4)
     session.finish(12.0)
+    session.update(events.Transcript("turn on the light"), 12.4)
     session.update(events.IntentDone("Which room?", False, "c1", True), 12.5)
     session.update(events.RunEnded(), 12.6)
     assert session.state == RESPONDING

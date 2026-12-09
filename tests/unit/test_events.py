@@ -11,6 +11,7 @@ from plasma_assist.core.events import (
     RunStarted,
     SpeechEnded,
     SpeechReady,
+    SpeechStarted,
     Transcript,
     WakeWordDetected,
     interpret,
@@ -94,7 +95,8 @@ def test_tts_end_run_end_error_and_others():
         "stt-no-text-recognized", "No text recognized"
     )
     assert interpret("error", {}) == Failed("unknown", "")
-    for kind in ("stt-start", "stt-vad-start", "intent-start", "tts-start", "wake_word-start", 5):
+    assert interpret("stt-vad-start", {"timestamp": 120}) == SpeechStarted()
+    for kind in ("stt-start", "intent-start", "tts-start", "wake_word-start", 5):
         assert interpret(kind, {}) is None
 
 

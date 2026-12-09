@@ -12,7 +12,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick DBus)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick DBus QuickControls2)
 find_package(LayerShellQt REQUIRED)
 
 function(assist_flags target)
@@ -116,3 +116,6 @@ if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# The standard settings editor uses Qt Quick Controls, without KDE Frameworks.
+target_link_libraries(assistsettings PRIVATE Qt6::QuickControls2)

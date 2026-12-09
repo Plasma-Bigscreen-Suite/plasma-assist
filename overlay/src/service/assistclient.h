@@ -9,7 +9,7 @@ class AssistModel;
 class QDBusServiceWatcher;
 
 // Mirrors org.bigscreen.Assist into the model: its properties when it appears and as they change,
-// its Level, Transcript and Response signals, and nothing (idle) when it goes away.
+// its Level, Transcript, Response and Playback signals, and nothing (idle) when it goes away.
 class AssistClient : public QObject
 {
     Q_OBJECT
@@ -28,6 +28,7 @@ private Q_SLOTS:
     void onLevel(double level);
     void onTranscript(const QString &text, bool final);
     void onResponse(const QString &text);
+    void onPlayback(const QString &status);
 
 private:
     void apply(const QVariantMap &properties);

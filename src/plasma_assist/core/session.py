@@ -356,11 +356,15 @@ class Session:
             return []
         return [Caption(text, False)]
 
-    def playback_finished(self, now: float) -> list[Effect]:
+    def playback_finished(self, now: float, ok: bool = True) -> list[Effect]:
+        """The spoken answer ended. One that could not be played (`ok` false) ends the exchange:
+        a question asked back is not listened for, since the person never heard it."""
         turn = self._turn
         if turn is None or not turn.playing:
             return []
         turn.playing = False
+        if not ok:
+            turn.follow_up = False
         self._quiet_until = now + SPEECH_QUIET
         return self._settle(now) if turn.run_ended else []
 

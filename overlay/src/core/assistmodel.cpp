@@ -32,6 +32,7 @@ void AssistModel::setState(const QString &state)
         // A new turn: nothing of the last one stays on screen.
         setTranscript(QString(), false);
         setResponse(QString());
+        setPlayback(QString());
     }
     Q_EMIT stateChanged();
     Q_EMIT glowLevelChanged();
@@ -158,6 +159,16 @@ void AssistModel::setResponse(const QString &text)
     Q_EMIT responseChanged();
 }
 
+void AssistModel::setPlayback(const QString &status)
+{
+    const QString next = status == QLatin1String("failed") ? tr("Couldn't play the answer") : QString();
+    if (next == m_playbackStatus) {
+        return;
+    }
+    m_playbackStatus = next;
+    Q_EMIT playbackStatusChanged();
+}
+
 void AssistModel::setStreaming(bool streaming)
 {
     if (streaming == m_streaming) {
@@ -181,6 +192,7 @@ void AssistModel::setConnected(bool connected)
         setStreaming(false);
         setTranscript(QString(), false);
         setResponse(QString());
+        setPlayback(QString());
     }
     if (connected == m_connected) {
         return;

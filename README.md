@@ -217,7 +217,11 @@ microphone, speakers or display):
 
 Not yet checked on the television itself:
 
-- A real turn with its microphone, speakers and Home Assistant.
+- A real turn with its microphone, speakers and Home Assistant. That a spoken answer is heard
+  in full is checked by hand: [docs/home-assistant.md](docs/home-assistant.md), section 5. In
+  tests, the answer is fetched whole from a fake Home Assistant that streams it in pieces, a
+  `pw-play` that fails is reported, and an answer still downloading when the turn is interrupted
+  is never played.
 - Push-to-talk with the real remote and a real Home Assistant (that it honours `no_vad` for a run
   that starts at speech to text).
 - How the overlay looks and that it never takes focus, under KWin on the real display.

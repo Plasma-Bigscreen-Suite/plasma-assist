@@ -187,6 +187,31 @@ private Q_SLOTS:
         QCOMPARE(responseSpy.count(), 1);
     }
 
+    void anAnswerThatCouldNotBeSpokenSaysSoUntilTheNextTurn()
+    {
+        AssistModel model;
+        QSignalSpy spy(&model, &AssistModel::playbackStatusChanged);
+        model.setState(QStringLiteral("responding"));
+        model.setResponse(QStringLiteral("It is sunny."));
+        QCOMPARE(model.playbackStatus(), QString());
+        model.setPlayback(QStringLiteral("failed"));
+        model.setPlayback(QStringLiteral("failed"));
+        QCOMPARE(model.playbackStatus(), QStringLiteral("Couldn't play the answer"));
+        QCOMPARE(model.response(), QStringLiteral("It is sunny."));
+        QCOMPARE(spy.count(), 1);
+        model.setState(QStringLiteral("idle"));
+        QCOMPARE(model.playbackStatus(), QStringLiteral("Couldn't play the answer"));
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(model.playbackStatus(), QString());
+        QCOMPARE(spy.count(), 2);
+        // Anything but "failed" shows nothing; a service that goes away takes the line with it.
+        model.setPlayback(QStringLiteral("something new"));
+        QCOMPARE(model.playbackStatus(), QString());
+        model.setPlayback(QStringLiteral("failed"));
+        model.setConnected(false);
+        QCOMPARE(model.playbackStatus(), QString());
+    }
+
     void transcriptAndResponseNotify()
     {
         AssistModel model;

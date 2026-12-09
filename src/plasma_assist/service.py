@@ -567,7 +567,7 @@ class Service:
                     run, self._run, self._run_turn = self._run, None, None
                     self._spawn(self._quietly(run.cancel()))
             elif isinstance(effect, session.Play):
-                self._spawn(self._play(effect.url))
+                self._spawn(self._play(effect.url, self.session.turn))
             elif isinstance(effect, session.StopPlayback):
                 self._spawn(self.player.stop())
             elif isinstance(effect, session.Pause):
@@ -651,14 +651,22 @@ class Service:
         if self._run is run:
             self._run, self._run_turn = None, None
 
-    async def _play(self, url: str) -> None:
+    async def _play(self, url: str, turn: int | None) -> None:
+        ok = False
         try:
             audio = await self.ha.fetch(url)
+            if self.session.turn != turn:
+                # Interrupted or cancelled while the answer was downloading: it is never heard.
+                return
             await self.player.play(audio)
+            ok = True
         except Exception as error:
-            log.warning("the spoken answer could not be played: %s", type(error).__name__)
+            log.warning("the spoken answer could not be played: %s", error or type(error).__name__)
+            if self.session.turn == turn:
+                self.publisher.playback("failed")
         finally:
-            self._apply(self.session.playback_finished(self.clock()))
+            if self.session.turn == turn:
+                self._apply(self.session.playback_finished(self.clock(), ok))
 
     # Keeping the world in step with the session.
 

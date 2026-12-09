@@ -392,6 +392,10 @@ class Client:
             raise HomeAssistantError(code, "Home Assistant is not connected")
         return self._connection
 
+    async def command(self, message: dict[str, Any]) -> Any:
+        """One command on the connection and its result (for the data of a card)."""
+        return await self._require().command(message)
+
     async def pipelines(self) -> tuple[list[dict[str, Any]], str | None]:
         """The pipelines and the id of the preferred one."""
         result = await self._require().command({"type": "assist_pipeline/pipeline/list"})

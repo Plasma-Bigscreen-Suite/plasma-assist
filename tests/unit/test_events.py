@@ -85,6 +85,27 @@ def test_intent_end():
     assert interpret("intent-end", {}) == IntentDone("", False, None, False)
 
 
+def test_intent_end_names_the_entities_the_answer_is_about():
+    # HassGetWeather (homeassistant/components/weather/intent.py): one entity target, no forecast.
+    weather = {"type": "entity", "name": "Home", "id": "weather.home"}
+    area = {"type": "area", "name": "Kitchen", "id": "kitchen"}
+    odd = [{"type": "entity", "id": "Weather Home"}, {"type": "entity", "id": 5}, "weather.x", None]
+    output = {
+        "response": {
+            "speech": {"plain": {"speech": "It is 4 °C and cloudy"}},
+            "response_type": "query_answer",
+            "data": {"success": [area, weather, *odd], "failed": []},
+        }
+    }
+    done = interpret("intent-end", {"intent_output": output})
+    assert done.targets == ("weather.home",)
+    many = [{"type": "entity", "id": f"light.l{n}"} for n in range(40)]
+    output["response"]["data"]["success"] = many
+    assert len(interpret("intent-end", {"intent_output": output}).targets) == 16
+    output["response"]["data"] = {"code": "no_valid_targets"}
+    assert interpret("intent-end", {"intent_output": output}).targets == ()
+
+
 def test_tts_end_run_end_error_and_others():
     assert interpret("tts-end", {"tts_output": {"url": "/api/tts_proxy/abc.mp3"}}) == SpeechReady(
         "/api/tts_proxy/abc.mp3"

@@ -4,7 +4,9 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+from plasma_assist.core.cards import Card
 from plasma_assist.core.settings import Settings
+from plasma_assist.ports import GlanceError
 from plasma_assist.service import Service
 
 
@@ -339,7 +341,19 @@ class RecordingPublisher:
     modes: list[str] = field(default_factory=list)
     awaiting: list[bool] = field(default_factory=list)
     playbacks: list[str] = field(default_factory=list)
+    presents: list[bool] = field(default_factory=list)
+    expansions: list[str] = field(default_factory=list)
+    expandables: list[bool] = field(default_factory=list)
     clock: Any = None
+
+    def presented(self, on: bool) -> None:
+        self.presents.append(on)
+
+    def expanded(self, experience: str) -> None:
+        self.expansions.append(experience)
+
+    def expandable(self, on: bool) -> None:
+        self.expandables.append(on)
 
     def state(self, state: str) -> None:
         self.states.append(state)
@@ -367,6 +381,100 @@ class RecordingPublisher:
 
     def response(self, text: str) -> None:
         self.responses.append(text)
+
+
+class FakeGlance:
+    """Glance: what it shows, what it was asked, and a way to close what it shows (its own Back).
+    `present` False: not on the bus. `queue_behind`: an experience it shows and never preempts."""
+
+    EXPERIENCES = ("camera", "video", "weather", "timer")
+
+    def __init__(self) -> None:
+        self.present = True
+        self.experiences = list(self.EXPERIENCES)
+        self.active: dict[str, Any] | None = None
+        self.opened: list[tuple[str, dict[str, Any]]] = []
+        self.dismissed: list[str] = []
+        self.refuse: str | None = None
+        self.queue_behind: str | None = None
+        # While set and not open, `open` waits (Glance is slow to answer).
+        self.gate: asyncio.Event | None = None
+        self._on_change = None
+        self._ids = 0
+
+    def state(self) -> dict[str, Any] | None:
+        if not self.present:
+            return None
+        return {
+            "state": "fullscreen" if self.active else "idle",
+            "capabilities": ["show", "open", "expand", "minimize", "dismiss", "toggle", "get_state"],
+            "active": self.active,
+            "experience": self.active["experience"] if self.active else None,
+            "experiences": [
+                {"id": name, "presentations": ["fullscreen"], "params": []} for name in self.experiences
+            ],
+        }
+
+    async def open(self, experience: str, params: dict[str, Any]) -> str:
+        if self.gate is not None:
+            await self.gate.wait()
+        if not self.present:
+            raise GlanceError("unavailable", "org.bigscreen.Glance is not on the bus")
+        if self.refuse:
+            raise GlanceError(self.refuse, "refused")
+        self._ids += 1
+        overlay_id = f"o{self._ids}"
+        self.opened.append((experience, params))
+        if self.queue_behind is None:
+            self.active = {"overlay_id": overlay_id, "experience": experience}
+        self.changed()
+        return overlay_id
+
+    async def dismiss(self, overlay_id: str) -> None:
+        self.dismissed.append(overlay_id)
+        if self.active and self.active["overlay_id"] == overlay_id:
+            self.active = None
+            self.changed()
+
+    async def watch(self, on_change) -> None:
+        self._on_change = on_change
+
+    def changed(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
+
+    def back(self) -> None:
+        """Glance's own Back, while its experience has the keyboard."""
+        self.active = None
+        self.changed()
+
+
+class FakeGlanceAdapter:
+    """FakeGlance behind the port's async `state`."""
+
+    def __init__(self, fake: FakeGlance) -> None:
+        self.fake = fake
+
+    async def state(self):
+        return self.fake.state()
+
+    def __getattr__(self, name):
+        return getattr(self.fake, name)
+
+
+class FakeCards:
+    """Cards by the answer's text: `cards[text]` is the card of the answer `text`."""
+
+    def __init__(self) -> None:
+        self.cards: dict[str, Card] = {}
+        self.asked: list[Any] = []
+        self.gate: asyncio.Event | None = None
+
+    async def card_for(self, answer) -> Card | None:
+        self.asked.append(answer)
+        if self.gate is not None:
+            await self.gate.wait()
+        return self.cards.get(answer.text)
 
 
 class MemoryStore:
@@ -437,6 +545,8 @@ class World:
         self.overlay = FakeOverlay()
         self.window = FakeWindow()
         self.updates = FakeUpdates()
+        self.glance = FakeGlance()
+        self.cards = FakeCards()
         self.publisher = RecordingPublisher(clock=self.clock)
         self.detector = FakeDetector() if detector else None
         self.partials = FakePartials() if partials else None
@@ -462,6 +572,8 @@ class World:
             publisher=self.publisher,
             window=self.window,
             updates=self.updates,
+            glance=FakeGlanceAdapter(self.glance),
+            cards=self.cards,
             wake_word=lambda model: self.detector,
             partials=lambda: self.partials,
             microphone_present=present,

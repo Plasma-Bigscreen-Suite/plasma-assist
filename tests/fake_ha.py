@@ -9,7 +9,15 @@ ends the audio, `unsubscribe_events`; `input.no_vad`, which Home Assistant reads
 start at `stt` too (the `AudioSettings` built for both audio stages) although its schema names it
 only for `wake_word`: then the audio ends only with the end frame (`Behaviour.stt_no_vad` False
 refuses it there, as a stricter schema would). What it simplifies: voice activity detection is "N bytes of
-audio heard", speech to text returns a scripted text, the conversation agent a scripted answer.
+audio heard", speech to text returns a scripted text, the conversation agent a scripted answer
+(`script` gives one per run, in order; the last one repeats).
+
+For cards: `get_states` (websocket_api/commands.py) answers `states`; `call_service` with
+`return_response` answers `{"context", "response"}` as Home Assistant does for a service that
+returns data, here `weather.get_forecasts` (weather/services.py: `{entity_id: {"forecast": [...]}}`
+per target), and is refused as Home Assistant refuses it without `return_response`
+(`service_validation_error`). `intent-end` names the `targets` in `response.data.success`, as
+`IntentResponse.as_dict` does (helpers/intent.py).
 
 Run as a program for the integration tests: `python -m tests.fake_ha SCENARIO.json` prints
 `PORT <n>` and serves until killed; it writes what it received to `<SCENARIO>.log.json` on
@@ -18,7 +26,7 @@ every change, and the audio of each run to `<SCENARIO>.log.json.audio-<run id>.r
 import asyncio
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +89,15 @@ class Behaviour:
     ha_version: str = "2026.12.0"
     # Whether a run that starts at stt takes input.no_vad (push-to-talk) or is refused for it.
     stt_no_vad: bool = True
+    # Entity ids the answer is about (intent-end's response.data.success).
+    targets: list[str] = field(default_factory=list)
+    # One turn per run, in order, each a dict of the fields above that change (transcript, answer,
+    # action, continue_conversation, targets); the last one repeats.
+    script: list[dict[str, Any]] = field(default_factory=list)
+    # get_states.
+    states: list[dict[str, Any]] = field(default_factory=list)
+    # weather.get_forecasts: entity id -> hourly forecast.
+    forecasts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -94,6 +111,8 @@ class Received:
     stray_ends: int = 0  # end frames among the stray frames (the run had already finished)
     tts_fetches: int = 0
     auths: int = 0
+    # Commands other than runs: get_states, call_service.
+    commands: list[dict[str, Any]] = field(default_factory=list)
 
 
 class FakeHomeAssistant:
@@ -145,6 +164,7 @@ class FakeHomeAssistant:
             "stray_ends": self.received.stray_ends,
             "tts_fetches": self.received.tts_fetches,
             "auths": self.received.auths,
+            "commands": self.received.commands,
         }
         for run, audio in self.received.audio.items():
             Path(f"{self._log}.audio-{run}.raw").write_bytes(audio)
@@ -271,8 +291,40 @@ class _Connection:
             await self.send({"id": message_id, "type": "result", "success": True, "result": None})
         elif kind == "assist_pipeline/run":
             await self.run(message)
+        elif kind in ("get_states", "call_service"):
+            self.fake.received.commands.append({key: value for key, value in message.items() if key != "id"})
+            self.fake._write_log()
+            await self.data(message)
         else:
             await self.error(message_id, "unknown_command", "Unknown command.")
+
+    async def data(self, message: dict[str, Any]) -> None:
+        message_id = message["id"]
+        behaviour = self.fake.behaviour
+        if message["type"] == "get_states":
+            await self.send({"id": message_id, "type": "result", "success": True, "result": behaviour.states})
+            return
+        if (message.get("domain"), message.get("service")) != ("weather", "get_forecasts"):
+            await self.error(message_id, "not_found", "Service not found.")
+            return
+        if not message.get("return_response"):
+            await self.error(message_id, "service_validation_error", "The service requires responses")
+            return
+        entity = (message.get("target") or {}).get("entity_id")
+        if entity not in behaviour.forecasts:
+            await self.error(message_id, "home_assistant_error", "Weather entity does not support forecasts")
+            return
+        response = {entity: {"forecast": behaviour.forecasts[entity]}}
+        result = {"context": {"id": "01ctx"}, "response": response}
+        await self.send({"id": message_id, "type": "result", "success": True, "result": result})
+
+    def turn(self) -> Behaviour:
+        """The behaviour for the run just received: the scripted turn for it over the rest."""
+        behaviour = self.fake.behaviour
+        if not behaviour.script:
+            return behaviour
+        index = min(len(self.fake.received.runs), len(behaviour.script)) - 1
+        return replace(behaviour, **behaviour.script[index])
 
     async def run(self, message: dict[str, Any]) -> None:
         message_id = message["id"]
@@ -295,7 +347,7 @@ class _Connection:
         self.handlers.append((message_id, queue))
         handler_id = len(self.handlers)
         await self.send({"id": message_id, "type": "result", "success": True, "result": None})
-        self.tasks[message_id] = asyncio.create_task(self.pipeline(message, handler_id, queue))
+        self.tasks[message_id] = asyncio.create_task(self.pipeline(message, handler_id, queue, self.turn()))
 
     def check(self, message: dict[str, Any]) -> str | None:
         if set(message) - RUN_KEYS:
@@ -316,8 +368,9 @@ class _Connection:
             return "conversation_id must be a string"
         return None
 
-    async def pipeline(self, message: dict[str, Any], handler_id: int, queue: asyncio.Queue[bytes]) -> None:
-        behaviour = self.fake.behaviour
+    async def pipeline(
+        self, message: dict[str, Any], handler_id: int, queue: asyncio.Queue[bytes], behaviour: Behaviour
+    ) -> None:
         run_id = message["id"]
         conversation = message.get("conversation_id") or f"01conversation{run_id}"
         try:
@@ -391,7 +444,11 @@ class _Connection:
                 "card": {},
                 "language": "en",
                 "response_type": "action_done" if behaviour.action else "query_answer",
-                "data": {"targets": [], "success": [], "failed": []},
+                "data": {
+                    "targets": [],
+                    "success": [{"type": "entity", "name": name, "id": name} for name in behaviour.targets],
+                    "failed": [],
+                },
             }
             output = {
                 "response": response,

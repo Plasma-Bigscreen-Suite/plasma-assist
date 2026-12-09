@@ -27,6 +27,11 @@ class WakeWordDetected:
 
 
 @dataclass(frozen=True)
+class SpeechStarted:
+    """`stt-vad-start`: Home Assistant hears the person speak."""
+
+
+@dataclass(frozen=True)
 class SpeechEnded:
     """`stt-vad-end`: the person stopped speaking; no more audio is needed."""
 
@@ -78,6 +83,7 @@ class Failed:
 Update = (
     RunStarted
     | WakeWordDetected
+    | SpeechStarted
     | SpeechEnded
     | Transcript
     | ResponseDelta
@@ -115,6 +121,8 @@ def interpret(kind: object, data: object) -> Update | None:
         if not isinstance(output, dict) or not output:
             return None
         return WakeWordDetected(_text(output.get("wake_word_phrase")) or _text(output.get("wake_word_id")))
+    if kind == "stt-vad-start":
+        return SpeechStarted()
     if kind == "stt-vad-end":
         return SpeechEnded()
     if kind == "stt-end":

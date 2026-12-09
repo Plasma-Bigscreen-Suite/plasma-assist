@@ -389,7 +389,7 @@ private Q_SLOTS:
         QCOMPARE(h.value(), shown);
     }
 
-    void aQuestionAskedBackIsAnsweredWithAPressByDefault()
+    void aQuestionAskedBackShowsHowItIsAnswered()
     {
         Harness h;
         h.go(3, 8);

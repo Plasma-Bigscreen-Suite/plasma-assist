@@ -106,12 +106,13 @@ def test_pausing_what_plays_is_on_by_default_and_takes_only_true_or_false():
         changed(Settings(), {"pause_playback": 0})
 
 
-def test_a_question_asked_back_waits_for_a_press_by_default():
-    assert (Settings().follow_up, Settings().reply_window) == ("press", 30.0)
-    settings = from_mapping({"follow_up": "auto", "reply_window": 120})
-    assert (settings.follow_up, settings.reply_window, settings.problems) == ("auto", 120, ())
+def test_a_question_asked_back_is_listened_for_by_default():
+    assert (Settings().follow_up, Settings().reply_window) == ("auto", 30.0)
+    # A file an earlier release wrote keeps its meaning.
+    settings = from_mapping({"follow_up": "press", "reply_window": 120})
+    assert (settings.follow_up, settings.reply_window, settings.problems) == ("press", 120, ())
     settings = from_mapping({"follow_up": "never", "reply_window": 4})
-    assert (settings.follow_up, settings.reply_window) == ("press", 30.0)
+    assert (settings.follow_up, settings.reply_window) == ("auto", 30.0)
     assert settings.problems == (
         "follow_up: must be one of: press, auto; using the default",
         "reply_window: must be a number from 5 to 300; using the default",

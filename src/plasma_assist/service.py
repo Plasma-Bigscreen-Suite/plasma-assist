@@ -19,8 +19,11 @@ in the unit tests. The rules, from the plan's decisions:
   program stopped), the turn finishes as if it had been sent. Either way it ends after `max_hold`.
 - The microphone is open only while a turn takes audio (or while `prepare` keeps sound, the
   microphone is tested, or a wake word is listened for): closed while thinking and answering, so
-  a reply or follow-up turn opens it afresh. Some USB microphones send silence once their stream
-  has been open for a while.
+  a follow-up turn opens it afresh. A press that starts over while the microphone is open closes
+  it first and drops what it had heard, so the new turn records from a new stream. Some USB
+  microphones (the remote's) send silence once their stream has been open for a while.
+- The spoken answer belongs to its turn: one still downloading when the turn was interrupted is
+  never played, and a turn's events stop reaching the session once it is no longer the turn.
 - Other programs give way to a turn (session.py): pausing the media players, ducking, and putting
   both back run one after another in the order the session asked, so a turn that ends while its
   players are still being paused plays them again only after they were paused.
@@ -139,6 +142,8 @@ class Service:
         self._giving_way = asyncio.Lock()
         self._timer: asyncio.Task[None] | None = None
         self._capturing: asyncio.Task[None] | None = None
+        # The microphone has to be closed before the turn that just started may use it.
+        self._reopen = False
         self._queue: asyncio.Queue[bytes] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self.updates = updates
@@ -271,20 +276,24 @@ class Service:
         return {}
 
     async def _command_toggle(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """A press of the button. Idle: the same as activate. Listening: what was heard is sent.
-        Speaking or acting: that stops, and a new turn listens for the reply in the same
-        conversation. Otherwise (thinking, an error): the same as cancel."""
+        """A press of the button. Idle: the same as activate. The person's own turn listening:
+        what was heard is sent. Anywhere else in a turn (thinking, speaking, acting, an error, a
+        follow-up turn listening): it stops, and a new turn listens for a new request at once."""
         if self.session.state == session.IDLE:
             await self._command_activate(arguments)
             return {"action": session.ACTIVATE}
         now = self.clock()
-        if self.session.state in (session.RESPONDING, session.EXECUTING):
+        if self.session.restarts:
             if policy.activation_refusal(self.conditions()) is not None:
-                # No new turn could start: the press only stops the answer.
+                # No new turn could start: the press only stops the old one.
                 self._apply(self.session.cancel(now))
                 return {"action": session.CANCEL}
+            # Nothing the old turn heard, or was about to hear, belongs to the new one.
             self._turn_audio = bytearray()
             self._phrase = None
+            while not self._queue.empty():
+                self._queue.get_nowait()
+            self._reopen = self.capture.running or self._capturing is not None
         action, effects = self.session.toggle(now)
         self._apply(effects)
         return {"action": action}
@@ -673,8 +682,10 @@ class Service:
     def _reconcile(self) -> None:
         state = self.session.state
         conditions = self.conditions()
+        # A follow-up turn opens only while a turn could start at all.
+        self.session.can_listen = policy.activation_refusal(conditions) is None
         active = self.session.hearing or self.testing or self._prepared_until is not None
-        wanted = policy.capture_wanted(conditions, active=active)
+        wanted = policy.capture_wanted(conditions, active=active) and not self._reopen
         if wanted != self.capture.running and self._capturing is None:
             self._capturing = asyncio.create_task(self._set_capture(wanted))
         streaming = self.session.streaming or (self._wake_ready and state == session.IDLE)
@@ -727,6 +738,7 @@ class Service:
                 await self.capture.start(self._queue.put_nowait, self._capture_stopped)
             else:
                 await self.capture.stop()
+                self._reopen = False
         finally:
             self._capturing = None
         self._reconcile()

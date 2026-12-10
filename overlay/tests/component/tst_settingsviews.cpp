@@ -5,6 +5,7 @@
 #include "settings/look.h"
 #include "settings/settingsapp.h"
 
+#include <QAccessible>
 #include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
@@ -191,6 +192,14 @@ class TestSettingsViews : public QObject
             f.click(Qt::Key_Return);
             QTRY_VERIFY(entry->hasActiveFocus());
             QCOMPARE(entry->property("echoMode").toInt(), kind == QLatin1String("secret") ? 2 : 0);
+            auto *accessible = QAccessible::queryAccessibleInterface(entry);
+            QVERIFY(accessible);
+            QCOMPARE(accessible->role(), QAccessible::EditableText);
+            QCOMPARE(accessible->text(QAccessible::Name), f.model.pageTitle());
+            QCOMPARE(entry->property("placeholderText").toString(), f.model.editPlaceholder());
+            if (kind == QLatin1String("secret")) {
+                QVERIFY(accessible->state().passwordEdit);
+            }
             entry->setProperty("text", QString());
             for (const char letter : QByteArray("https://ha.testx")) {
                 QTest::keyClick(&f.view, letter);

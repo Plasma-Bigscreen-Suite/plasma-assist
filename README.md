@@ -350,3 +350,14 @@ Not yet checked on the television itself:
 - Ducking of a playing video, and pausing and playing again the real players (Sendspin,
   Stremio, Chromium, mpv) through MPRIS.
 - The installer, the nightly update and a rollback, run for real.
+
+### Shared Qt settings controls
+
+Settings text entry uses Qt Quick Controls Basic TextField, matching the editor migration in
+Glance. Qt provides placeholder rendering and the accessible editable-text interface; the
+existing settings controller still owns remote keys, validation, Save/Cancel, focus return and
+on-screen-keyboard policy. The application keeps its TV focus outline, sizing and overscan.
+QuickControls2 is required explicitly at configure/link time. Password masking and write-only
+secret handling stay in place; accessible labels use the field title, never its secret value.
+This advances audit finding LRS-12 without introducing a shared service or changing settings.
+Physical remote, deployed input-method and screen-reader checks remain rollout validation.

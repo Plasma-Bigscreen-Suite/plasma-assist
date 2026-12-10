@@ -4,6 +4,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 
 Item {
     id: root
@@ -590,7 +591,7 @@ Item {
                 focused: root.settings.entryButton < 0
                 selected: true
 
-                TextInput {
+                Controls.TextField {
                     id: entry
 
                     objectName: "settingsEntry"
@@ -598,6 +599,14 @@ Item {
                     anchors.leftMargin: 28 * root.unit
                     anchors.rightMargin: 28 * root.unit
                     verticalAlignment: TextInput.AlignVCenter
+                    // Qt owns editor, placeholder and accessibility behavior; the controller
+                    // retains remote-key routing and when the on-screen keyboard opens.
+                    background: null
+                    padding: 0
+                    placeholderText: root.settings.editPlaceholder
+                    placeholderTextColor: "#8a93a6"
+                    Accessible.name: root.settings.pageTitle
+                    Accessible.description: root.settings.editPlaceholder
                     // Gaining the focus must not open the on-screen keyboard.
                     activeFocusOnPress: false
                     color: root.textColor
@@ -617,14 +626,6 @@ Item {
                         event.accepted = root.settings.key(event.key, event.isAutoRepeat);
                     }
 
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        visible: entry.text.length === 0
-                        text: root.settings.editPlaceholder
-                        color: "#8a93a6"
-                        font.family: root.look.font
-                        font.pixelSize: 32 * root.unit
-                    }
                 }
             }
 

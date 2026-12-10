@@ -1,6 +1,6 @@
-# Velune Assist
+# Couchloom Assist
 
-> **Independent project:** Velune Assist is part of the [Velune](https://github.com/Plasma-Bigscreen-Suite), an unofficial, independent project for Linux television setups. It is not affiliated with or endorsed by KDE. Existing repository, release, package, command and service identifiers remain unchanged during the naming transition.
+> **Independent project:** Couchloom Assist is part of the [Couchloom](https://github.com/Plasma-Bigscreen-Suite), an unofficial, independent project for Linux television setups. It is not affiliated with or endorsed by KDE. Existing repository, release, package, command and service identifiers remain unchanged during the naming transition.
 
 A voice assistant for KDE Plasma Bigscreen, backed by Home Assistant Assist. Press a button (or
 say the wake word), speak, and Home Assistant carries it out and answers. A glow along the screen
@@ -8,7 +8,7 @@ edges shows that the television listens; a compact panel at the right edge, clea
 of the picture, shows what you say while you say it, then your question above the answer, which
 is also spoken. An answer with more to show (a forecast) opens in full on Glance.
 
-Part of the [Velune](https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite).
+Part of the [Couchloom](https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite).
 It implements `org.bigscreen.Assist` as described in that repository's `docs/contracts.md`.
 
 - [Setting up Home Assistant](docs/home-assistant.md)

@@ -8,13 +8,14 @@ from plasma_assist.core.session import (
     CANCEL,
     ERROR,
     EXECUTING,
+    FOLLOW_UP_WINDOW,
     HOLD,
     IDLE,
     LISTENING,
     MIN_HOLD,
     PROCESSING,
-    REPLY,
     RESPONDING,
+    RESTART,
     SEND,
     WAKE,
     CancelRun,
@@ -33,13 +34,17 @@ from plasma_assist.core.settings import Settings
 STARTED = events.RunStarted(1, "c1")
 QUESTION = events.IntentDone("Which room?", False, "c1", True)
 ANSWER = events.IntentDone("Done", True, "c1", False)
+HEARD = events.Transcript("turn on the light")
 
 
 def asked_back(**settings) -> Session:
-    """A turn whose answer asks a question back, spoken and finished, at 3 s."""
+    """A turn whose answer asks a question back, spoken and finished, at 3 s. Answered with a
+    press unless `follow_up` says otherwise."""
+    settings.setdefault("follow_up", "press")
     session = Session(Settings(**settings))
     session.activate("remote", 0)
     session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
     session.update(QUESTION, 1)
     session.update(events.SpeechReady("/q.mp3"), 1)
     session.update(events.RunEnded(), 1.1)
@@ -100,7 +105,7 @@ def test_toggle_on_a_held_turn_sends_it():
 
 
 @pytest.mark.parametrize("state", [PROCESSING, ERROR, WAKE])
-def test_toggle_while_thinking_failing_or_waiting_for_the_run_to_send_cancels(state):
+def test_toggle_while_thinking_failing_or_waiting_for_the_run_to_send_starts_over(state):
     session = Session(Settings())
     session.activate("remote", 0)
     if state == PROCESSING:
@@ -111,13 +116,17 @@ def test_toggle_while_thinking_failing_or_waiting_for_the_run_to_send_cancels(st
     else:
         session.toggle(0.5)  # sent already: only waiting for Home Assistant to take it
     assert session.state == state
+    assert session.restarts
     action, effects = session.toggle(2)
-    assert action == CANCEL
-    assert effects[-2:] == [Unduck(), Resume()]
-    assert session.state == IDLE
+    # One press is enough to speak again: the old run is cancelled (unless it had failed), a new
+    # one is asked for, and nothing is given back in between.
+    assert action == RESTART
+    assert effects == ([] if state == ERROR else [CancelRun(1)]) + [StartRun(2, None)]
+    assert (session.state, session.turn, session.hearing) == (WAKE, 2, True)
+    assert session.last_outcome == ("error" if state == ERROR else "cancelled")
 
 
-def test_toggle_while_speaking_stops_and_listens_for_the_reply_in_the_same_conversation():
+def test_toggle_while_speaking_silences_it_and_listens_for_a_new_request():
     session = Session(Settings())
     assert session.activate("remote", 0) == [Pause(), Duck(), StartRun(1, None)]
     session.update(STARTED, 0.1)
@@ -125,10 +134,13 @@ def test_toggle_while_speaking_stops_and_listens_for_the_reply_in_the_same_conve
     assert session.update(events.SpeechReady("/q.mp3"), 1) == [Play("/q.mp3")]
     action, effects = session.toggle(2)
     # The answer stops; the players stay paused and the sound ducked: no Unduck, Resume or Pause.
-    assert (action, effects) == (REPLY, [CancelRun(1), StopPlayback(), StartRun(2, "c1")])
+    # What is said next is a new request: the old conversation is not continued.
+    assert (action, effects) == (RESTART, [CancelRun(1), StopPlayback(), StartRun(2, None)])
     assert (session.state, session.turn, session.hearing) == (WAKE, 2, True)
-    assert session.last_outcome == "done"
+    assert session.last_outcome == "cancelled"
+    assert not session.conversation(2)
     assert session.playback_finished(2.1) == []  # the stopped answer's end changes nothing
+    assert (session.state, session.turn) == (WAKE, 2)
     session.update(events.RunStarted(2, "c1"), 2.5)
     session.update(events.SpeechEnded(), 4)
     session.update(ANSWER, 5)
@@ -136,14 +148,14 @@ def test_toggle_while_speaking_stops_and_listens_for_the_reply_in_the_same_conve
     assert session.tick(session.deadline) == [Unduck(), Resume()]
 
 
-def test_toggle_while_acting_after_the_run_ended_listens_for_the_reply():
+def test_toggle_while_acting_after_the_run_ended_listens_for_a_new_request():
     session = Session(Settings(ducking=False, pause_playback=False))
     session.activate("remote", 0)
     session.update(STARTED, 0.1)
     session.update(ANSWER, 1)
     session.update(events.RunEnded(), 1)
     assert session.state == EXECUTING
-    assert session.toggle(2) == (REPLY, [StartRun(2, "c1")])
+    assert session.toggle(2) == (RESTART, [StartRun(2, None)])
 
 
 def test_toggle_while_a_streamed_answer_comes_in():
@@ -152,11 +164,12 @@ def test_toggle_while_a_streamed_answer_comes_in():
     session.update(STARTED, 0.1)
     session.update(events.ResponseDelta("It is"), 1)
     assert session.state == RESPONDING
-    assert session.toggle(1.5) == (REPLY, [CancelRun(1), StartRun(2, None)])
+    assert session.toggle(1.5) == (RESTART, [CancelRun(1), StartRun(2, None)])
 
 
 def test_toggle_when_idle_is_left_to_the_caller():
     assert Session().toggle(0) == (CANCEL, [])
+    assert not Session().restarts
 
 
 # A question asked back, answered with a press (the default).
@@ -229,11 +242,211 @@ def test_a_cancelled_question_is_not_waited_for():
     assert not session.awaiting_reply
 
 
-def test_automatic_follow_up_listens_again_by_itself_as_before():
-    session = asked_back(follow_up="auto")
-    assert session.tick(session.deadline) == [StartRun(2, "c1")]
-    assert (session.state, session.hearing) == (WAKE, True)
+# A question asked back, listened for once (the default).
+
+
+def spoken_question(source="remote", **settings) -> tuple[Session, list]:
+    """A question asked back, up to the moment its speech ends at 3 s: the session and what the
+    end of the speech makes happen."""
+    session = Session(Settings(**settings))
+    session.activate(source, 0)
+    session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
+    session.update(QUESTION, 1)
+    session.update(events.SpeechReady("/q.mp3"), 1)
+    session.update(events.RunEnded(), 1.1)
+    return session, session.playback_finished(3)
+
+
+def test_a_follow_up_turn_listens_as_soon_as_the_question_has_been_spoken():
+    session, effects = spoken_question()
+    # At the end of the speech, not after the time it takes to read; same conversation; other
+    # programs stay as they are.
+    assert effects == [StartRun(2, "c1")]
+    assert (session.state, session.turn, session.hearing) == (WAKE, 2, True)
     assert not session.awaiting_reply
+    assert not session.hearing or session.collecting
+
+
+def test_the_microphone_stays_closed_while_the_question_is_thought_of_and_spoken():
+    session = Session(Settings())
+    session.activate("remote", 0)
+    session.update(STARTED, 0.1)
+    session.update(events.SpeechEnded(), 0.8)
+    assert not session.hearing
+    session.update(HEARD, 0.9)
+    session.update(QUESTION, 1)
+    assert not session.hearing
+    session.update(events.SpeechReady("/q.mp3"), 1)
+    session.update(events.RunEnded(), 1.1)
+    assert not session.hearing
+    session.tick(2)  # nothing is due while it speaks
+    assert (session.state, session.hearing) == (RESPONDING, False)
+
+
+def test_a_follow_up_turn_listens_for_fifteen_seconds_at_most():
+    session, _ = spoken_question(listen_timeout=40)
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    assert session.state == LISTENING
+    assert session.deadline == pytest.approx(3.2 + FOLLOW_UP_WINDOW)
+    short, _ = spoken_question(listen_timeout=5)
+    short.update(events.RunStarted(2, "c1"), 3.2)
+    assert short.deadline == pytest.approx(3.2 + 5)
+
+
+def test_a_follow_up_nobody_answers_ends_the_exchange_without_a_word():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    effects = session.tick(session.deadline)
+    # The run is cancelled, nothing is sent as a command, nothing is said, and the players and
+    # the volume come back.
+    assert effects == [CancelRun(2), Unduck(), Resume()]
+    assert (session.state, session.turn, session.hearing) == (IDLE, None, False)
+    assert session.last_outcome == "done"
+    assert session.deadline is None and not session.awaiting_reply
+
+
+def test_a_follow_up_still_being_answered_at_the_end_of_its_window_is_sent():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    assert session.update(events.SpeechStarted(), 17) == []
+    assert session.tick(session.deadline) == [EndAudio(2)]
+    assert session.state == PROCESSING
+
+
+def test_the_follow_up_ends_early_when_the_person_stops_speaking():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    session.update(events.SpeechStarted(), 4)
+    assert session.update(events.SpeechEnded(), 5) == [EndAudio(2)]
+    assert (session.state, session.hearing) == (PROCESSING, False)
+
+
+def test_each_decision_opens_one_follow_up_and_the_next_needs_a_new_one():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    # A second end of the same speech, or a late event of the first run, opens nothing more.
+    assert session.playback_finished(3.3) == []
+    assert session.turn == 2
+    session.update(events.SpeechEnded(), 5)
+    session.update(events.Transcript("five minutes"), 5.5)
+    # Answered without a further question: the exchange ends.
+    session.update(events.IntentDone("Timer set.", True, "c1", False), 6)
+    session.update(events.SpeechReady("/a.mp3"), 6)
+    session.update(events.RunEnded(), 6.1)
+    assert session.playback_finished(8) == []
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
+    assert (session.state, session.turn) == (IDLE, None)
+
+
+def test_a_second_question_asked_back_opens_a_second_follow_up_after_a_new_answer():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    session.update(events.SpeechEnded(), 5)
+    session.update(events.Transcript("the kitchen"), 5.5)
+    session.update(events.IntentDone("Which lamp?", False, "c1", True), 6)
+    session.update(events.SpeechReady("/b.mp3"), 6)
+    session.update(events.RunEnded(), 6.1)
+    assert session.playback_finished(8) == [StartRun(3, "c1")]
+
+
+def test_a_follow_up_turn_in_which_nothing_was_understood_cannot_ask_back():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    # No words from the person in this turn (an empty transcript), yet a question back: not a
+    # decision about anything the person said.
+    session.update(events.Transcript("  "), 5)
+    session.update(events.IntentDone("Are you there?", False, "c1", True), 6)
+    session.update(events.SpeechReady("/c.mp3"), 6)
+    session.update(events.RunEnded(), 6.1)
+    assert session.playback_finished(8) == []
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
+
+
+def test_no_follow_up_in_an_exchange_home_assistant_started():
+    session, effects = spoken_question(source="home_assistant")
+    assert effects == []
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
+    assert (session.state, session.hearing) == (IDLE, False)
+    assert not session.awaiting_reply
+
+
+def test_a_wake_word_heard_by_home_assistant_is_the_persons_own_exchange():
+    session = Session(Settings())
+    session.heard_by_home_assistant(0)
+    session.update(HEARD, 0.9)
+    session.update(QUESTION, 1)
+    session.update(events.SpeechReady("/q.mp3"), 1)
+    session.update(events.RunEnded(), 1.1)
+    assert session.playback_finished(3) == [StartRun(2, "c1")]
+
+
+def test_no_follow_up_while_no_turn_could_start():
+    session = Session(Settings())
+    session.activate("remote", 0)
+    session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
+    session.update(QUESTION, 1)
+    session.update(events.SpeechReady("/q.mp3"), 1)
+    session.update(events.RunEnded(), 1.1)
+    session.can_listen = False  # muted, unplugged, locked or Home Assistant gone meanwhile
+    # The answer stays to be read, as any other; then the exchange ends.
+    assert session.playback_finished(3) == []
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
+    assert (session.state, session.hearing) == (IDLE, False)
+
+
+def test_no_follow_up_after_the_conversation_ran_out_or_the_turn_was_stopped():
+    expired, effects = spoken_question(conversation_window=1)
+    assert effects == [Unduck(), Resume()] and expired.state == IDLE
+    stopped = Session(Settings())
+    stopped.activate("remote", 0)
+    stopped.update(STARTED, 0.1)
+    stopped.update(HEARD, 0.9)
+    stopped.update(QUESTION, 1)
+    stopped.update(events.SpeechReady("/q.mp3"), 1)
+    assert stopped.cancel(2) == [CancelRun(1), StopPlayback(), Unduck(), Resume()]
+    # The speech it stopped ends, the run ends, the timer fires: nothing listens.
+    assert stopped.playback_finished(2.1) == []
+    assert stopped.update(events.RunEnded(), 2.2) == []
+    assert stopped.tick(100) == []
+    assert (stopped.state, stopped.hearing) == (IDLE, False)
+
+
+def test_a_question_that_only_looks_like_one_opens_nothing():
+    session = Session(Settings())
+    session.activate("remote", 0)
+    session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
+    # A question mark, and no decision from Home Assistant.
+    session.update(events.IntentDone("Shall I turn it off?", False, "c1", False), 1)
+    session.update(events.SpeechReady("/q.mp3"), 1)
+    session.update(events.RunEnded(), 1.1)
+    assert session.playback_finished(3) == []
+    assert session.tick(session.deadline) == [Unduck(), Resume()]
+
+
+def test_a_question_read_instead_of_spoken_is_listened_for_after_the_reading_time():
+    session = Session(Settings(tts=False))
+    session.activate("remote", 0)
+    session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
+    session.update(QUESTION, 1)
+    assert session.update(events.RunEnded(), 1.1) == []
+    assert session.tick(session.deadline) == [StartRun(2, "c1")]
+
+
+def test_a_press_during_a_follow_up_turn_starts_over_with_a_new_request():
+    session, _ = spoken_question()
+    session.update(events.RunStarted(2, "c1"), 3.2)
+    assert session.state == LISTENING and session.restarts
+    # Not an answer to the question: the old conversation is forgotten.
+    assert session.toggle(5) == (RESTART, [CancelRun(2), StartRun(3, None)])
+    assert (session.state, session.turn, session.hearing) == (WAKE, 3, True)
+    # The new turn is the person's own: a press while it listens sends it.
+    session.update(events.RunStarted(3, "c2"), 5.2)
+    assert not session.restarts
+    assert session.toggle(7) == (SEND, [EndAudio(3)])
 
 
 # Dismissing a question asked back (the remote's Back button sends cancel).
@@ -303,6 +516,7 @@ def test_the_reply_turn_ending_gives_way_back_once(end):
 def test_another_question_asked_back_keeps_waiting_paused():
     session = replied()
     session.update(events.SpeechEnded(), 11)
+    session.update(events.Transcript("the kitchen"), 11.5)
     session.update(events.IntentDone("Which lamp?", False, "c1", True), 12)
     session.update(events.RunEnded(), 12)
     assert session.tick(session.deadline) == []
@@ -317,3 +531,39 @@ def test_without_pausing_or_ducking_there_is_nothing_to_give_back():
     ducking_only = asked_back(pause_playback=False)
     ducking_only.tick(ducking_only.deadline)
     assert ducking_only.tick(ducking_only.deadline) == [Unduck()]
+
+
+# Back: everything of the exchange goes.
+
+
+def test_back_ends_a_turn_and_its_conversation():
+    session = asked_back(follow_up="auto")
+    # The question was spoken: the follow-up turn listens, in the same conversation.
+    assert session.state == WAKE and session.conversation_id == "c1"
+    ended, effects = session.end(3.5)
+    assert ended
+    assert effects == [CancelRun(2), Unduck(), Resume()]
+    assert session.state == IDLE and session.last_outcome == "cancelled"
+    assert session.conversation_id is None and not session.conversation(3.6)
+    # The next press starts a new conversation.
+    assert session.activate("remote", 4) == [Pause(), Duck(), StartRun(3, None)]
+
+
+def test_back_silences_an_answer_being_spoken():
+    session = Session(Settings())
+    session.activate("remote", 0)
+    session.update(STARTED, 0.1)
+    session.update(HEARD, 0.9)
+    session.update(ANSWER, 1)
+    session.update(events.SpeechReady("/a.mp3"), 1)
+    assert session.end(1.5) == (True, [CancelRun(1), StopPlayback(), Unduck(), Resume()])
+    assert not session.accepts_wake_word(1.6)
+
+
+def test_back_dismisses_a_question_waiting_for_a_press():
+    session = asked_back()
+    session.tick(session.deadline)
+    assert session.awaiting_reply
+    assert session.end(10) == (True, [Unduck(), Resume()])
+    assert not session.awaiting_reply and session.conversation_id is None
+    assert session.end(11) == (False, [])

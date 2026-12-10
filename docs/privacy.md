@@ -68,6 +68,11 @@ audio they read is the same audio that goes to Home Assistant, sent once.
   only sent to the saved address. It refuses to open the window while the session is locked.
   It can also start the update unit and turn automatic updates on and off (through systemd's user
   manager on the session bus).
+- **Timers.** On each connection the assistant asks Home Assistant's Bigscreen Bridge
+  integration for the television's timers, sending the bridge's device id (read from the
+  bridge's status on your session bus, which needs no token). It gets back the television's
+  device id in Home Assistant, sends it with every pipeline run, and gets each timer's name,
+  length and end. Nothing of that is stored, logged or shown in `plasma-assist state`.
 - **Waking from suspend.** The service listens on the system bus for logind's `PrepareForSleep`
   signal, only to look for an update when the computer wakes. It sends nothing there.
 - **Spoken answers** are fetched from Home Assistant's text-to-speech address into a file in

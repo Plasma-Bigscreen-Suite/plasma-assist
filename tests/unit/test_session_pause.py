@@ -104,6 +104,7 @@ def test_a_follow_up_turn_neither_pauses_again_nor_resumes_early():
     session = Session(Settings(tts=False, follow_up="auto"))
     session.activate("remote", 0)
     session.update(STARTED, 0.1)
+    session.update(events.Transcript("turn on the light"), 0.9)
     session.update(events.IntentDone("Which room?", False, "c1", True), 1)
     session.update(events.RunEnded(), 1)
     follow_up = session.tick(session.deadline)

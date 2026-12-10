@@ -33,6 +33,10 @@ void AssistModel::setState(const QString &state)
         setTranscript(QString(), false);
         setResponse(QString());
         setPlayback(QString());
+        if (!m_question.isEmpty()) {
+            m_question.clear();
+            Q_EMIT questionChanged();
+        }
     }
     Q_EMIT stateChanged();
     Q_EMIT glowLevelChanged();
@@ -142,12 +146,65 @@ void AssistModel::setLevel(qreal level)
 
 void AssistModel::setTranscript(const QString &text, bool final)
 {
+    if (final && text != m_question) {
+        m_question = text;
+        Q_EMIT questionChanged();
+    }
     if (text == m_transcript && final == m_transcriptFinal) {
         return;
     }
     m_transcript = text;
     m_transcriptFinal = final;
     Q_EMIT transcriptChanged();
+}
+
+template <typename Change> void AssistModel::changingVisibility(Change change)
+{
+    const bool wasVisible = visible();
+    const bool wasDot = dotVisible();
+    change();
+    if (wasVisible != visible()) {
+        Q_EMIT visibleChanged();
+    }
+    if (wasDot != dotVisible()) {
+        Q_EMIT dotVisibleChanged();
+    }
+}
+
+void AssistModel::setPresented(bool presented)
+{
+    if (presented == m_presented) {
+        return;
+    }
+    changingVisibility([&] {
+        m_presented = presented;
+    });
+    Q_EMIT presentedChanged();
+}
+
+void AssistModel::setExpanded(const QString &experience)
+{
+    if (experience == m_expanded) {
+        return;
+    }
+    changingVisibility([&] {
+        m_expanded = experience;
+    });
+    Q_EMIT expandedChanged();
+}
+
+void AssistModel::setExpandable(bool expandable)
+{
+    if (expandable == m_expandable) {
+        return;
+    }
+    m_expandable = expandable;
+    Q_EMIT expandableChanged();
+}
+
+QString AssistModel::expandHint() const
+{
+    return m_expandable ? tr("Expand for more") : QString();
 }
 
 void AssistModel::setResponse(const QString &text)
@@ -189,10 +246,17 @@ void AssistModel::setConnected(bool connected)
         setState(QStringLiteral("idle"));
         setMode(QString());
         setAwaitingReply(false);
+        setPresented(false);
+        setExpanded(QString());
+        setExpandable(false);
         setStreaming(false);
         setTranscript(QString(), false);
         setResponse(QString());
         setPlayback(QString());
+        if (!m_question.isEmpty()) {
+            m_question.clear();
+            Q_EMIT questionChanged();
+        }
     }
     if (connected == m_connected) {
         return;

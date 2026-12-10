@@ -290,7 +290,7 @@ QList<SettingsModel::Choice> SettingsModel::choicesFor(const QString &key) const
     } else if (key == QLatin1String("wake_word_model")) {
         list = {{u"Okay Nabu"_s, u"okay_nabu"_s}, {u"Hey Jarvis"_s, u"hey_jarvis"_s}, {u"Hey Mycroft"_s, u"hey_mycroft"_s}, {u"Alexa"_s, u"alexa"_s}};
     } else if (key == QLatin1String("follow_up")) {
-        list = {{u"Press the button to answer"_s, u"press"_s}, {u"Listen again by itself"_s, u"auto"_s}};
+        list = {{u"Press the button to answer"_s, u"press"_s}, {u"Listen once after the question"_s, u"auto"_s}};
     } else if (key == QLatin1String("motion")) {
         list = {{u"Full"_s, u"full"_s}, {u"Reduced"_s, u"reduced"_s}, {u"None"_s, u"none"_s}};
     } else if (key == QLatin1String("colors")) {

@@ -76,6 +76,20 @@ void AssistClient::apply(const QVariantMap &properties)
     if (awaiting.typeId() == QMetaType::Bool) {
         m_model->setAwaitingReply(awaiting.toBool());
     }
+    // Before State as well, so an exchange that stays on screen as the turn ends is never hidden
+    // for a moment, and a card that opens hides the panel at once.
+    const QVariant presented = properties.value(QStringLiteral("Presented"));
+    if (presented.typeId() == QMetaType::Bool) {
+        m_model->setPresented(presented.toBool());
+    }
+    const QVariant expanded = properties.value(QStringLiteral("Expanded"));
+    if (expanded.typeId() == QMetaType::QString) {
+        m_model->setExpanded(expanded.toString());
+    }
+    const QVariant expandable = properties.value(QStringLiteral("Expandable"));
+    if (expandable.typeId() == QMetaType::Bool) {
+        m_model->setExpandable(expandable.toBool());
+    }
     const QVariant state = properties.value(QStringLiteral("State"));
     if (state.typeId() == QMetaType::QString) {
         m_model->setState(state.toString());

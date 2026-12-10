@@ -205,6 +205,7 @@ def test_cancel_in_error_state():
 
 def test_follow_up_listens_again_in_the_same_conversation():
     session = listening(tts=False, follow_up="auto")
+    session.update(events.Transcript("turn on the light"), 0.9)
     session.update(events.IntentDone("Which room?", False, "c1", True), 1)
     session.update(events.RunEnded(), 1)
     assert session.tick(session.deadline) == [StartRun(2, "c1")]

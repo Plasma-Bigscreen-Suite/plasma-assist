@@ -127,18 +127,25 @@ async def test_a_press_toggles(harness):
         # Pressed again while it listens: what was heard is sent.
         assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "send"}
         await harness.until(lambda state: state["state"] == "processing", what="thinking")
-        # And again while Home Assistant thinks: cancelled.
-        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "cancel"}
+        # And again while Home Assistant thinks: that turn stops and a new one listens at once,
+        # from a microphone opened afresh.
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "restart"}
+        state = await harness.until(lambda state: state["state"] == "listening", what="a new turn")
+        assert state["last_outcome"] == "cancelled"
+        await harness.until(lambda state: len(harness.stubs("pw-record")) == 2, what="a new recording")
+        assert len(harness.fake()["runs"]) == 2
+        assert "conversation_id" not in harness.fake()["runs"][1]
+        await remote.execute("cancel")
     finally:
         remote.close()
-    state = await harness.until(lambda state: state["state"] == "idle", what="idle")
-    assert state["last_outcome"] == "cancelled"
+    await harness.until(lambda state: state["state"] == "idle", what="idle")
     assert await harness.stop() == 0
 
 
 async def test_a_question_asked_back_is_answered_with_a_second_press(harness):
     url = await harness.home_assistant(vad_bytes=16000, continue_conversation=True, answer="Which room?")
     harness.credentials(url)
+    harness.settings(follow_up="press")
     harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
     await harness.start()
     remote = await Remote.connect()
@@ -165,10 +172,41 @@ async def test_a_question_asked_back_is_answered_with_a_second_press(harness):
     assert await harness.stop() == 0
 
 
+async def test_a_question_asked_back_is_listened_for_once_from_a_fresh_microphone(harness):
+    url = await harness.home_assistant(
+        vad_bytes=16000, continue_conversation=True, ask_back_runs=1, answer="How long?"
+    )
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    await harness.start()
+    remote = await Remote.connect()
+    try:
+        assert (await remote.execute("toggle", source="remote"))["result"] == {"action": "activate"}
+        # No second press: the follow-up turn opens by itself once the question has been spoken.
+        await harness.until(lambda state: len(harness.fake()["runs"]) == 2, what="the follow-up turn")
+    finally:
+        remote.close()
+    state = await harness.until(
+        lambda state: state["state"] == "idle" and harness.fake()["tts_fetches"] == 2, what="the end"
+    )
+    assert state["awaiting_reply"] is False
+    first, second = harness.fake()["runs"]
+    assert second["conversation_id"] == f"01conversation{first['id']}"
+    # The first stream was closed before the second opened; the second answer asked nothing back,
+    # so there is no third.
+    assert len(harness.stubs("pw-record")) == 2
+    assert harness.fake()["tts_fetches"] == 2
+    assert harness.run_audio(second["id"])[:16000] == pcm("command.wav")[:16000]
+    await asyncio.sleep(1.0)
+    assert len(harness.fake()["runs"]) == 2 and len(harness.stubs("pw-record")) == 2
+    assert await harness.stop() == 0
+
+
 async def asked_back(harness) -> None:
     """A turn whose answer asks a question back, ending in the prompt."""
     url = await harness.home_assistant(vad_bytes=16000, continue_conversation=True, answer="Which room?")
     harness.credentials(url)
+    harness.settings(follow_up="press")
     harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
     await harness.start()
     code, _, _ = await harness.command("toggle")

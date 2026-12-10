@@ -50,6 +50,10 @@ COMMANDS: dict[str, dict[str, Argument]] = {
     "prepare": {},
     "finish": {},
     "cancel": {},
+    # The remote's Back button while something of the assistant is on screen (`Presented`).
+    "back": {},
+    # Open the answer's card in full on Glance.
+    "expand": {},
     "set_wake_word": {
         "enabled": Argument(bool, required=True),
         "mode": Argument(str, choices=WAKE_WORD_MODES),
@@ -185,12 +189,20 @@ class Status:
     last_outcome: str | None = None
     mode: str | None = None
     awaiting_reply: bool = False
+    # Something of the assistant is on screen: a turn, an answer still shown, a question waiting
+    # for a press, the compact view brought back by Back, or a card it opened on Glance.
+    presented: bool = False
+    # The Glance experience of the card it opened and that is open now, or None.
+    expanded: str | None = None
+    # The Glance experience `expand` would open now, or None.
+    expandable: str | None = None
 
 
 def capabilities(status: Status) -> list[str]:
     """The commands this build accepts right now. `activate`, `prepare` and `toggle` only when a
-    turn could start; `finish` always (it does nothing when no turn is held)."""
-    names = ["cancel", "finish", "get_state", "set_muted", "set_wake_word"]
+    turn could start; `finish`, `back` and `expand` always (they do nothing, or say `none` or
+    `not_found`, when there is nothing to finish, take away or open)."""
+    names = ["back", "cancel", "expand", "finish", "get_state", "set_muted", "set_wake_word"]
     if status.configured and status.microphone_available:
         names[:0] = ["activate", "prepare", "toggle"]
     return names
@@ -214,4 +226,7 @@ def state_result(status: Status) -> dict[str, Any]:
         "last_outcome": status.last_outcome,
         "mode": status.mode,
         "awaiting_reply": status.awaiting_reply,
+        "presented": status.presented,
+        "expanded": status.expanded,
+        "expandable": status.expandable,
     }

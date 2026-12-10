@@ -97,29 +97,46 @@ async def test_a_press_before_the_run_started_sends_once_it_does():
     assert w.state == "processing"
 
 
-async def test_a_press_while_thinking_cancels():
+async def test_a_press_while_thinking_starts_over_on_that_press():
     w = await world()
     run = await listening(w)
     await w.execute("toggle")
-    assert (await w.execute("toggle"))["result"] == {"action": "cancel"}
-    assert w.state == "idle"
+    await settle()
+    assert w.state == "processing" and not w.capture.running
+    before = list(w.order)
+    assert (await w.execute("toggle"))["result"] == {"action": "restart"}
+    await settle()
     assert run.cancelled
+    assert w.state == "wake"
+    assert w.capture.running and w.capture.starts == 2
+    assert w.ha.requests[-1]["conversation_id"] is None
+    assert w.order == before  # nothing given back and taken again in between
 
 
-async def test_a_press_while_speaking_stops_and_listens_for_the_reply_with_a_fresh_microphone():
+async def test_a_press_while_speaking_silences_it_and_listens_afresh_for_a_new_request():
     w = await world()
     first = await answered(w)
     assert w.player.played == [b"ID3 answer"]
     assert not w.capture.running
     before = list(w.order)
     reply = await w.execute("toggle", source="remote")
-    assert reply["result"] == {"action": "reply"}
+    assert reply["result"] == {"action": "restart"}
     await settle()
     assert w.player.stops == 1
     assert first.cancelled
     assert w.state == "wake"
     assert w.capture.running and w.capture.starts == 2  # opened again, not kept open
-    assert w.ha.requests[-1]["conversation_id"] == "c1"
+    assert w.ha.requests[-1]["conversation_id"] is None  # a new request, not a reply
+    # What the old turn still sends changes nothing that is seen or heard.
+    shown = (list(w.publisher.responses), list(w.publisher.transcripts), list(w.player.played))
+    first.emit("stt-end", {"stt_output": {"text": "old words"}})
+    first.emit("intent-end", intent("Old answer. Anything else?", True))
+    first.emit("tts-end", {"tts_output": {"url": "/api/tts_proxy/old.mp3"}})
+    first.emit("run-end")
+    await settle()
+    assert (w.publisher.responses, w.publisher.transcripts, w.player.played) == shown
+    assert w.ha.fetched == ["/api/tts_proxy/q.mp3"]
+    assert (w.state, len(w.ha.runs)) == ("wake", 2)
     # Stopped speaking only: the players stay paused and the sound ducked.
     assert w.order[len(before) :] == []
     second = w.ha.runs[-1]
@@ -146,7 +163,7 @@ async def test_a_press_while_speaking_when_no_turn_could_start_stops_it():
 
 
 async def test_a_question_asked_back_waits_for_a_press_then_continues_the_conversation():
-    w = await world(Settings(reply_window=20))
+    w = await world(Settings(follow_up="press", reply_window=20))
     run = await answered(w)
     run.emit("run-end")
     await settle()
@@ -179,7 +196,7 @@ async def test_a_question_asked_back_waits_for_a_press_then_continues_the_conver
 
 
 async def test_the_wait_for_a_press_ends_after_the_reply_window():
-    w = await world(Settings(reply_window=20))
+    w = await world(Settings(follow_up="press", reply_window=20))
     run = await answered(w)
     run.emit("run-end")
     await settle()
@@ -200,16 +217,92 @@ async def test_automatic_follow_up_listens_again_with_a_fresh_microphone():
     run = await answered(w)
     run.emit("run-end")
     await settle()
+    # Closed while the question is spoken; opened afresh the moment it ends.
+    assert not w.capture.running and w.capture.starts == 1
     w.player.finish()
-    await w.clock.advance(10)
+    await settle()
     assert w.state == "wake"
     assert w.capture.running and w.capture.starts == 2
     assert w.ha.requests[-1]["conversation_id"] == "c1"
     assert w.publisher.awaiting == []
+    assert "resume" not in w.order  # one exchange
+
+
+async def test_a_follow_up_nobody_answers_closes_the_microphone_and_ends():
+    w = await world()
+    run = await answered(w)
+    run.emit("run-end")
+    await settle()
+    w.player.finish()
+    await settle()
+    second = w.ha.runs[-1]
+    second.emit("run-start", STARTED)
+    await settle()
+    assert w.state == "listening" and w.capture.running
+    await w.clock.advance(14)
+    assert w.state == "listening"
+    await w.clock.advance(1.5)
+    assert w.state == "idle"
+    assert second.cancelled and second.ended == 0  # nothing was sent as a command
+    assert not w.capture.running
+    assert w.order[-2:] == ["unduck", "resume"]
+    assert w.service.get_state()["last_outcome"] == "done"
+    await w.clock.advance(120)
+    assert len(w.ha.runs) == 2 and not w.capture.running
+
+
+async def test_a_press_during_a_follow_up_closes_the_microphone_before_the_new_turn_uses_it():
+    w = await world()
+    run = await answered(w)
+    run.emit("run-end")
+    await settle()
+    w.player.finish()
+    await settle()
+    second = w.ha.runs[-1]
+    second.emit("run-start", STARTED)
+    await settle()
+    assert w.capture.running and w.capture.starts == 2
+    w.capture.emit(FIRST)  # heard by the old stream, not yet handed on
+    assert (await w.execute("toggle"))["result"] == {"action": "restart"}
+    await settle()
+    assert second.cancelled
+    # A new stream, and nothing the old one heard in the new turn.
+    assert w.capture.running and w.capture.starts == 3
+    third = w.ha.runs[-1]
+    assert w.ha.requests[-1]["conversation_id"] is None
+    third.emit("run-start", STARTED)
+    await settle()
+    await w.audio(SECOND)
+    assert third.audio == [SECOND]
+
+
+async def test_muting_during_the_question_means_no_follow_up():
+    w = await world()
+    run = await answered(w)
+    run.emit("run-end")
+    await settle()
+    assert (await w.execute("set_muted", muted=True))["ok"]
+    await settle()
+    w.player.finish()
+    await w.clock.advance(60)
+    assert w.state == "idle"
+    assert len(w.ha.runs) == 1 and w.capture.starts == 1
+
+
+async def test_a_dismissed_turn_opens_nothing_when_its_speech_and_run_end():
+    w = await world()
+    run = await answered(w)
+    assert (await w.execute("cancel"))["ok"]
+    await settle()
+    assert w.state == "idle" and w.player.stops == 1
+    run.emit("run-end")
+    w.player.finish()
+    await w.clock.advance(60)
+    assert len(w.ha.runs) == 1 and w.capture.starts == 1 and not w.capture.running
 
 
 async def test_cancel_dismisses_a_question_asked_back_and_ends_the_conversation():
-    w = await world()
+    w = await world(Settings(follow_up="press"))
     run = await answered(w)
     run.emit("run-end")
     await settle()
@@ -245,7 +338,7 @@ async def test_cancel_during_a_turn_still_cancels_it():
 
 
 async def test_stopping_while_a_question_waits_gives_way_back():
-    w = await world()
+    w = await world(Settings(follow_up="press"))
     run = await answered(w)
     run.emit("run-end")
     await settle()

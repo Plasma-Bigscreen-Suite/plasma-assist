@@ -4,8 +4,9 @@
 
 A voice assistant for KDE Plasma Bigscreen, backed by Home Assistant Assist. Press a button (or
 say the wake word), speak, and Home Assistant carries it out and answers. A glow along the screen
-edges shows that the television listens, live captions show what you say, and the answer is
-shown and spoken.
+edges shows that the television listens; a compact panel at the right edge, clear of the middle
+of the picture, shows what you say while you say it, then your question above the answer, which
+is also spoken. An answer with more to show (a forecast) opens in full on Glance.
 
 Part of the [Velune](https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite).
 It implements `org.bigscreen.Assist` as described in that repository's `docs/contracts.md`.
@@ -64,6 +65,8 @@ updates** switch there, with `--no-auto-update` when installing, or with
 ```sh
 plasma-assist activate          # listen now (what a remote button does)
 plasma-assist cancel            # stop listening or speaking
+plasma-assist back              # what Back does: close the card, else take the assistant off the screen
+plasma-assist expand            # open the answer's card (a forecast, a timer) on Glance
 plasma-assist toggle            # what a press of the button does: listen, send, answer or stop
 plasma-assist mute | unmute     # close or open the microphone
 plasma-assist wake-word on [--mode local|home_assistant] | off
@@ -108,18 +111,26 @@ speak. Home Assistant's own transcript replaces them when you stop.
 [Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as
 ready-made actions in its settings app. One button can do both:
 
-- **Press** it to start listening. Press it again while it listens to send what you said at
-  once, without waiting for the end of speech to be heard. Press it while the answer is spoken
-  (or carried out) to stop it and answer straight away, in the same conversation. A press while
-  Home Assistant thinks, or while an error shows, stops the assistant. That is the `toggle`
-  command; its result says what it did (`activate`, `send`, `reply` or `cancel`). `cancel`
-  always stops.
-- **A question asked back** (Home Assistant wants to know more): once the question has been
-  spoken the assistant stops listening and shows "Tap to answer · Back to dismiss" for
-  `reply_window` (30 s); press the button and answer, in the same conversation. `cancel` while
-  it waits dismisses the question and ends the conversation, so the next press starts a new one
-  (its result is `{"action": "dismissed"}`); see the Back button below. With `follow_up` set to
-  `auto` it listens again by itself instead.
+- **Press** it to start listening. Press it again while your own turn listens to send what you
+  said at once, without waiting for the end of speech to be heard. Press it at any other moment
+  of a turn (Home Assistant thinks, the answer is spoken or carried out, an error shows, a
+  follow-up listens) to start over: the old turn stops, its voice is silenced at once, and the
+  assistant listens for a new request on that same press, from a microphone opened afresh.
+  Nothing of the old turn is shown, spoken or acted on afterwards, and its conversation is not
+  continued. That is the `toggle` command; its result says what it did (`activate`, `send` or
+  `restart`; `cancel` when no new turn could start, for example with the microphone muted).
+  `cancel` always stops.
+- **A question asked back** (Home Assistant wants to know more, and says so with
+  `continue_conversation` in its answer): once the question has been spoken to its end the
+  microphone opens once more by itself, for at most 15 seconds, in the same conversation. It
+  closes when you stop speaking; if you say nothing the exchange ends. The microphone stays
+  closed while Home Assistant thinks and while it speaks. One question opens one such turn: a
+  further one needs a further answer from you and a further question from Home Assistant. It
+  does not open when the question could not be played, the microphone is muted, the turn was
+  stopped or dismissed, or the exchange was not started at the television. With `follow_up` set
+  to `press` the assistant instead shows "Tap to answer · Back to dismiss" for `reply_window`
+  (30 s) and the next press answers, in the same conversation; `cancel` while it waits dismisses
+  the question (its result is `{"action": "dismissed"}`); see the Back button below.
 - **Hold** it to talk: the assistant listens for exactly as long as the button is down, however
   long you pause, and answers when you let go. A brush shorter than 0.3 s sends nothing. A hold
   ends by itself after `max_hold` (30 s), and when the remote's program stops while the button
@@ -157,23 +168,103 @@ whole file. Only a press, with `tap` alone, is the older single action:
 tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote"}'] } }
 ```
 
-**The Back button dismisses a question asked back.** Only while the assistant waits for a reply
-(its `AwaitingReply` property is true), Back sends `cancel`; at any other time Back does what it
-always does. In the remote's config:
+### Back
+
+The overlay never takes the keyboard: it is a layer-shell surface with an empty input region, so
+the application underneath keeps the focus all along. Back reaches the assistant only as the
+`back` command, which the remote sends while the assistant is on screen (its `Presented`
+property is `true`: a turn, an answer still being read, a question waiting for a press, or a
+card it opened). One press does one thing:
+
+| On screen | `back` | Result |
+| --- | --- | --- |
+| A card the assistant opened on Glance (a forecast, a timer) | The card closes; the compact panel shows the same question and answer again, for the time it takes to read them. Nothing is asked again, nothing is spoken again; a timer keeps running | `{"action": "collapsed"}` |
+| The compact panel | The turn stops, the microphone closes, the voice is silenced, the panel goes, and the conversation ends (the next press starts a new one) | `{"action": "dismissed"}` |
+| Nothing of the assistant | Nothing | `{"action": "none"}` |
+
+While a card is open it has the keyboard (Glance's `State` is `interactive`), so the physical
+Back goes to Glance, which closes it; the assistant sees the card gone (Glance's `StateChanged`) and
+brings the compact panel back by itself, as `back` would have. `cancel` still stops a turn and
+dismisses a question waiting for a press (`{"action": "dismissed"}`), as before.
+
+In the remote's config (Bigscreen Remote's switch **Back closes the assistant** writes exactly
+this):
 
 ```toml
-[state.assist_reply]
+[state.glance]
+service = "org.bigscreen.Glance"
+path = "/org/bigscreen/Glance"
+interface = "org.bigscreen.Glance"
+property = "State"
+
+[state.assist_presented]
 service = "org.bigscreen.Assist"
 path = "/org/bigscreen/Assist"
 interface = "org.bigscreen.Assist"
-property = "AwaitingReply"
+property = "Presented"
 
 [buttons.back]
 key = "KEY_BACK"
 when = [
-    { state = "assist_reply", equals = "true", tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "cancel"}'] } } },
+    { state = "glance", in = ["interactive", "fullscreen"], normal = true },
+    { state = "assist_presented", equals = "true", tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "back"}'] } } },
 ]
 ```
+
+Glance first: while a Glance card or menu has the keyboard, Back is the key as normal and Glance
+closes it. Then the assistant. Otherwise Back does what it always does. An older remote config
+that sends `cancel` while `AwaitingReply` is true keeps working.
+
+### Cards
+
+Some answers say more as a card. The assistant does not draw them: it opens them as Glance
+experiences with Glance's `open` and `"presentation": "interactive"`: centred over what plays,
+half the width of the screen, with the programme still visible around it, and with the keyboard
+until it closes. Never fullscreen. A card is offered only when Glance is on the bus and lists the
+experience in its `get_state` (`experiences`) with the `interactive` presentation. Without Glance,
+the answer stays compact. A Glance that refuses the card (one from before `presentation` on
+`open` answers `invalid_request`) has its refusal passed on by `expand`; the compact answer stays
+on screen.
+
+- **A forecast** (Glance's `weather`): for a weather question. Home Assistant's `intent-end`
+  names the weather entity and nothing of the forecast, so the assistant asks Home Assistant for
+  the entity's state (`get_states`) and its hourly forecast (`weather.get_forecasts`) on the
+  connection it already has: the current conditions and the next six hours.
+- **A timer** (Glance's `timer`, a large countdown): for a timer set or changed in the turn,
+  "set a timer for five minutes", or "set a timer", "How long?", "five minutes" in the
+  follow-up. It needs the Bigscreen Bridge integration with voice timers in Home Assistant: see
+  [docs/home-assistant.md](docs/home-assistant.md), "Voice timers". A countdown the assistant
+  opened follows its timer, also after later turns ("pause the timer"): it closes when the timer
+  is paused, cancelled or finished (if it is the card of the answer on screen, that answer comes
+  back, as after Back) and opens again with the new end when time is added. Closing it never
+  stops the timer. A finished timer is announced on the television by the integration, through
+  Glance, not by the assistant. Timers changed outside a turn (from another device, or from an
+  automation) are not shown.
+- **A video** (Glance's `video`): the mechanism is there, the data is not; see "Limits".
+
+While the answer on screen has a card, the panel says "Expand for more" and the
+`Expandable` property is `true`. The `expand` command opens it; the panel steps aside while the
+card is open (`Expanded` names the experience), and Back brings it back. The panel takes no
+keys, so a remote button sends `expand`; for example the Info button, only while there is
+something to expand (before Glance's own Info entries, if any):
+
+```toml
+[state.assist_expandable]
+service = "org.bigscreen.Assist"
+path = "/org/bigscreen/Assist"
+interface = "org.bigscreen.Assist"
+property = "Expandable"
+
+[buttons.info]
+key = "KEY_INFO"
+when = [
+    { state = "assist_expandable", equals = "true", tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "expand"}'] } } },
+]
+```
+
+A card belongs to its answer: once that turn is over, cancelled, dismissed or followed by another,
+it is no longer offered, and one Glance opens too late is closed at once. A new turn leaves a card
+that is already open on Glance, as Glance's own.
 
 The remote replaces `{id}` with a new id on every press. A fixed id would not work: requests with
 the same id are answered once, so every press after the first would get the first reply back and
@@ -189,7 +280,17 @@ do nothing. A remote that cannot do this can run `plasma-assist activate` as a c
   screen takes video off the graphics card's direct path to the display, which costs some power
   and may cost smoothness in demanding video; the other modes have that cost only during a turn.
 - One microphone turn at a time; a second `activate` during a turn is ignored. Holding the button
-  while the assistant answers does not interrupt it: press it to stop the answer, then hold it.
+  while the assistant answers does not interrupt it: press it to start over, or press and then
+  hold.
+- Whether a question is asked back is Home Assistant's decision (`continue_conversation`). The
+  assistant never reads it out of the words of an answer; how Home Assistant arrives at it for a
+  given conversation agent is Home Assistant's business.
+- Timers need the Bigscreen Bridge integration with voice timers (ha-bigscreen-bridge) in Home
+  Assistant. Without it, "set a timer for five minutes" is answered "Sorry, timers are not
+  supported on this device", as before. Home Assistant's built-in sentences for a timer all name
+  a duration, so "set a timer" alone is not understood by the built-in conversation agent; only
+  a conversation integration that asks back ("How long?") gets there in two turns.
+- No video cards: no Home Assistant answer carries a video to show.
 - Push-to-talk asks Home Assistant not to end the audio at a pause with `input.no_vad`, which Home
   Assistant reads for every audio run but documents nowhere and names in its schema only for runs
   that start at the wake word. If a Home Assistant refuses it, the run is asked for again without
@@ -211,7 +312,24 @@ microphone, speakers or display):
 - The local wake word detector on recorded fixtures, and live captions with the real model once
   on the television.
 - The overlay: model, appearance, views and layer-shell configuration under Qt's offscreen
-  platform; the built program's self-test, demo and following of the real service.
+  platform; the built program's self-test, demo and following of the real service. The panel's
+  geometry at 1280x720 and 1920x1080 (right edge, inside the margin, the centre third clear,
+  checked on the rendered pixels too), the question kept while the answer streams in, the slide
+  and the fade, and that the surface asks for no keyboard. Offscreen pictures:
+  [docs/screenshots](docs/screenshots).
+- Back and cards: every `back` result, the card closed on Glance itself, a card for a turn that
+  is over never opened, at the service level with fakes and with the real service program, the
+  fake Home Assistant (a weather question with its forecast, a question asked back and answered
+  in the follow-up turn) and a fake Glance on the private bus.
+- Voice timers: the timer subscription with and without the bridge's id, `device_id` in every
+  run once the integration answers, a Home Assistant without the integration or refusing it (runs
+  as before, asked again only on the next connection), the snapshot sent again after the
+  integration reloads; the countdown offered for a timer of the turn, closed when the timer is
+  paused, cancelled or finished, opened again when time is added, and never offered for a turn
+  that was interrupted or dismissed, at the service level, and with the real service program,
+  the fake Home Assistant speaking the integration's command, a fake Glance and a fake bridge:
+  the weather, a press, "set a timer", "five minutes" in the follow-up, the countdown, Back twice,
+  and the timer still running.
 - The installer, the updater and `get.sh` with every outside tool replaced by a stand-in.
 - The release build (wheel, overlay, source, checksums) on the television's toolchain.
 
@@ -224,7 +342,9 @@ Not yet checked on the television itself:
   is never played.
 - Push-to-talk with the real remote and a real Home Assistant (that it honours `no_vad` for a run
   that starts at speech to text).
-- How the overlay looks and that it never takes focus, under KWin on the real display.
+- How the overlay looks and that it never takes focus, under KWin on the real display; Back
+  twice from an open card with the real remote; a voice timer with the real integration:
+  [docs/tv-checks.md](docs/tv-checks.md).
 - A press to send, to answer while the assistant speaks, and to answer a question asked back,
   with the real remote and its USB microphone (that a reopened microphone hears sound again).
 - Ducking of a playing video, and pausing and playing again the real players (Sendspin,

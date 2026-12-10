@@ -5,10 +5,13 @@ Assistant's `assist_pipeline` component) and returns what the session needs to k
 events that change nothing. A malformed event is never an exception: Home Assistant is another
 program, and its messages are checked like any other input."""
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 MAX_TEXT = 4000
+MAX_TARGETS = 16
+ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]{1,255}")
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,11 @@ class WakeWordDetected:
     """`wake_word-end` with a detection, in Home Assistant wake word mode."""
 
     phrase: str
+
+
+@dataclass(frozen=True)
+class SpeechStarted:
+    """`stt-vad-start`: Home Assistant hears the person speak."""
 
 
 @dataclass(frozen=True)
@@ -47,12 +55,16 @@ class ResponseDelta:
 
 @dataclass(frozen=True)
 class IntentDone:
-    """`intent-end`: the answer, and whether Home Assistant carried out an action."""
+    """`intent-end`: the answer, and whether Home Assistant carried out an action. `targets`: the
+    entities the answer is about (`response.data.success`, at most MAX_TARGETS), which is all
+    `intent-end` says about them: a weather question names its weather entity there and nothing
+    of the forecast."""
 
     text: str
     action: bool
     conversation_id: str | None
     continue_conversation: bool
+    targets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,7 @@ class Failed:
 Update = (
     RunStarted
     | WakeWordDetected
+    | SpeechStarted
     | SpeechEnded
     | Transcript
     | ResponseDelta
@@ -100,6 +113,18 @@ def _optional_text(value: object) -> str | None:
     return value[:256] if isinstance(value, str) and value else None
 
 
+def _targets(data: object) -> tuple[str, ...]:
+    """The entity ids of `response.data.success` (Home Assistant's IntentResponseTarget list)."""
+    success = _dict(data).get("success")
+    found: list[str] = []
+    for target in success if isinstance(success, list) else []:
+        target = _dict(target)
+        entity = target.get("id")
+        if target.get("type") == "entity" and isinstance(entity, str) and ENTITY_ID.fullmatch(entity):
+            found.append(entity)
+    return tuple(found[:MAX_TARGETS])
+
+
 def interpret(kind: object, data: object) -> Update | None:
     """The update that the event `kind` with payload `data` stands for, or None."""
     data = _dict(data)
@@ -115,6 +140,8 @@ def interpret(kind: object, data: object) -> Update | None:
         if not isinstance(output, dict) or not output:
             return None
         return WakeWordDetected(_text(output.get("wake_word_phrase")) or _text(output.get("wake_word_id")))
+    if kind == "stt-vad-start":
+        return SpeechStarted()
     if kind == "stt-vad-end":
         return SpeechEnded()
     if kind == "stt-end":
@@ -135,6 +162,7 @@ def interpret(kind: object, data: object) -> Update | None:
             action=response.get("response_type") == "action_done",
             conversation_id=_optional_text(output.get("conversation_id")),
             continue_conversation=output.get("continue_conversation") is True,
+            targets=_targets(response.get("data")),
         )
     if kind == "tts-end":
         url = _dict(data.get("tts_output")).get("url")

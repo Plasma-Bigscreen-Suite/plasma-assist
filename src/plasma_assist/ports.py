@@ -4,6 +4,8 @@ use fakes (tests/fakes.py) or the real adapters against fake peers."""
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from typing import Any, Protocol
 
+from .core import events
+from .core.cards import Card
 from .core.settings import Settings
 
 
@@ -50,6 +52,10 @@ class HomeAssistant(Protocol):
     @property
     def version(self) -> str | None:
         """Home Assistant's version, from the last login."""
+
+    @property
+    def device_id(self) -> str | None:
+        """The television's device in Home Assistant, which runs carry; None when not known."""
 
     async def pipelines(self) -> tuple[list[dict[str, Any]], str | None]:
         """The pipelines and the id of the preferred one; raises when not connected."""
@@ -158,6 +164,49 @@ class Publisher(Protocol):
     def playback(self, status: str) -> None:
         """What became of the spoken answer: "failed" when it could not be played (the answer
         stays on screen to be read)."""
+
+    def presented(self, on: bool) -> None:
+        """Something of the assistant is on screen (or no longer is)."""
+
+    def expanded(self, experience: str) -> None:
+        """The Glance experience of the card the assistant opened and that is open, or ""."""
+
+    def expandable(self, on: bool) -> None:
+        """The answer on screen has a card that `expand` opens (or no longer has)."""
+
+
+class GlanceError(Exception):
+    """Glance refused a request, or is not on the bus (`code` "unavailable")."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+class Glance(Protocol):
+    """org.bigscreen.Glance on the session bus (contracts.md, section 2)."""
+
+    async def state(self) -> dict[str, Any] | None:
+        """Its get_state result; None when it is not on the bus or does not answer."""
+
+    async def open(self, experience: str, params: dict[str, Any], presentation: str) -> str:
+        """Open an experience as `presentation`; its overlay id. GlanceError when refused."""
+
+    async def dismiss(self, overlay_id: str) -> None:
+        """Dismiss an overlay. Never raises: one that is gone is gone."""
+
+    async def watch(self, on_change: Callable[[], None]) -> None:
+        """Call `on_change` whenever its state may have changed (StateChanged, or the name
+        changing hands)."""
+
+
+class Cards(Protocol):
+    """Where the data of a card comes from (Home Assistant)."""
+
+    async def card_for(self, answer: events.IntentDone) -> Card | None:
+        """The card for an answer, or None when the answer has none or its data cannot be had.
+        Never raises."""
 
 
 class Overlay(Protocol):

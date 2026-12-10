@@ -78,6 +78,8 @@ def service(loop):
         (["activate"], {"command": "activate", "source": "cli"}),
         (["toggle"], {"command": "toggle", "source": "cli"}),
         (["cancel"], {"command": "cancel"}),
+        (["back"], {"command": "back"}),
+        (["expand"], {"command": "expand"}),
         (["state"], {"command": "get_state"}),
         (["mute"], {"command": "set_muted", "muted": True}),
         (["unmute"], {"command": "set_muted", "muted": False}),

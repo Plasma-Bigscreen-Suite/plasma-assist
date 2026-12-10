@@ -96,15 +96,15 @@ A unit test compares this table with the code and fails when they differ.
 | --- | --- | --- | --- |
 | `colors` | `["#3d7bff", "#8f5bff", "#ff5fa2", "#35d0ba"]` | a list of 2 to 6 colours such as #3d7bff | The colours of the glow along the screen edges. |
 | `intensity` | `0.8` | a number from 0 to 1 | How strong the glow is. |
-| `text_scale` | `1.0` | a number from 0.5 to 2 | The size of the captions and the answer, times the size for the screen. |
-| `motion` | `"full"` | one of: full, reduced, none | `reduced` halves the animations and stops the drifting colours; `none` switches without animation. |
-| `overscan` | `0.05` | a number from 0 to 0.15 | The part of the screen height kept clear at the edges, for televisions that crop the picture. |
+| `text_scale` | `1.0` | a number from 0.5 to 2 | The size of the captions, the question and the answer, times the size for the screen. |
+| `motion` | `"full"` | one of: full, reduced, none | `reduced` halves the animations, stops the drifting colours, and the answer panel fades in and out instead of sliding from the right edge; `none` switches without animation. |
+| `overscan` | `0.05` | a number from 0 to 0.15 | The part of the screen height kept clear at the edges, for televisions that crop the picture; the answer panel sits inside it at the right edge, and gets narrower rather than reach into the middle third of the screen. |
 | `captions` | `true` | true or false | Show what you say while you say it, when live captions are installed (`plasma-assist setup --captions`). |
 | `listen_timeout` | `15.0` | a number from 3 to 60 | Seconds to wait for you to start and finish speaking. |
 | `max_hold` | `30.0` | a number from 5 to 60 | Seconds a turn listens while the remote's assistant button is held (push-to-talk); held longer, what was heard is sent and answered as if the button had been let go. |
 | `response_timeout` | `30.0` | a number from 5 to 120 | Seconds to wait for each step of Home Assistant's answer. |
 | `conversation_window` | `300.0` | a number from 0 to 900 | Seconds after an answer during which the next question continues the same conversation; 0 starts a new one every time. |
-| `follow_up` | `"press"` | one of: press, auto | When Home Assistant asks a question back: `press` ends the turn once the answer has been spoken and shows "Tap to answer · Back to dismiss"; the next press of the assistant button answers, in the same conversation, and `cancel` (the remote's Back button, see the README) dismisses the question and ends the conversation. `auto` listens again by itself at once. |
+| `follow_up` | `"auto"` | one of: press, auto | When Home Assistant asks a question back (`continue_conversation` in its answer; never guessed from the words). `auto`: once the question has been spoken to its end the microphone opens once more, for at most 15 seconds, in the same conversation; it closes when you stop speaking, and if nobody speaks the exchange ends. It opens only in an exchange started at the television (button, wake word, command line), and never when the question could not be played, the microphone is muted or the turn was stopped. `press` ends the turn once the answer has been spoken and shows "Tap to answer · Back to dismiss"; the next press of the assistant button answers, in the same conversation, and `cancel` (the remote's Back button, see the README) dismisses the question and ends the conversation. A settings file that says `press` keeps it. |
 | `reply_window` | `30.0` | a number from 5 to 300 | Seconds the answer prompt stays on screen after a question asked back (`follow_up` `press`); never longer than `conversation_window`. A later press within the conversation window still answers. |
 | `pipeline` | `null` | text of 1 to 128 characters, or null | The id of the Home Assistant voice assistant (pipeline) to use; null uses the preferred one. |
 | `tts` | `true` | true or false | Speak the answer. Off: the answer is only shown. |

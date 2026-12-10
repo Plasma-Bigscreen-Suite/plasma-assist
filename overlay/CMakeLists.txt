@@ -56,7 +56,7 @@ qt_add_resources(assistservice "views"
         qml/EdgeGlowFallback.qml
         qml/Waveform.qml
         qml/Captions.qml
-        qml/ResponsePanel.qml
+        qml/Panel.qml
         qml/MicDot.qml
 )
 

@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <algorithm>
 #include <optional>
 
 // How the overlay looks. The service validates the settings and passes them as options; here they
@@ -26,6 +27,11 @@ struct Appearance {
     int marginFor(QSize screen) const;
     int durationFor(int fullMs) const;
     bool looping() const { return motion == QLatin1String("full"); }
+    // The panel slides in and out with full motion only; otherwise it fades.
+    bool slides() const { return motion == QLatin1String("full"); }
+    // The panel along the right edge: at most 30 % of the width, and never into the centre third
+    // of the screen, however wide the overscan margin.
+    int panelWidthFor(QSize screen) const;
 };
 
 // The appearance for the views, with the sizes worked out for the current screen.
@@ -41,6 +47,10 @@ class AppearanceObject : public QObject
     Q_PROPERTY(qreal captionPixelSize READ captionPixelSize NOTIFY screenChanged)
     Q_PROPERTY(qreal responsePixelSize READ responsePixelSize NOTIFY screenChanged)
     Q_PROPERTY(qreal glowThickness READ glowThickness NOTIFY screenChanged)
+    Q_PROPERTY(qreal questionPixelSize READ questionPixelSize NOTIFY screenChanged)
+    Q_PROPERTY(int panelWidth READ panelWidth NOTIFY screenChanged)
+    Q_PROPERTY(bool slides READ slides CONSTANT)
+    Q_PROPERTY(int slide READ slide CONSTANT)
 
 public:
     explicit AppearanceObject(const Appearance &appearance, QObject *parent = nullptr);
@@ -54,6 +64,14 @@ public:
     qreal captionPixelSize() const { return 44 * scale() * m_appearance.textScale; }
     qreal responsePixelSize() const { return 40 * scale() * m_appearance.textScale; }
     qreal glowThickness() const { return 0.035 * m_screen.height() * m_appearance.intensity; }
+    // The question above the answer: smaller and softer, still read from across the room.
+    qreal questionPixelSize() const { return 30 * scale() * m_appearance.textScale; }
+    int panelWidth() const { return m_appearance.panelWidthFor(m_screen); }
+    bool slides() const { return m_appearance.slides(); }
+    // How long the panel takes to slide in or out (0 without full motion: it fades instead).
+    int slide() const { return slides() ? 320 : 0; }
+    // How long the surface stays mapped after the model hides it, so the panel can leave.
+    int exitDuration() const { return std::max(slide(), fade()); }
     Q_INVOKABLE int duration(int fullMs) const { return m_appearance.durationFor(fullMs); }
 
     void setScreen(QSize screen);

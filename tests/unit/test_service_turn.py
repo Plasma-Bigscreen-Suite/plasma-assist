@@ -256,8 +256,12 @@ async def test_get_state_shape():
         "last_outcome",
         "mode",
         "awaiting_reply",
+        "presented",
+        "expanded",
+        "expandable",
     }
     assert state["state"] == "processing"
+    assert (state["presented"], state["expanded"], state["expandable"]) == (True, None, None)
     assert state["mode"] == "listen"
     assert state["ready"] is True
     assert "secret" not in json.dumps(state)

@@ -184,6 +184,11 @@ async def microphone_present(target: str | None) -> bool:
     return code == 0
 
 
+class PlaybackFailed(Exception):
+    """The spoken answer could not be played: the tool is missing, or it could not decode the
+    file or reach an output. Not raised when the playback was stopped on purpose."""
+
+
 class Player:
     """Plays the spoken answer with `pw-play` from a private temporary file."""
 
@@ -214,15 +219,17 @@ class Player:
                     stderr=asyncio.subprocess.DEVNULL,
                 )
             except OSError as error:
-                log.warning("%s cannot be started: %s", self.program, error.strerror)
-                return
+                raise PlaybackFailed(f"{self.program} cannot be started: {error.strerror}") from None
             self._process = process
             try:
-                await process.wait()
+                code = await process.wait()
             finally:
                 await _end(process)
-                if self._process is process:
+                stopped = self._process is not process
+                if not stopped:
                     self._process = None
+            if code != 0 and not stopped:
+                raise PlaybackFailed(f"{self.program} stopped (exit code {code})")
         finally:
             await asyncio.to_thread(path.unlink, missing_ok=True)
 

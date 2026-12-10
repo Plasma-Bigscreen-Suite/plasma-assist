@@ -9,6 +9,7 @@ from dbus_next.aio import MessageBus
 
 from plasma_assist.adapters.mpris import MediaPlayers
 from tests.fake_mpris import PREFIX, serve
+from tests.helpers import until
 
 
 @pytest.fixture
@@ -179,6 +180,30 @@ async def test_players_paused_by_a_service_that_died_are_played_again(buses, tmp
     await MediaPlayers(again, record=record).recover()  # nothing written down: nothing to do
     assert film.called == ["Pause", "Play"]
     assert film_bus.unique_name
+
+
+async def test_a_player_paused_is_written_down_before_the_next_one_is_asked(buses, tmp_path):
+    """A service that dies while a slow player has not answered yet still plays again, when it
+    starts, the players it had paused before that one."""
+    record = tmp_path / "plasma-assist" / "paused.json"
+    _, film = await player(buses, "Sendspin.tv")
+    _, slow = await player(buses, "vlc")
+    slow.hold = asyncio.Event()
+    first = await MessageBus().connect()
+    buses.append(first)
+    pausing = asyncio.create_task(MediaPlayers(first, record=record, timeout=5.0).pause())
+    await until(lambda: slow.called == ["Pause"])
+    assert film.called == ["Pause"]
+    # The service dies here: nothing after this point of pause() runs.
+    pausing.cancel()
+    await asyncio.gather(pausing, return_exceptions=True)
+    first.disconnect()
+    slow.hold.set()
+    again = await MessageBus().connect()
+    buses.append(again)
+    await MediaPlayers(again, record=record).recover()
+    assert film.called == ["Pause", "Play"]
+    assert not record.exists()
 
 
 @pytest.mark.parametrize(

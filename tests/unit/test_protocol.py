@@ -132,7 +132,9 @@ def test_state_result():
             "activate",
             "prepare",
             "toggle",
+            "back",
             "cancel",
+            "expand",
             "finish",
             "get_state",
             "set_muted",
@@ -147,7 +149,31 @@ def test_state_result():
         "last_outcome": None,
         "mode": None,
         "awaiting_reply": False,
+        "presented": False,
+        "expanded": None,
+        "expandable": None,
     }
     assert "token" not in json.dumps(result)
     unconfigured = state_result(replace(status, configured=False))
-    assert unconfigured["capabilities"] == ["cancel", "finish", "get_state", "set_muted", "set_wake_word"]
+    # Back and expand need neither the microphone nor Home Assistant: what is on screen goes away.
+    assert unconfigured["capabilities"] == [
+        "back",
+        "cancel",
+        "expand",
+        "finish",
+        "get_state",
+        "set_muted",
+        "set_wake_word",
+    ]
+    shown = state_result(replace(status, presented=True, expanded="timer", expandable=None))
+    assert (shown["presented"], shown["expanded"], shown["expandable"]) == (True, "timer", None)
+
+
+def test_back_and_expand_take_no_arguments():
+    from plasma_assist.core.protocol import parse
+
+    assert parse('{"id": "a", "command": "back"}').command == "back"
+    assert parse('{"id": "a", "command": "expand"}').command == "expand"
+    with pytest.raises(Refusal) as caught:
+        parse('{"id": "a", "command": "back", "twice": true}')
+    assert (caught.value.code, caught.value.request_id) == ("invalid_request", "a")

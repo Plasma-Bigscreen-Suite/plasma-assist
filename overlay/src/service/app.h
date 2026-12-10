@@ -4,6 +4,7 @@
 
 #include <QQuickView>
 #include <QStringList>
+#include <QTimer>
 #include <memory>
 #include <optional>
 
@@ -46,6 +47,7 @@ private:
     QString m_root;
     std::unique_ptr<QQuickView> m_main;
     std::unique_ptr<QQuickView> m_dot;
+    QTimer m_hide;
 };
 
 // SIGTERM (systemd, or the service closing the settings window) and SIGINT quit the event loop, so

@@ -33,6 +33,7 @@ Q_SIGNALS:
     void Level(double value);
     void Transcript(const QString &text, bool final);
     void Response(const QString &text);
+    void Playback(const QString &status);
 };
 
 class TestAssistClient : public QObject
@@ -126,6 +127,19 @@ private Q_SLOTS:
         QVERIFY(!model.streaming());
         Q_EMIT m_fake->Response(QStringLiteral("Turned on the lights"));
         QTRY_COMPARE(model.response(), QStringLiteral("Turned on the lights"));
+        Q_EMIT m_fake->Playback(QStringLiteral("failed"));
+        QTRY_COMPARE(model.playbackStatus(), QStringLiteral("Couldn't play the answer"));
+        QCOMPARE(model.response(), QStringLiteral("Turned on the lights"));
+        propertiesChanged({{QStringLiteral("Presented"), true}, {QStringLiteral("Expandable"), true}, {QStringLiteral("Expanded"), QStringLiteral("weather")}});
+        QTRY_COMPARE(model.expanded(), QStringLiteral("weather"));
+        QVERIFY(model.presented());
+        QVERIFY(model.expandable());
+        // The card closes and the turn ends in one change: the exchange stays on screen.
+        QSignalSpy visible(&model, &AssistModel::visibleChanged);
+        propertiesChanged({{QStringLiteral("Expanded"), QString()}, {QStringLiteral("State"), QStringLiteral("idle")}});
+        QTRY_COMPARE(model.state(), QStringLiteral("idle"));
+        QVERIFY(model.visible());
+        QCOMPARE(visible.count(), 1);
     }
 
     void wrongTypesAndOtherInterfacesAreIgnored()
@@ -138,7 +152,10 @@ private Q_SLOTS:
         propertiesChanged({{QStringLiteral("State"), 7},
                            {QStringLiteral("Streaming"), QStringLiteral("yes")},
                            {QStringLiteral("Mode"), 3},
-                           {QStringLiteral("AwaitingReply"), QStringLiteral("yes")}});
+                           {QStringLiteral("AwaitingReply"), QStringLiteral("yes")},
+                           {QStringLiteral("Presented"), QStringLiteral("yes")},
+                           {QStringLiteral("Expanded"), true},
+                           {QStringLiteral("Expandable"), 1}});
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("error")}}, QStringLiteral("org.example.Other"));
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("processing")}});
         QTRY_COMPARE(model.state(), QStringLiteral("processing"));
@@ -146,6 +163,9 @@ private Q_SLOTS:
         QVERIFY(model.streaming());
         QCOMPARE(model.mode(), QStringLiteral("hold"));
         QVERIFY(!model.awaitingReply());
+        QVERIFY(!model.presented());
+        QCOMPARE(model.expanded(), QString());
+        QVERIFY(!model.expandable());
     }
 
     void serviceThatLeavesBeforeAnswering()

@@ -1,8 +1,10 @@
 """The `org.bigscreen.Assist` object on the session bus (contracts.md, sections 1 and 4).
 
 `Execute` hands the request to the service. The properties and signals are the service's
-`Publisher`: `State` and `StateChanged` for everyone, `Streaming`, `Level`, `Transcript` and
-`Response` for the overlay only. `org.bigscreen.Assist.Local` on the same object is for the
+`Publisher`: `State` and `StateChanged` for everyone; `Presented` (something of the assistant is
+on screen: the remote sends Back here while it is true) and `Expandable` (the answer on screen
+has a card) for the remote's button conditions too; `Streaming`, `Expanded`, `Level`,
+`Transcript` and `Response` for the overlay only. `org.bigscreen.Assist.Local` on the same object is for the
 settings window (contracts.md, section 3 has Ambient's): the bridge does not forward it.
 dbus-next reads the D-Bus types from the annotations, which are
 strings such as "s": hence the lint exceptions for this file.
@@ -57,6 +59,9 @@ class AssistObject(ServiceInterface):
         self._streaming = False
         self._mode = ""
         self._awaiting = False
+        self._presented = False
+        self._expanded = ""
+        self._expandable = False
 
     # The interface.
 
@@ -79,6 +84,10 @@ class AssistObject(ServiceInterface):
     @signal()
     def Response(self, text: str) -> "s":
         return text
+
+    @signal()
+    def Playback(self, status: str) -> "s":
+        return status
 
     @dbus_property(access=PropertyAccess.READ)
     def Protocol(self) -> "u":
@@ -103,6 +112,18 @@ class AssistObject(ServiceInterface):
     @dbus_property(access=PropertyAccess.READ)
     def AwaitingReply(self) -> "b":
         return self._awaiting
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Presented(self) -> "b":
+        return self._presented
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Expanded(self) -> "s":
+        return self._expanded
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Expandable(self) -> "b":
+        return self._expandable
 
     # The service's Publisher.
 
@@ -130,6 +151,21 @@ class AssistObject(ServiceInterface):
             self._awaiting = on
             self.emit_properties_changed({"AwaitingReply": on})
 
+    def presented(self, on: bool) -> None:
+        if on != self._presented:
+            self._presented = on
+            self.emit_properties_changed({"Presented": on})
+
+    def expanded(self, experience: str) -> None:
+        if experience != self._expanded:
+            self._expanded = experience
+            self.emit_properties_changed({"Expanded": experience})
+
+    def expandable(self, on: bool) -> None:
+        if on != self._expandable:
+            self._expandable = on
+            self.emit_properties_changed({"Expandable": on})
+
     def level(self, value: float) -> None:
         self.Level(min(1.0, max(0.0, value)))
 
@@ -138,6 +174,9 @@ class AssistObject(ServiceInterface):
 
     def response(self, text: str) -> None:
         self.Response(text)
+
+    def playback(self, status: str) -> None:
+        self.Playback(status)
 
 
 class LocalObject(ServiceInterface):

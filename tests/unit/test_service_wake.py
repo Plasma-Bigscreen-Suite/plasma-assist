@@ -253,3 +253,23 @@ async def test_a_detection_that_cannot_start_a_turn():
     await w.audio(chunk(0, wake=True))
     assert w.ha.runs == []
     assert w.state == "idle"
+
+
+async def test_the_wake_run_opens_again_once_the_television_is_known():
+    # Home Assistant's wake run carries the whole turn: one opened before the television's device
+    # was known would set no timers for it.
+    w = await world(REMOTE)
+    (first,) = w.ha.runs
+    first.emit("run-start", STARTED)
+    await settle()
+    w.ha.device_id = "4f1d0c3a9b8e4d7f8a6b5c4d3e2f1a0b"
+    w.service.on_home_assistant_changed()
+    await settle()
+    assert first.cancelled
+    assert len(w.ha.runs) == 2 and w.ha.requests[-1]["start"] == "wake_word"
+    # Known already: left open.
+    w.ha.runs[-1].emit("run-start", STARTED)
+    await settle()
+    w.service.on_home_assistant_changed()
+    await settle()
+    assert len(w.ha.runs) == 2 and not w.ha.runs[-1].cancelled

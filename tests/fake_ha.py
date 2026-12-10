@@ -9,7 +9,24 @@ ends the audio, `unsubscribe_events`; `input.no_vad`, which Home Assistant reads
 start at `stt` too (the `AudioSettings` built for both audio stages) although its schema names it
 only for `wake_word`: then the audio ends only with the end frame (`Behaviour.stt_no_vad` False
 refuses it there, as a stricter schema would). What it simplifies: voice activity detection is "N bytes of
-audio heard", speech to text returns a scripted text, the conversation agent a scripted answer.
+audio heard", speech to text returns a scripted text, the conversation agent a scripted answer
+(`script` gives one per run, in order; the last one repeats).
+
+For cards: `get_states` (websocket_api/commands.py) answers `states`; `call_service` with
+`return_response` answers `{"context", "response"}` as Home Assistant does for a service that
+returns data, here `weather.get_forecasts` (weather/services.py: `{entity_id: {"forecast": [...]}}`
+per target), and is refused as Home Assistant refuses it without `return_response`
+(`service_validation_error`). `intent-end` names the `targets` in `response.data.success`, as
+`IntentResponse.as_dict` does (helpers/intent.py).
+
+Voice timers, as Home Assistant's Bigscreen integration adds them (ha-bigscreen-bridge `timers.py`):
+with `timers`, `bigscreen_bridge/timers/subscribe` (optional `bridge_id`, which must be the
+television's, else `not_found`) is answered with `null`, then a snapshot event, then one event per
+change; without, it is an `unknown_command`, as for a Home Assistant without the integration. A
+scripted turn with `timer` (`{"seconds", "name"}`) starts a timer, as `HassStartTimer` does, only
+for a run whose `device_id` is the television's; otherwise the answer is Home Assistant's
+`no_timer_support` sentence. The `started` event goes out before `intent-end`, as the timer
+handler is called inside `start_timer`.
 
 Run as a program for the integration tests: `python -m tests.fake_ha SCENARIO.json` prints
 `PORT <n>` and serves until killed; it writes what it received to `<SCENARIO>.log.json` on
@@ -18,7 +35,8 @@ every change, and the audio of each run to `<SCENARIO>.log.json.audio-<run id>.r
 import asyncio
 import json
 import sys
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +65,12 @@ WAKE_INPUT = {
     "no_vad",
 }
 TTS_BODY = b"ID3fake-mp3-answer"
+# A longer answer, sent in pieces by the streaming endpoint.
+STREAMED_BODY = b"ID3" + bytes(range(256)) * 64
+STREAMED_PIECE = 1000
+TIMERS = "bigscreen_bridge/timers/subscribe"
+TELEVISION = "4f1d0c3a9b8e4d7f8a6b5c4d3e2f1a0b"
+NO_TIMERS = "Sorry, timers are not supported on this device"
 
 
 @dataclass
@@ -63,6 +87,8 @@ class Behaviour:
     deltas: list[str] = field(default_factory=list)
     action: bool = True
     continue_conversation: bool = False
+    # With continue_conversation: only this many runs ask a question back (None: every run).
+    ask_back_runs: int | None = None
     tts: bool = True
     # Failures.
     refuse: str | None = None  # error code of the result
@@ -76,6 +102,21 @@ class Behaviour:
     ha_version: str = "2026.12.0"
     # Whether a run that starts at stt takes input.no_vad (push-to-talk) or is refused for it.
     stt_no_vad: bool = True
+    # Entity ids the answer is about (intent-end's response.data.success).
+    targets: list[str] = field(default_factory=list)
+    # One turn per run, in order, each a dict of the fields above that change (transcript, answer,
+    # action, continue_conversation, targets); the last one repeats.
+    script: list[dict[str, Any]] = field(default_factory=list)
+    # get_states.
+    states: list[dict[str, Any]] = field(default_factory=list)
+    # weather.get_forecasts: entity id -> hourly forecast.
+    forecasts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # Voice timers: whether the integration is there, the bridge id it knows the television by
+    # (None: it is the only one), a refusal of the subscription, and the timer a turn starts.
+    timers: bool = False
+    bridge_id: str | None = None
+    timers_refuse: str | None = None
+    timer: dict[str, Any] | None = None
 
 
 @dataclass
@@ -89,6 +130,13 @@ class Received:
     stray_ends: int = 0  # end frames among the stray frames (the run had already finished)
     tts_fetches: int = 0
     auths: int = 0
+    # Commands other than runs: get_states, call_service.
+    commands: list[dict[str, Any]] = field(default_factory=list)
+    # bigscreen_bridge/timers/subscribe requests, and the television's timers by id.
+    subscriptions: list[dict[str, Any]] = field(default_factory=list)
+    timers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Timer events sent, as (type, timer id).
+    timer_events: list[list[str]] = field(default_factory=list)
 
 
 class FakeHomeAssistant:
@@ -96,6 +144,7 @@ class FakeHomeAssistant:
         self.behaviour = behaviour or Behaviour()
         self.received = Received()
         self.connections: list[web.WebSocketResponse] = []
+        self.links: list[_Connection] = []
         self._log = log
         self._runner: web.AppRunner | None = None
         self.port = 0
@@ -140,6 +189,10 @@ class FakeHomeAssistant:
             "stray_ends": self.received.stray_ends,
             "tts_fetches": self.received.tts_fetches,
             "auths": self.received.auths,
+            "commands": self.received.commands,
+            "subscriptions": self.received.subscriptions,
+            "timers": self.received.timers,
+            "timer_events": self.received.timer_events,
         }
         for run, audio in self.received.audio.items():
             Path(f"{self._log}.audio-{run}.raw").write_bytes(audio)
@@ -147,10 +200,41 @@ class FakeHomeAssistant:
         temporary.write_text(json.dumps(data))
         temporary.replace(self._log)  # a reader never sees half a log
 
-    async def _tts(self, request: web.Request) -> web.Response:
+    async def timer_event(self, kind: str, timer: dict[str, Any]) -> None:
+        """A change of one of the television's timers, to every subscription."""
+        if kind in ("cancelled", "finished"):
+            self.received.timers.pop(timer["id"], None)
+            timer = {**timer, "seconds_left": 0, "active": False, "ends_at": None}
+        else:
+            self.received.timers[timer["id"]] = timer
+        self.received.timer_events.append([kind, timer["id"]])
+        self._write_log()
+        for link in list(self.links):
+            await link.timer_event({"type": kind, "device_id": TELEVISION, "timer": timer})
+
+    async def snapshot(self) -> None:
+        """Every timer again, as the integration sends after it reloads."""
+        for link in list(self.links):
+            await link.timer_event(self.timers_snapshot())
+
+    def timers_snapshot(self) -> dict[str, Any]:
+        return {"type": "timers", "device_id": TELEVISION, "timers": list(self.received.timers.values())}
+
+    async def _tts(self, request: web.Request) -> web.StreamResponse:
         self.received.tts_fetches += 1
         self._write_log()
-        if not request.match_info["name"].endswith(".mp3"):
+        name = request.match_info["name"]
+        if name.startswith("streamed") and name.endswith(".mp3"):
+            # Home Assistant's streaming text to speech: the answer arrives as it is spoken, in
+            # pieces, with no length given beforehand.
+            response = web.StreamResponse(headers={"Content-Type": "audio/mpeg"})
+            await response.prepare(request)
+            for start in range(0, len(STREAMED_BODY), STREAMED_PIECE):
+                await response.write(STREAMED_BODY[start : start + STREAMED_PIECE])
+                await asyncio.sleep(0.01)
+            await response.write_eof()
+            return response
+        if not name.endswith(".mp3"):
             raise web.HTTPNotFound()
         return web.Response(body=TTS_BODY, content_type="audio/mpeg")
 
@@ -179,13 +263,17 @@ class FakeHomeAssistant:
             return
         await ws.send_json({"type": "auth_ok", "ha_version": behaviour.ha_version})
         connection = _Connection(self, ws)
-        async for message in ws:
-            if message.type == WSMsgType.BINARY:
-                if len(message.data) < 1:
-                    break  # Home Assistant disconnects on an empty binary message
-                connection.binary(message.data[0], message.data[1:])
-            elif message.type == WSMsgType.TEXT:
-                await connection.text(json.loads(message.data))
+        self.links.append(connection)
+        try:
+            async for message in ws:
+                if message.type == WSMsgType.BINARY:
+                    if len(message.data) < 1:
+                        break  # Home Assistant disconnects on an empty binary message
+                    connection.binary(message.data[0], message.data[1:])
+                elif message.type == WSMsgType.TEXT:
+                    await connection.text(json.loads(message.data))
+        finally:
+            self.links.remove(connection)
         for task in connection.tasks.values():
             task.cancel()
 
@@ -197,6 +285,12 @@ class _Connection:
         self.last_id = 0
         self.handlers: list[tuple[int, asyncio.Queue[bytes]] | None] = []
         self.tasks: dict[int, asyncio.Task[None]] = {}
+        # The ids of this connection's timer subscriptions.
+        self.timer_subscriptions: set[int] = set()
+
+    async def timer_event(self, event: dict[str, Any]) -> None:
+        for subscription in sorted(self.timer_subscriptions):
+            await self.send({"id": subscription, "type": "event", "event": event})
 
     async def send(self, message: dict[str, Any]) -> None:
         if not self.ws.closed:
@@ -243,11 +337,17 @@ class _Connection:
             behaviour = self.fake.behaviour
             result = {"pipelines": behaviour.pipelines, "preferred_pipeline": behaviour.preferred}
             await self.send({"id": message_id, "type": "result", "success": True, "result": result})
+        elif kind == TIMERS and self.fake.behaviour.timers:
+            await self.subscribe_timers(message)
         elif kind == "unsubscribe_events":
             subscription = message.get("subscription")
             task = self.tasks.pop(subscription, None)
             self.fake.received.unsubscribed.append(subscription)
             self.fake._write_log()
+            if subscription in self.timer_subscriptions:
+                self.timer_subscriptions.discard(subscription)
+                await self.send({"id": message_id, "type": "result", "success": True, "result": None})
+                return
             if task is None:
                 await self.error(message_id, "not_found", "Subscription not found.")
                 return
@@ -255,8 +355,75 @@ class _Connection:
             await self.send({"id": message_id, "type": "result", "success": True, "result": None})
         elif kind == "assist_pipeline/run":
             await self.run(message)
+        elif kind in ("get_states", "call_service"):
+            self.fake.received.commands.append({key: value for key, value in message.items() if key != "id"})
+            self.fake._write_log()
+            await self.data(message)
         else:
             await self.error(message_id, "unknown_command", "Unknown command.")
+
+    async def subscribe_timers(self, message: dict[str, Any]) -> None:
+        message_id = message["id"]
+        behaviour = self.fake.behaviour
+        self.fake.received.subscriptions.append({key: value for key, value in message.items() if key != "id"})
+        self.fake._write_log()
+        if set(message) - {"id", "type", "bridge_id"}:
+            await self.error(message_id, "invalid_format", "extra keys not allowed")
+            return
+        bridge_id = message.get("bridge_id")
+        if behaviour.timers_refuse or (bridge_id is not None and bridge_id != behaviour.bridge_id):
+            code = behaviour.timers_refuse or "not_found"
+            await self.error(message_id, code, "No single television matches")
+            return
+        self.timer_subscriptions.add(message_id)
+        await self.send({"id": message_id, "type": "result", "success": True, "result": None})
+        await self.send({"id": message_id, "type": "event", "event": self.fake.timers_snapshot()})
+
+    async def start_timer(self, message: dict[str, Any], timer: dict[str, Any]) -> bool:
+        """`HassStartTimer`: a timer for the device of the run, if it is the television."""
+        if not self.fake.behaviour.timers or message.get("device_id") != TELEVISION:
+            return False
+        number = len(self.fake.received.timer_events) + 1
+        seconds = timer["seconds"]
+        state = {
+            "id": f"01JTIMER{number:018d}",
+            "name": timer.get("name"),
+            "seconds_left": seconds,
+            "total_seconds": seconds,
+            "active": True,
+            "ends_at": round(time.time() + seconds, 3),
+            "language": "en",
+        }
+        await self.fake.timer_event("started", state)
+        return True
+
+    async def data(self, message: dict[str, Any]) -> None:
+        message_id = message["id"]
+        behaviour = self.fake.behaviour
+        if message["type"] == "get_states":
+            await self.send({"id": message_id, "type": "result", "success": True, "result": behaviour.states})
+            return
+        if (message.get("domain"), message.get("service")) != ("weather", "get_forecasts"):
+            await self.error(message_id, "not_found", "Service not found.")
+            return
+        if not message.get("return_response"):
+            await self.error(message_id, "service_validation_error", "The service requires responses")
+            return
+        entity = (message.get("target") or {}).get("entity_id")
+        if entity not in behaviour.forecasts:
+            await self.error(message_id, "home_assistant_error", "Weather entity does not support forecasts")
+            return
+        response = {entity: {"forecast": behaviour.forecasts[entity]}}
+        result = {"context": {"id": "01ctx"}, "response": response}
+        await self.send({"id": message_id, "type": "result", "success": True, "result": result})
+
+    def turn(self) -> Behaviour:
+        """The behaviour for the run just received: the scripted turn for it over the rest."""
+        behaviour = self.fake.behaviour
+        if not behaviour.script:
+            return behaviour
+        index = min(len(self.fake.received.runs), len(behaviour.script)) - 1
+        return replace(behaviour, **behaviour.script[index])
 
     async def run(self, message: dict[str, Any]) -> None:
         message_id = message["id"]
@@ -279,7 +446,7 @@ class _Connection:
         self.handlers.append((message_id, queue))
         handler_id = len(self.handlers)
         await self.send({"id": message_id, "type": "result", "success": True, "result": None})
-        self.tasks[message_id] = asyncio.create_task(self.pipeline(message, handler_id, queue))
+        self.tasks[message_id] = asyncio.create_task(self.pipeline(message, handler_id, queue, self.turn()))
 
     def check(self, message: dict[str, Any]) -> str | None:
         if set(message) - RUN_KEYS:
@@ -298,10 +465,14 @@ class _Connection:
         conversation = message.get("conversation_id")
         if conversation is not None and not isinstance(conversation, str):
             return "conversation_id must be a string"
+        device = message.get("device_id")
+        if device is not None and not isinstance(device, str):
+            return "device_id must be a string"
         return None
 
-    async def pipeline(self, message: dict[str, Any], handler_id: int, queue: asyncio.Queue[bytes]) -> None:
-        behaviour = self.fake.behaviour
+    async def pipeline(
+        self, message: dict[str, Any], handler_id: int, queue: asyncio.Queue[bytes], behaviour: Behaviour
+    ) -> None:
         run_id = message["id"]
         conversation = message.get("conversation_id") or f"01conversation{run_id}"
         try:
@@ -370,17 +541,27 @@ class _Connection:
                 await self.event(run_id, "intent-progress", {"chat_log_delta": {"role": "assistant"}})
                 for delta in behaviour.deltas:
                     await self.event(run_id, "intent-progress", {"chat_log_delta": {"content": delta}})
+            answer = behaviour.answer
+            if behaviour.timer is not None and not await self.start_timer(message, behaviour.timer):
+                answer = NO_TIMERS
             response = {
-                "speech": {"plain": {"speech": behaviour.answer, "extra_data": None}},
+                "speech": {"plain": {"speech": answer, "extra_data": None}},
                 "card": {},
                 "language": "en",
                 "response_type": "action_done" if behaviour.action else "query_answer",
-                "data": {"targets": [], "success": [], "failed": []},
+                "data": {
+                    "targets": [],
+                    "success": [{"type": "entity", "name": name, "id": name} for name in behaviour.targets],
+                    "failed": [],
+                },
             }
             output = {
                 "response": response,
                 "conversation_id": conversation,
-                "continue_conversation": behaviour.continue_conversation,
+                "continue_conversation": behaviour.continue_conversation
+                and (
+                    behaviour.ask_back_runs is None or len(self.fake.received.runs) <= behaviour.ask_back_runs
+                ),
             }
             await self.event(run_id, "intent-end", {"processed_locally": True, "intent_output": output})
             if behaviour.tts and message["end_stage"] == "tts":

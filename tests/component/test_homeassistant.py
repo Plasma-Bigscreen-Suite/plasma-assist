@@ -11,7 +11,7 @@ from aiohttp import web
 from plasma_assist.adapters import homeassistant
 from plasma_assist.adapters.homeassistant import Client, HomeAssistantError, Run, _Connection
 from plasma_assist.core import credentials
-from tests.fake_ha import TTS_BODY, Behaviour, FakeHomeAssistant
+from tests.fake_ha import STREAMED_BODY, TTS_BODY, Behaviour, FakeHomeAssistant
 from tests.helpers import fast, until
 
 TOKEN = "t" * 40
@@ -348,7 +348,88 @@ async def test_fetch_rules(fake, connected):
         await client_for(base).fetch("/x")
 
 
+async def test_fetch_reads_a_streamed_answer_to_its_end(connected):
+    # Home Assistant streams spoken answers in pieces: the whole file is played, not the first one.
+    assert await connected.fetch("/api/tts_proxy/streamed-answer.mp3") == STREAMED_BODY
+
+
+async def test_fetch_refuses_a_streamed_answer_that_grows_too_large(connected):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(homeassistant, "MAX_FETCH", len(STREAMED_BODY) - 1)
+        with pytest.raises(HomeAssistantError) as error:
+            await connected.fetch("/api/tts_proxy/streamed-answer.mp3")
+    assert "too large" in error.value.message
+
+
+async def serve_app(app):
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    return runner, f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+
+
+async def test_fetch_does_not_follow_a_redirect_away_from_home_assistant():
+    # Only Home Assistant's own address is trusted for the spoken answer: a redirect from there
+    # to another server is not followed, so nothing from that server is ever played.
+    fetched = []
+
+    async def answer(request):
+        fetched.append(request.path)
+        return web.Response(body=b"from elsewhere", content_type="audio/mpeg")
+
+    elsewhere = web.Application()
+    elsewhere.router.add_get("/answer.mp3", answer)
+    elsewhere_runner, elsewhere_url = await serve_app(elsewhere)
+
+    async def websocket(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "auth_required"})
+        await ws.receive()
+        await ws.send_json({"type": "auth_ok", "ha_version": "2026.12.0"})
+        await ws.receive()
+        return ws
+
+    async def redirect(request):
+        raise web.HTTPFound(f"{elsewhere_url}/answer.mp3")
+
+    home = web.Application()
+    home.router.add_get("/api/websocket", websocket)
+    home.router.add_get("/api/tts_proxy/{name}", redirect)
+    runner, url = await serve_app(home)
+    client = client_for(url)
+    try:
+        await client._connect(credentials.target(url), TOKEN)
+        with pytest.raises(HomeAssistantError) as error:
+            await client.fetch("/api/tts_proxy/abcdefghijklmnopqrstuv.mp3")
+        assert error.value.code == "unavailable"
+        assert error.value.message == "HTTP 302"
+        assert fetched == []
+    finally:
+        await client.close()
+        await runner.cleanup()
+        await elsewhere_runner.cleanup()
+
+
 # Servers that are not quite Home Assistant.
+
+
+class Unsubscribed:
+    """A WebSocket whose handler never sees the timer subscription: left unanswered, as by a
+    server that knows nothing of it."""
+
+    def __init__(self, ws):
+        self.ws = ws
+
+    async def receive(self):
+        while True:
+            message = await self.ws.receive()
+            if message.type != aiohttp.WSMsgType.TEXT or homeassistant.TIMERS not in message.data:
+                return message
+
+    def __getattr__(self, name):
+        return getattr(self.ws, name)
 
 
 async def odd_server(handler):
@@ -357,7 +438,7 @@ async def odd_server(handler):
     async def websocket(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
-        await handler(ws)
+        await handler(Unsubscribed(ws))
         await ws.close()
         return ws
 

@@ -1,4 +1,4 @@
-// What was heard: provisional guesses in italics and dimmed, the final transcript plain.
+// What is heard while the person speaks: a local recogniser's guesses, in italics and dimmed.
 import QtQuick
 
 Text {
@@ -9,14 +9,11 @@ Text {
 
     text: captions.assist.transcript
     color: "white"
-    style: Text.Outline
-    styleColor: "#99000000"
-    font.pixelSize: captions.appearance.captionPixelSize
+    font.pixelSize: captions.appearance.questionPixelSize
     font.italic: !captions.assist.transcriptFinal
-    opacity: captions.assist.transcriptFinal ? 1 : 0.6
-    horizontalAlignment: Text.AlignHCenter
+    opacity: captions.assist.transcriptFinal ? 1 : 0.75
     wrapMode: Text.WordWrap
-    maximumLineCount: 2
+    maximumLineCount: 3
     elide: Text.ElideLeft
 
     Behavior on opacity {

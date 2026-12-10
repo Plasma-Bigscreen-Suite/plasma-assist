@@ -103,6 +103,11 @@ int Appearance::marginFor(QSize screen) const
     return qRound(overscan * screen.height());
 }
 
+int Appearance::panelWidthFor(QSize screen) const
+{
+    return std::min(qRound(0.30 * screen.width()), screen.width() / 3 - marginFor(screen));
+}
+
 int Appearance::durationFor(int fullMs) const
 {
     if (motion == QLatin1String("none")) {

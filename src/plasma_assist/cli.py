@@ -39,6 +39,8 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("activate", help="start listening")
     commands.add_parser("cancel", help="stop listening or speaking")
     commands.add_parser("toggle", help="start listening when idle, else stop (as a press of the button)")
+    commands.add_parser("back", help="close the card, else take the assistant off the screen (as Back)")
+    commands.add_parser("expand", help="open the answer's card on Glance")
     commands.add_parser("state", help="print the state as JSON")
     commands.add_parser("mute", help="close the microphone")
     commands.add_parser("unmute", help="open the microphone again")
@@ -239,10 +241,14 @@ def settings_program() -> str:
 
 
 async def run_service() -> int:
+    from functools import partial
+
     from dbus_next.aio import MessageBus
 
-    from .adapters import pipewire
+    from .adapters import bridge, pipewire
+    from .adapters.cards import HomeAssistantCards
     from .adapters.dbus_api import CALLER, AlreadyRunning, AssistObject, LocalObject, serve
+    from .adapters.glance import GlanceClient
     from .adapters.homeassistant import Client
     from .adapters.lock import ScreenSaverLock
     from .adapters.logind import watch_wake
@@ -275,7 +281,13 @@ async def run_service() -> int:
         log.error("%s", error)
         bus.disconnect()
         return REFUSED
-    ha = Client(keys.load, stamp=keys.stamp, on_change=lambda: holder[0].on_home_assistant_changed())
+    ha = Client(
+        keys.load,
+        stamp=keys.stamp,
+        on_change=lambda: holder[0].on_home_assistant_changed(),
+        bridge_id=partial(bridge.device_id, bus),
+        on_timer=lambda event: holder[0].timer_event(event),
+    )
     models = files.data_dir() / "models"
     service = Service(
         store=store,
@@ -289,6 +301,8 @@ async def run_service() -> int:
         publisher=assist,
         window=SettingsProcess(settings_program(), on_raise=local.Raise),
         updates=UpdateUnit(bus, files.data_dir()),
+        glance=GlanceClient(bus),
+        cards=HomeAssistantCards(ha),
         wake_word=recognisers.wake_word,
         partials=lambda: recognisers.captions(models / recognisers.CAPTIONS.name),
         microphone_present=pipewire.microphone_present,

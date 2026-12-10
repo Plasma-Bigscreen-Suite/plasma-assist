@@ -165,7 +165,26 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(model.response(), QStringLiteral("Turned on the lights"), 10000);
         QCOMPARE(model.transcript(), QStringLiteral("turn on the lights"));
         QVERIFY(model.transcriptFinal());
+        QCOMPARE(model.question(), QStringLiteral("turn on the lights"));
+        QVERIFY(model.presented());
+        QVERIFY(model.visible());
         QTRY_COMPARE_WITH_TIMEOUT(model.state(), QStringLiteral("idle"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!model.presented(), 5000);
+        QVERIFY(!model.visible());
+
+        // Back while the assistant is on screen takes it away; with nothing on screen, nothing.
+        const auto execute = [](const QString &command, int number) {
+            QDBusMessage call = QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),
+                                                               QLatin1String(AssistClient::Interface), QStringLiteral("Execute"));
+            call << QStringLiteral(R"({"id": "overlay-back-%1", "command": "%2"})").arg(number).arg(command);
+            return QDBusConnection::sessionBus().call(call).arguments().value(0).toString();
+        };
+        QVERIFY(execute(QStringLiteral("back"), 1).contains(QLatin1String(R"("action": "none")")));
+        QVERIFY(execute(QStringLiteral("activate"), 2).contains(QLatin1String("\"ok\": true")));
+        QTRY_VERIFY_WITH_TIMEOUT(model.visible(), 10000);
+        QVERIFY(execute(QStringLiteral("back"), 3).contains(QLatin1String(R"("action": "dismissed")")));
+        QTRY_VERIFY_WITH_TIMEOUT(!model.visible(), 5000);
+        QCOMPARE(model.state(), QStringLiteral("idle"));
     }
 
     // Last: it stops the service.

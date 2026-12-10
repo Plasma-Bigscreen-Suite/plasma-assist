@@ -76,6 +76,35 @@ check on the television itself:
    and the answer that was cut off is not heard again.
 5. Your own mute and volume are not touched: mute the output, ask again, and it stays muted.
 
+## Voice timers
+
+Home Assistant sets a timer by voice only for a device that can take one: "set a timer for five
+minutes" is otherwise answered "Sorry, timers are not supported on this device". The Bigscreen
+Bridge integration (ha-bigscreen-bridge, the release with voice timers) makes the television's
+device in Home Assistant such a device, and announces a finished timer on the television through
+Glance. Nothing to set up in the assistant:
+
+- On every connection to Home Assistant, the assistant asks the integration for the television's
+  timers (`bigscreen_bridge/timers/subscribe`, with the bridge's device id when the bridge is
+  running, so that the right television is meant when there are several). The answer gives the
+  television's device id in Home Assistant, which then goes with every pipeline run
+  (`device_id`), and every change of its timers.
+- A Home Assistant without the integration, or one that does not find the television, answers
+  with an error: the assistant runs exactly as before, without `device_id` and without timers,
+  and asks again only the next time it connects. The log says
+  `No voice timers on this Home Assistant (<code>)`.
+- When the timer is set in the turn, the answer offers the countdown (Glance's `timer`); see the
+  README, "Cards".
+
+**With the device id, the television's area becomes the default area.** Home Assistant treats a
+pipeline run with a `device_id` as coming from that device, as it does for every voice satellite:
+a command that names no area ("turn on the lights") is carried out in the area of the
+television's device (`conversation/default_agent.py`). Put the television's device in the room
+it is in (**Settings → Devices → the television → area**), or name the area in such commands.
+Before the integration answered, the same command went to every light the user may control.
+
+The device id is not a secret; it is not shown in `plasma-assist state` and not logged.
+
 ## What it is not
 
 Plasma Assist is not an Assist satellite: Home Assistant shows no `assist_satellite` entity for

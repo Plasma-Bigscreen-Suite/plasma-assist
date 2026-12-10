@@ -69,7 +69,7 @@ QJsonObject demoSettings()
     QJsonObject reply = QJsonDocument::fromJson(R"({"ok": true, "result": {
         "settings": {"colors": ["#3d7bff", "#8f5bff", "#ff5fa2", "#35d0ba"], "intensity": 0.8, "text_scale": 1.0,
                      "motion": "full", "overscan": 0.05, "captions": true, "listen_timeout": 15.0,
-                     "response_timeout": 30.0, "conversation_window": 300.0, "follow_up": "press", "reply_window": 30.0, "pipeline": null, "tts": true,
+                     "response_timeout": 30.0, "conversation_window": 300.0, "follow_up": "auto", "reply_window": 30.0, "pipeline": null, "tts": true,
                      "microphone": null, "muted": false, "preroll_ms": 1500, "wake_word_enabled": true,
                      "wake_word_mode": "local", "wake_word_model": "okay_nabu", "wake_word_lead_ms": 200,
                      "ducking": true, "ducking_level": 0.3, "pause_playback": true},

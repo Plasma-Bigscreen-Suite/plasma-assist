@@ -19,13 +19,34 @@ in the unit tests. The rules, from the plan's decisions:
   program stopped), the turn finishes as if it had been sent. Either way it ends after `max_hold`.
 - The microphone is open only while a turn takes audio (or while `prepare` keeps sound, the
   microphone is tested, or a wake word is listened for): closed while thinking and answering, so
-  a reply or follow-up turn opens it afresh. Some USB microphones send silence once their stream
-  has been open for a while.
+  a follow-up turn opens it afresh. A press that starts over while the microphone is open closes
+  it first and drops what it had heard, so the new turn records from a new stream. Some USB
+  microphones (the remote's) send silence once their stream has been open for a while.
+- The spoken answer belongs to its turn: one still downloading when the turn was interrupted is
+  never played, and a turn's events stop reaching the session once it is no longer the turn.
 - Other programs give way to a turn (session.py): pausing the media players, ducking, and putting
   both back run one after another in the order the session asked, so a turn that ends while its
   players are still being paused plays them again only after they were paused.
 - Updates that could not be switched to at night are tried again (by starting the update unit)
   when the computer wakes and when the assistant is idle again, unless automatic updates are off.
+- What is on screen (`Presented`): a turn, an answer still shown, a question waiting for a press,
+  the compact view brought back by Back, or a card the assistant opened on Glance. Back (`back`)
+  takes away one thing per press: an open card first (closed on Glance; the compact view comes
+  back with the same question and answer, nothing is asked again), then the compact view (the
+  turn stops, the microphone closes, the voice is silenced, the conversation ends). A card closed
+  on Glance itself (its own Back, while it has the keyboard) ends in the same place.
+- Cards (cards.py): an answer whose data makes a card, and whose experience Glance offers in the
+  card's presentation (interactive: over the application, with the keyboard), can be
+  opened with `expand`. An offer belongs to its turn: once the turn is over, cancelled or
+  followed by another, it is never opened. A new turn leaves an open card on Glance, as Glance's
+  own; it is no longer the assistant's to close.
+- Timers (core/timers.py): Home Assistant's Bigscreen integration reports the television's timers
+  (`timer_event`). A timer started or changed while a turn is being answered (after the person
+  was heard, before `intent-end`) belongs to that turn: its answer offers Glance's countdown.
+  The countdown follows the timer: it closes when the timer is paused, cancelled or finished (the
+  compact answer comes back, as after Back), and opens again with the new end when time is added.
+  Closing it never touches the timer. Events outside a turn only keep the table; a finished timer
+  is announced by the integration, not here.
 """
 
 import asyncio
@@ -34,19 +55,23 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
 
-from .core import events, policy, protocol, session
+from .core import events, policy, protocol, session, timers
 from .core import settings as rules
 from .core.audio import LevelMeter, PreRoll, bytes_for
+from .core.cards import Card
 from .core.protocol import Refusal, ReplyCache
 from .core.session import Session
 from .core.settings import Settings
 from .ports import (
     Capture,
+    Cards,
     Ducker,
+    Glance,
+    GlanceError,
     HomeAssistant,
     Lock,
     MediaPlayers,
@@ -63,7 +88,17 @@ from .ports import (
 
 log = logging.getLogger(__name__)
 
-MUTATING = ("activate", "toggle", "prepare", "finish", "cancel", "set_wake_word", "set_muted")
+MUTATING = (
+    "activate",
+    "toggle",
+    "prepare",
+    "finish",
+    "cancel",
+    "back",
+    "expand",
+    "set_wake_word",
+    "set_muted",
+)
 WAKE_BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 # Home Assistant cannot listen for a wake word with this pipeline: stop trying.
 WAKE_UNSUPPORTED = ("wake-engine-missing", "wake-provider-missing")
@@ -81,6 +116,56 @@ PREPARE_HOLD = 3.0
 REMEMBERED_GONE = 64
 
 
+@dataclass(frozen=True)
+class Offer:
+    """A card for the answer on screen. `key`: the turn and the exchange it belongs to."""
+
+    key: tuple[int, int]
+    card: Card
+    question: str
+    answer: str
+    # The timer whose countdown the card is: its card follows the timer.
+    timer: str | None = None
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A card the assistant opened on Glance, and the exchange it came from."""
+
+    overlay_id: str
+    experience: str
+    question: str
+    answer: str
+
+
+@dataclass(frozen=True)
+class Countdown:
+    """A timer's countdown the assistant opened on Glance, and the end it shows (UTC seconds)."""
+
+    overlay_id: str
+    ends_at: int
+
+
+def showing(state: dict[str, Any] | None, overlay_id: str) -> bool:
+    """Whether Glance's state says it shows the overlay `overlay_id` (its top-level `experience`
+    names only a fullscreen one, so the active overlay's id is what tells)."""
+    active = state.get("active") if isinstance(state, dict) else None
+    return isinstance(active, dict) and active.get("overlay_id") == overlay_id
+
+
+def offers(state: dict[str, Any] | None, card: Card) -> bool:
+    """Whether Glance can open `card` now: it answers, takes `open`, and has its experience, in
+    the card's presentation when it lists the presentations it has. A Glance that does not list
+    them is asked anyway; its refusal is passed on by `expand`."""
+    if not isinstance(state, dict) or "open" not in (state.get("capabilities") or []):
+        return False
+    for item in state.get("experiences") or []:
+        if isinstance(item, dict) and item.get("id") == card.experience:
+            presentations = item.get("presentations")
+            return not isinstance(presentations, list) or card.presentation in presentations
+    return False
+
+
 class Service:
     def __init__(
         self,
@@ -96,6 +181,8 @@ class Service:
         publisher: Publisher,
         window: SettingsWindow,
         updates: Updates,
+        glance: Glance,
+        cards: Cards,
         wake_word: Callable[[str], WakeWord | None],
         partials: Callable[[], Partials | None],
         microphone_present: Callable[[str | None], Awaitable[bool]],
@@ -114,6 +201,8 @@ class Service:
         self.overlay = overlay
         self.publisher = publisher
         self.window = window
+        self.glance = glance
+        self.cards = cards
         self._make_wake_word = wake_word
         self._make_partials = partials
         self._microphone_present = microphone_present
@@ -139,6 +228,8 @@ class Service:
         self._giving_way = asyncio.Lock()
         self._timer: asyncio.Task[None] | None = None
         self._capturing: asyncio.Task[None] | None = None
+        # The microphone has to be closed before the turn that just started may use it.
+        self._reopen = False
         self._queue: asyncio.Queue[bytes] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self.updates = updates
@@ -151,6 +242,27 @@ class Service:
         self._caller: str | None = None
         self._holder: str | None = None
         self._gone: deque[str] = deque(maxlen=REMEMBERED_GONE)
+
+        # What is on screen besides the turn.
+        self._question = ""
+        self._answer = ""
+        self._seen_turns = 0
+        # Bumped when an exchange is cancelled or dismissed: its card offer lapses.
+        self._generation = 0
+        self._offer: Offer | None = None
+        self._expanded: Shown | None = None
+        self._opening = False
+        self._recalled_until: float | None = None
+        self._recall_task: asyncio.Task[None] | None = None
+        self._published_view: tuple[bool, str, bool] = (False, "", False)
+        # The television's timers, and the one started or changed by the turn being answered.
+        self.timers = timers.Timers()
+        self._turn_timer: tuple[tuple[int, int], str] | None = None
+        # Countdowns opened on Glance, by timer id: they follow their timer even once a new turn
+        # left them to Glance (a timer is paused or cancelled by voice, in a turn of its own).
+        self._countdowns: dict[str, Countdown] = {}
+        # The turn and exchange whose answer (intent-end) has come.
+        self._answered: tuple[int, int] | None = None
 
         # Audio.
         self._ring = PreRoll(bytes_for(self.settings.preroll_ms))
@@ -171,6 +283,8 @@ class Service:
         self._wake_ready = False
         self._wake_failures = 0
         self._ha_wake_unsupported = False
+        # The device id the open wake run was started with (it carries the whole turn).
+        self._wake_device: str | None = None
 
     # Start and stop.
 
@@ -182,6 +296,7 @@ class Service:
         self.locked = await self.lock.watch(self._on_lock)
         self.microphone = await self._microphone_present(self.settings.microphone)
         await self.overlay.start(self.settings.appearance())
+        await self.glance.watch(self._glance_changed)
         self._pump = asyncio.create_task(self._pump_audio())
         self.started = True
         self._reconcile()
@@ -192,7 +307,14 @@ class Service:
             await self._quietly(run.cancel())
         self._apply(self.session.cancel(self.clock()))
         await self._close_wake_run()
-        tasks = [self._timer, self._pump, self._test_task, self._prepare_task, *self._tasks]
+        tasks = [
+            self._timer,
+            self._pump,
+            self._test_task,
+            self._prepare_task,
+            self._recall_task,
+            *self._tasks,
+        ]
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -271,20 +393,24 @@ class Service:
         return {}
 
     async def _command_toggle(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """A press of the button. Idle: the same as activate. Listening: what was heard is sent.
-        Speaking or acting: that stops, and a new turn listens for the reply in the same
-        conversation. Otherwise (thinking, an error): the same as cancel."""
+        """A press of the button. Idle: the same as activate. The person's own turn listening:
+        what was heard is sent. Anywhere else in a turn (thinking, speaking, acting, an error, a
+        follow-up turn listening): it stops, and a new turn listens for a new request at once."""
         if self.session.state == session.IDLE:
             await self._command_activate(arguments)
             return {"action": session.ACTIVATE}
         now = self.clock()
-        if self.session.state in (session.RESPONDING, session.EXECUTING):
+        if self.session.restarts:
             if policy.activation_refusal(self.conditions()) is not None:
-                # No new turn could start: the press only stops the answer.
+                # No new turn could start: the press only stops the old one.
                 self._apply(self.session.cancel(now))
                 return {"action": session.CANCEL}
+            # Nothing the old turn heard, or was about to hear, belongs to the new one.
             self._turn_audio = bytearray()
             self._phrase = None
+            while not self._queue.empty():
+                self._queue.get_nowait()
+            self._reopen = self.capture.running or self._capturing is not None
         action, effects = self.session.toggle(now)
         self._apply(effects)
         return {"action": action}
@@ -339,6 +465,7 @@ class Service:
     async def _command_cancel(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Stop the turn in progress; when idle with a question asked back waiting for a press,
         dismiss it (and its conversation)."""
+        self._drop_exchange()
         dismissed, effects = self.session.dismiss()
         if dismissed:
             self._apply(effects)
@@ -346,6 +473,213 @@ class Service:
             return {"action": "dismissed"}
         self._apply(self.session.cancel(self.clock()))
         return {}
+
+    async def _command_back(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The remote's Back while the assistant is on screen: one thing goes per press. An open
+        card closes and the compact view comes back ("collapsed"); else the compact view goes,
+        with the turn, the microphone, the voice and the conversation ("dismissed"); "none" when
+        nothing of the assistant is on screen."""
+        if self._expanded is not None:
+            await self._collapse(dismiss=True)
+            return {"action": "collapsed"}
+        if not self.presented:
+            return {"action": "none"}
+        self._drop_exchange()
+        _, effects = self.session.end(self.clock())
+        self._apply(effects)
+        self.publisher.changed()
+        return {"action": "dismissed"}
+
+    async def _command_expand(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Open the card of the answer on screen on Glance. `not_found` when there is none."""
+        offer = self._offer
+        card = self._card_of(offer)
+        if offer is None or card is None or self._expandable() is None:
+            raise Refusal("not_found", "nothing on screen has more to show")
+        experience = card.experience
+        self._opening = True
+        try:
+            try:
+                overlay_id = await self.glance.open(experience, card.params, card.presentation)
+            except GlanceError as error:
+                code = error.code if error.code in protocol.ERROR_CODES else "unavailable"
+                raise Refusal(code, f"Glance: {error.message}"[:300]) from None
+            state = await self.glance.state()
+        finally:
+            self._opening = False
+        if self._offer is not offer or offer.key != self._key():
+            # The exchange ended or moved on while Glance opened it: it is not shown.
+            await self.glance.dismiss(overlay_id)
+            raise Refusal("not_found", "the answer is no longer on screen")
+        if not showing(state, overlay_id):
+            # Queued behind something Glance shows (a fullscreen experience is never preempted).
+            await self.glance.dismiss(overlay_id)
+            raise Refusal("busy", "Glance shows something else")
+        self._expanded = Shown(overlay_id, experience, offer.question, offer.answer)
+        if offer.timer is not None:
+            self._countdowns[offer.timer] = Countdown(overlay_id, card.params["ends_at"])
+        self._clear_recall()
+        self._reconcile()
+        return {"experience": experience}
+
+    # What is on screen.
+
+    @property
+    def presented(self) -> bool:
+        """Whether something of the assistant is on screen."""
+        return (
+            self.session.state != session.IDLE
+            or self.session.awaiting_reply
+            or self._expanded is not None
+            or self._recalled_until is not None
+        )
+
+    def _key(self) -> tuple[int, int]:
+        return (self.session.turns, self._generation)
+
+    def _expandable(self) -> str | None:
+        """The experience `expand` opens now: the offer of the exchange on screen, unless open."""
+        offer = self._offer
+        if offer is None or self._expanded is not None or offer.key != self._key() or not self.presented:
+            return None
+        card = self._card_of(offer)
+        return card.experience if card is not None else None
+
+    def _card_of(self, offer: Offer | None) -> Card | None:
+        """The card an offer opens now: a timer's countdown only while the timer runs."""
+        if offer is None or offer.timer is None:
+            return offer.card if offer is not None else None
+        return timers.card(self.timers.running(offer.timer))
+
+    def _drop_exchange(self) -> None:
+        """The exchange is cancelled or dismissed: its card is no longer offered, and the
+        compact view brought back by Back goes."""
+        self._generation += 1
+        self._offer = None
+        self._clear_recall()
+
+    async def _offer_card(self, key: tuple[int, int], answer: events.IntentDone) -> None:
+        """Ask for the card of an answer; offer it if Glance can show it and the answer is still
+        the one on screen."""
+        timer = self._turn_timer[1] if self._turn_timer and self._turn_timer[0] == key else None
+        if timer is not None:
+            card = timers.card(self.timers.running(timer))
+        else:
+            card = await self.cards.card_for(answer)
+        if card is None or key != self._key():
+            return
+        if not offers(await self.glance.state(), card) or key != self._key():
+            return
+        self._offer = Offer(key, card, self._question, self._answer, timer)
+        self._reconcile()
+
+    # Timers.
+
+    def timer_event(self, raw: object) -> None:
+        """An event of Home Assistant's timer subscription (core/timers.py)."""
+        event = timers.interpret(raw)
+        if event is None:
+            return
+        self.timers.apply(event)
+        timer = event.timers[0] if event.kind in (timers.STARTED, timers.UPDATED) else None
+        answering = self.session.state in (session.PROCESSING, session.RESPONDING)
+        if timer is not None and timer.running and answering and self._answered != self._key():
+            # Said in the turn being answered: its answer offers the countdown.
+            self._turn_timer = (self._key(), timer.id)
+        for timer_id, countdown in list(self._countdowns.items()):
+            card = timers.card(self.timers.running(timer_id))
+            if card is None or card.params["ends_at"] != countdown.ends_at:
+                self._spawn(self._follow_countdown(timer_id))
+        self._reconcile()
+
+    async def _follow_countdown(self, timer_id: str) -> None:
+        """A countdown follows its timer: closed when the timer is paused, cancelled or finished
+        (the compact answer comes back if it is the exchange's card), opened again with the new
+        end when time is added or taken away. The timer itself is never touched."""
+        countdown = self._countdowns.get(timer_id)
+        card = timers.card(self.timers.running(timer_id))
+        if countdown is None or (card is not None and card.params["ends_at"] == countdown.ends_at):
+            return  # followed already
+        shown = self._expanded
+        if shown is not None and shown.overlay_id != countdown.overlay_id:
+            shown = None  # the exchange on screen has another card, or none
+        if card is None:
+            del self._countdowns[timer_id]
+            if shown is not None:
+                await self._collapse(dismiss=True)
+            else:
+                await self.glance.dismiss(countdown.overlay_id)
+            return
+        self._countdowns[timer_id] = replace(countdown, ends_at=card.params["ends_at"])
+        overlay_id: str | None = None
+        self._opening = True
+        try:
+            if showing(await self.glance.state(), countdown.overlay_id):
+                await self.glance.dismiss(countdown.overlay_id)
+                try:
+                    overlay_id = await self.glance.open(card.experience, card.params, card.presentation)
+                except GlanceError as error:
+                    log.info("the countdown could not be opened again: %s", error.code)
+                if overlay_id is not None and not showing(await self.glance.state(), overlay_id):
+                    await self.glance.dismiss(overlay_id)
+                    overlay_id = None
+        finally:
+            self._opening = False
+        current = self._countdowns.get(timer_id)
+        if overlay_id is None or current is None or current.overlay_id != countdown.overlay_id:
+            # Not open again (closed on Glance, refused, or closed here meanwhile).
+            if overlay_id is not None:
+                await self.glance.dismiss(overlay_id)
+            if current is not None and current.overlay_id == countdown.overlay_id:
+                del self._countdowns[timer_id]
+            if shown is not None and self._expanded is shown:
+                await self._collapse(dismiss=False)
+            return
+        self._countdowns[timer_id] = Countdown(overlay_id, card.params["ends_at"])
+        if shown is not None and self._expanded is shown:
+            self._expanded = replace(shown, overlay_id=overlay_id)
+        self._reconcile()
+
+    async def _collapse(self, *, dismiss: bool) -> None:
+        """The card goes; the compact view shows its question and answer again, for as long as
+        it takes to read them. Nothing is asked again and nothing is spoken."""
+        shown, self._expanded = self._expanded, None
+        assert shown is not None
+        # Closed: a countdown it was follows its timer no more.
+        for timer_id, countdown in list(self._countdowns.items()):
+            if countdown.overlay_id == shown.overlay_id:
+                del self._countdowns[timer_id]
+        if dismiss:
+            await self.glance.dismiss(shown.overlay_id)
+        self.publisher.transcript(shown.question, True)
+        self.publisher.response(shown.answer)
+        self._clear_recall()
+        self._recalled_until = self.clock() + session.reading_time(shown.answer)
+        self._recall_task = asyncio.create_task(self._end_recall_later())
+        self._reconcile()
+
+    async def _end_recall_later(self) -> None:
+        while self._recalled_until is not None and self.clock() < self._recalled_until:
+            await self.sleep(self._recalled_until - self.clock())
+        self._recall_task = None
+        self._recalled_until = None
+        self._reconcile()
+
+    def _clear_recall(self) -> None:
+        task, self._recall_task = self._recall_task, None
+        self._recalled_until = None
+        if task is not None:
+            task.cancel()
+
+    def _glance_changed(self) -> None:
+        """Glance's state changed: the card may have been closed there (its own Back)."""
+        if self._expanded is not None and not self._opening:
+            self._spawn(self._check_card(self._expanded))
+
+    async def _check_card(self, shown: Shown) -> None:
+        state = await self.glance.state()
+        if self._expanded is shown and not self._opening and not showing(state, shown.overlay_id):
+            await self._collapse(dismiss=False)
 
     async def _command_set_muted(self, arguments: dict[str, Any]) -> dict[str, Any]:
         muted = arguments["muted"]
@@ -513,6 +847,9 @@ class Service:
             last_outcome=self.session.last_outcome,
             mode=self.session.mode,
             awaiting_reply=self.session.awaiting_reply,
+            presented=self.presented,
+            expanded=self._expanded.experience if self._expanded else None,
+            expandable=self._expandable(),
         )
         return protocol.state_result(status)
 
@@ -525,6 +862,10 @@ class Service:
         if locked:
             self._end_test()
             self._end_prepare()
+            # Glance takes away what it shows while locked; the card is no longer the assistant's.
+            self._expanded = None
+            self._countdowns.clear()
+            self._drop_exchange()
             self._apply(self.session.cancel(self.clock()))
         self.publisher.changed()
         self._reconcile()
@@ -579,8 +920,11 @@ class Service:
             elif isinstance(effect, session.Resume):
                 self._spawn(self._in_order(self.media.resume))
             elif isinstance(effect, session.Caption):
+                if effect.final:
+                    self._question = effect.text
                 self.publisher.transcript(effect.text, effect.final)
             else:
+                self._answer = effect.text
                 self.publisher.response(effect.text)
         self._reconcile()
 
@@ -648,6 +992,9 @@ class Service:
                 if isinstance(update, events.RunStarted):
                     self._captions_reset()
                 self._apply(self.session.update(update, self.clock()))
+                if isinstance(update, events.IntentDone) and self.session.turn == turn:
+                    self._answered = self._key()
+                    self._spawn(self._offer_card(self._key(), update))
         if self._run is run:
             self._run, self._run_turn = None, None
 
@@ -672,9 +1019,19 @@ class Service:
 
     def _reconcile(self) -> None:
         state = self.session.state
+        if self.session.turns != self._seen_turns:
+            # A new turn: nothing of the last exchange is shown or offered. A card it opened stays
+            # on Glance, as Glance's own.
+            self._seen_turns = self.session.turns
+            self._question = self._answer = ""
+            self._offer = None
+            self._expanded = None
+            self._clear_recall()
         conditions = self.conditions()
+        # A follow-up turn opens only while a turn could start at all.
+        self.session.can_listen = policy.activation_refusal(conditions) is None
         active = self.session.hearing or self.testing or self._prepared_until is not None
-        wanted = policy.capture_wanted(conditions, active=active)
+        wanted = policy.capture_wanted(conditions, active=active) and not self._reopen
         if wanted != self.capture.running and self._capturing is None:
             self._capturing = asyncio.create_task(self._set_capture(wanted))
         streaming = self.session.streaming or (self._wake_ready and state == session.IDLE)
@@ -688,6 +1045,17 @@ class Service:
         if awaiting != self._published_awaiting:
             self._published_awaiting = awaiting
             self.publisher.awaiting_reply(awaiting)
+        # Before the state too: a turn that ends with its exchange still on screen stays shown.
+        view = (self.presented, self._expanded.experience if self._expanded else "", bool(self._expandable()))
+        published_view, self._published_view = self._published_view, view
+        if view[0] != published_view[0]:
+            self.publisher.presented(view[0])
+        if view[1] != published_view[1]:
+            self.publisher.expanded(view[1])
+        if view[2] != published_view[2]:
+            self.publisher.expandable(view[2])
+        if view != published_view and state == self._published[0]:
+            self.publisher.changed()
         if (state, streaming) != self._published:
             if state != self._published[0]:
                 self.publisher.state(state)
@@ -727,6 +1095,7 @@ class Service:
                 await self.capture.start(self._queue.put_nowait, self._capture_stopped)
             else:
                 await self.capture.stop()
+                self._reopen = False
         finally:
             self._capturing = None
         self._reconcile()
@@ -867,6 +1236,11 @@ class Service:
         )
         if wanted and self._wake_task is None:
             self._wake_task = asyncio.create_task(self._wake_loop())
+        elif wanted and self._wake_run is not None and self._wake_device != self.ha.device_id:
+            # Opened before Home Assistant said the television's device: timers said after the
+            # wake word would not be the television's. Opened again with it.
+            self._wake_device = self.ha.device_id
+            self._spawn(self._renew_wake_run())
         elif not wanted and self._wake_task is not None and self.session.state == session.IDLE:
             self._spawn(self._close_wake_run())
 
@@ -879,6 +1253,10 @@ class Service:
             await asyncio.gather(task, return_exceptions=True)
         if run is not None and run is not self._run:
             await self._quietly(run.cancel())
+
+    async def _renew_wake_run(self) -> None:
+        await self._close_wake_run()
+        self._reconcile()
 
     async def _wake_loop(self) -> None:
         try:
@@ -903,6 +1281,7 @@ class Service:
 
     async def _wake_once(self) -> str | None:
         """One wake run: None when it became a turn, else why it ended ("ended" or a code)."""
+        self._wake_device = self.ha.device_id
         try:
             run = await self.ha.run(
                 "wake_word",

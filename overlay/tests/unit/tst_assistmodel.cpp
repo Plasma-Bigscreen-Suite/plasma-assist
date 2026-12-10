@@ -269,6 +269,99 @@ private Q_SLOTS:
         QVERIFY(spy.count() >= 7);
     }
 
+    void theQuestionStaysWhileTheAnswerStreamsIn()
+    {
+        AssistModel model;
+        QSignalSpy questions(&model, &AssistModel::questionChanged);
+        model.setState(QStringLiteral("listening"));
+        model.setTranscript(QStringLiteral("what is the"), false);
+        // Live captions are not the question.
+        QCOMPARE(model.question(), QString());
+        model.setTranscript(QStringLiteral("what is the weather"), true);
+        QCOMPARE(model.question(), QStringLiteral("what is the weather"));
+        model.setTranscript(QStringLiteral("what is the weather"), true);
+        QCOMPARE(questions.count(), 1);
+        model.setState(QStringLiteral("responding"));
+        for (const char *piece : {"It is", "It is 4 \u00b0C", "It is 4 \u00b0C and cloudy."}) {
+            model.setResponse(QString::fromUtf8(piece));
+            QCOMPARE(model.question(), QStringLiteral("what is the weather"));
+        }
+        QCOMPARE(questions.count(), 1);
+        // A question asked back clears what was said, not what was asked.
+        model.setAwaitingReply(true);
+        QCOMPARE(model.transcript(), QString());
+        QCOMPARE(model.question(), QStringLiteral("what is the weather"));
+        // A new turn clears both.
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(model.question(), QString());
+        QCOMPARE(model.response(), QString());
+        QCOMPARE(questions.count(), 2);
+        model.setState(QStringLiteral("idle"));
+        model.setState(QStringLiteral("wake"));
+        QCOMPARE(questions.count(), 2);
+    }
+
+    void hearingWhileWaitingAndListening()
+    {
+        AssistModel model;
+        QVERIFY(!model.hearing());
+        model.setState(QStringLiteral("wake"));
+        QVERIFY(model.hearing());
+        model.setState(QStringLiteral("listening"));
+        QVERIFY(model.hearing());
+        model.setState(QStringLiteral("processing"));
+        QVERIFY(!model.hearing());
+    }
+
+    void presentedKeepsTheExchangeOnScreenAndACardHidesIt()
+    {
+        AssistModel model;
+        QSignalSpy visible(&model, &AssistModel::visibleChanged);
+        QSignalSpy presented(&model, &AssistModel::presentedChanged);
+        model.setPresented(true);
+        model.setPresented(true);
+        QVERIFY(model.presented());
+        QVERIFY(model.visible());
+        QCOMPARE(presented.count(), 1);
+        QCOMPARE(visible.count(), 1);
+        // A card the assistant opened shows the answer in full: the panel goes meanwhile.
+        QSignalSpy expanded(&model, &AssistModel::expandedChanged);
+        model.setExpanded(QStringLiteral("timer"));
+        model.setExpanded(QStringLiteral("timer"));
+        QCOMPARE(model.expanded(), QStringLiteral("timer"));
+        QVERIFY(!model.visible());
+        QCOMPARE(expanded.count(), 1);
+        model.setState(QStringLiteral("responding"));
+        QVERIFY(!model.visible());
+        model.setExpanded(QString());
+        QVERIFY(model.visible());
+        model.setState(QStringLiteral("idle"));
+        QVERIFY(model.visible());
+        model.setPresented(false);
+        QVERIFY(!model.visible());
+        QCOMPARE(visible.count(), 4);
+        // The microphone dot shows only while nothing else does.
+        model.setStreaming(true);
+        model.setPresented(true);
+        QVERIFY(!model.dotVisible());
+        model.setExpanded(QStringLiteral("timer"));
+        QVERIFY(model.dotVisible());
+    }
+
+    void expandableSaysSo()
+    {
+        AssistModel model;
+        QSignalSpy spy(&model, &AssistModel::expandableChanged);
+        QCOMPARE(model.expandHint(), QString());
+        model.setExpandable(true);
+        model.setExpandable(true);
+        QVERIFY(model.expandable());
+        QCOMPARE(model.expandHint(), QStringLiteral("Expand for more"));
+        model.setExpandable(false);
+        QCOMPARE(model.expandHint(), QString());
+        QCOMPARE(spy.count(), 2);
+    }
+
     void disconnectingResetsEverything()
     {
         AssistModel model;
@@ -282,7 +375,15 @@ private Q_SLOTS:
         model.setStreaming(true);
         model.setTranscript(QStringLiteral("turn"), false);
         model.setResponse(QStringLiteral("x"));
+        model.setTranscript(QStringLiteral("turn on"), true);
+        model.setPresented(true);
+        model.setExpanded(QStringLiteral("weather"));
+        model.setExpandable(true);
         model.setConnected(false);
+        QCOMPARE(model.question(), QString());
+        QVERIFY(!model.presented());
+        QCOMPARE(model.expanded(), QString());
+        QVERIFY(!model.expandable());
         QVERIFY(!model.connected());
         QCOMPARE(model.state(), QStringLiteral("idle"));
         QCOMPARE(model.level(), 0.0);

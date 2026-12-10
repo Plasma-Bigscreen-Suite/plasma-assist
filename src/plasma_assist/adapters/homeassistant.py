@@ -542,7 +542,8 @@ class Client:
         return run
 
     async def fetch(self, path: str) -> bytes:
-        """The body at `path` on Home Assistant: a relative path, or a URL on the same origin."""
+        """The body at `path` on Home Assistant: a relative path, or a URL on the same origin.
+        A redirect is an error, as any other answer but 200."""
         target = self._target
         if target is None or self._session is None:
             raise HomeAssistantError("unavailable", "Home Assistant is not connected")
@@ -552,8 +553,10 @@ class Client:
             url = path
         else:
             raise HomeAssistantError("untrusted", "the answer is not on Home Assistant")
+        # A redirect is not followed: it could lead away from Home Assistant, to any server.
+        timeout = aiohttp.ClientTimeout(total=30)
         try:
-            async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
+            async with self._session.get(url, timeout=timeout, allow_redirects=False) as response:
                 if response.status != 200:
                     raise HomeAssistantError("unavailable", f"HTTP {response.status}")
                 # Read to the end: a streamed answer arrives in pieces, and one read returns only

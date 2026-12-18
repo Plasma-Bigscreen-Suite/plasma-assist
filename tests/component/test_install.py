@@ -418,10 +418,14 @@ def test_uninstall_removes_everything_but_the_settings(home):
     home.install()
     (home.config / "settings.json").parent.mkdir(parents=True, exist_ok=True)
     (home.config / "settings.json").write_text("{}")
+    state = home.home / ".local" / "state" / "plasma-assist"
+    state.mkdir(parents=True)
+    (state / "ducked.json").write_text("[]")
     home.log.unlink()
     result = home.run("packaging/install.sh", "--uninstall")
     assert result.returncode == 0, result.stderr
     assert not home.data.exists()
+    assert not state.exists()
     for path in (home.launcher, home.dbus, home.desktop, *(home.units / unit for unit in UNITS)):
         assert not path.exists(), path
     assert (home.config / "settings.json").read_text() == "{}"
@@ -506,6 +510,8 @@ def test_units_use_current_and_never_a_version():
         "RestartPreventExitStatus=78",
         "NoNewPrivileges=true",
         "WantedBy=graphical-session.target plasma-workspace.target",
+        # Stopped before PipeWire, so a turn's ducked volumes can be put back at shutdown.
+        "After=pipewire.service wireplumber.service",
     ):
         assert line in service.splitlines(), line
     timer = (ROOT / "packaging/systemd/plasma-assist-update.timer").read_text().splitlines()

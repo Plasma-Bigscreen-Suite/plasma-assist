@@ -292,6 +292,9 @@ class Service:
         for problem in self.settings.problems:
             log.warning("settings: %s", problem)
         await self.ducker.recover()
+        # A program an earlier run turned down may open its stream only later (at boot, after
+        # the assistant): looked for from now on, not from the next turn.
+        self._spawn(self.ducker.settle())
         await self.media.recover()
         self.locked = await self.lock.watch(self._on_lock)
         self.microphone = await self._microphone_present(self.settings.microphone)

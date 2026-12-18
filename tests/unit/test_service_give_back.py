@@ -109,6 +109,15 @@ async def test_the_streams_of_the_players_paused_are_spared_and_looked_for_after
     await w.clock.advance(ERROR_HOLD + 1)
     await settle()
     assert w.ducker.spared == [{270}]
+    assert w.ducker.settled == 2  # once from the start, once after the turn
+
+
+async def test_volumes_an_earlier_run_turned_down_are_looked_for_from_the_start():
+    """A program started after the assistant (at boot) opens its stream at a volume an earlier run
+    ducked: it is looked for without waiting for a turn."""
+    w = await world()
+    await settle()
+    assert w.ducker.log == ["recover"]
     assert w.ducker.settled == 1
 
 

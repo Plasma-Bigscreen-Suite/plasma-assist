@@ -3,6 +3,9 @@ Description=Plasma Assist: talk to Home Assistant from the TV
 # Never after a target that wants this unit: that is a loop, which systemd breaks by not starting
 # the unit. plasma-core.target is KWin and the shell.
 After=graphical-session-pre.target plasma-core.target
+# Stopped before PipeWire at logout and shutdown, so the volumes it turned down for a turn are put
+# back while PipeWire is still there. Only an order: it starts neither of them.
+After=pipewire.service wireplumber.service
 PartOf=graphical-session.target
 
 [Service]

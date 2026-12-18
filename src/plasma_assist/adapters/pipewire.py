@@ -12,8 +12,9 @@ import logging
 import os
 import re
 import tempfile
+import time
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..core.audio import SAMPLE_RATE, SAMPLE_WIDTH
@@ -27,9 +28,13 @@ TOOL_TIMEOUT = 5.0
 VOLUME = re.compile(r"Volume:\s*([0-9]*\.?[0-9]+)")
 # Two volumes closer than this are the same: wpctl prints two decimals.
 SAME = 0.006
-# How long a program whose ducked stream is gone is waited for to open its new one, in seconds.
+# A program whose ducked stream is gone is looked for every SETTLE_EVERY seconds for SETTLE seconds
+# after the volumes come back (a player played again opens its new stream then), then every
+# WATCH_EVERY seconds until it opens one, for FORGET_AFTER at most.
 SETTLE = 10.0
 SETTLE_EVERY = 0.5
+WATCH_EVERY = 5.0
+FORGET_AFTER = 30 * 24 * 3600.0
 
 
 async def tool(*argv: str, limit: float = TOOL_TIMEOUT) -> tuple[int, str]:
@@ -253,13 +258,28 @@ class Stream:
         return self.app is not None and (self.app, self.binary) == (other.app, other.binary)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Ducked:
     node: int
     before: float
     set_to: float
     app: str | None = None
     binary: str | None = None
+    # When it was ducked (wall clock, seconds): a record is kept for FORGET_AFTER at most.
+    since: float = 0.0
+    # The streams there when it was put back, not written down: a stream of the program that is
+    # not one of them is a new one, which WirePlumber gave the program's stored volume.
+    known: frozenset[int] = field(default=frozenset())
+
+    def written(self) -> dict[str, object]:
+        return {
+            "node": self.node,
+            "before": self.before,
+            "set_to": self.set_to,
+            "app": self.app,
+            "binary": self.binary,
+            "since": self.since,
+        }
 
 
 def _text(value: object) -> str | None:
@@ -272,38 +292,80 @@ def _process(value: object) -> int | None:
     return int(value) if isinstance(value, str) and value.isdigit() else None
 
 
+def _names(items: "Collection[Stream | _Ducked]") -> str:
+    """The programs, for the log: their names only, never what they play."""
+    names = {
+        "".join(c for c in (item.app or item.binary or "unnamed") if c.isprintable())[:64] for item in items
+    }
+    return ", ".join(sorted(names, key=str.casefold))
+
+
+def _streams(count: int) -> str:
+    return f"{count} stream" if count == 1 else f"{count} streams"
+
+
+def _state_dir() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+
+
 class Ducker:
     """Turns other programs' playback streams down, and back up only where nothing changed.
 
-    WirePlumber stores the volume of a program's stream and gives it to the program's next stream
+    WirePlumber stores the volume of a program's stream and gives it to the program's next streams
     (restore-stream, `stream.restore-props`); no documented way sets another program's volume
-    without that. So a duck must never outlive its stream: the streams of the players paused for
-    the turn are not ducked at all (they are silent anyway, and some close their stream when
-    paused), and a ducked stream that is gone by the time it is put back is looked for again as a
-    stream of the same program (application.name and application.process.binary) that still has
-    the ducked volume, for SETTLE seconds after the volumes come back (a player played again opens
-    its new stream only then)."""
+    without that. So a duck must never outlive its turn, even where its stream does not: the
+    streams of the players paused for the turn are not ducked at all (they are silent anyway, and
+    some close their stream when paused), and what is ducked is written down (in
+    `$XDG_STATE_HOME`, which a reboot keeps) before its volume is set. When the volumes come back,
+    every stream of a ducked program that still has the ducked volume is put back, also one it
+    opened during the turn. A program whose ducked stream is gone is looked for (`settle`) until
+    it opens a stream again, however long that takes and across restarts of the service and of the
+    computer: its new stream, at the ducked volume WirePlumber stored, is put back then. It is
+    forgotten when its new streams start at another volume (the person set one since), or after
+    FORGET_AFTER."""
 
-    def __init__(self, record: Path | None = None) -> None:
+    def __init__(
+        self,
+        record: Path | None = None,
+        legacy: Path | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._ducked: list[_Ducked] = []
-        # Ducked streams that were gone when the volumes came back: looked for until `settle` ends.
-        self._orphans: list[_Ducked] = []
-        # What is ducked is also written down, so a service that dies mid-turn can put the
-        # volumes back when it starts again (`recover`).
+        # Put back as far as could be, but some of their programs' streams were gone: looked for.
+        self._pending: list[_Ducked] = []
+        # Between a duck and its restore: streams are left down, also those of pending records.
+        self._ducking = False
+        self._watching = False
+        # The streams of the last look, and until when to look often (just after a restore).
+        self._seen: set[int] = set()
+        self._hurry_until = 0.0
+        self.clock = clock
+        self.record = record or _state_dir() / "plasma-assist" / "ducked.json"
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
-        self.record = record or Path(runtime) / "plasma-assist" / "ducked.json"
+        # Where earlier releases wrote it (lost at a reboot): read by `recover`, then removed.
+        self.legacy = legacy or Path(runtime) / "plasma-assist" / "ducked.json"
 
     def _write(self) -> None:
-        items = self._ducked + self._orphans
+        items = self._ducked + self._pending
         if not items:
             self.record.unlink(missing_ok=True)
             return
         self.record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.record.write_text(json.dumps([vars(item) for item in items]))
-
-    def _read(self) -> list[_Ducked]:
+        # Whole or not at all, also when the power goes mid-write.
+        handle, name = tempfile.mkstemp(prefix=".ducked-", dir=self.record.parent)
         try:
-            items = json.loads(self.record.read_text())
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                file.write(json.dumps([item.written() for item in items]))
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(name, self.record)
+        except BaseException:
+            Path(name).unlink(missing_ok=True)
+            raise
+
+    def _read(self, path: Path) -> list[_Ducked]:
+        try:
+            items = json.loads(path.read_text())
             return [
                 _Ducked(
                     int(item["node"]),
@@ -311,6 +373,7 @@ class Ducker:
                     float(item["set_to"]),
                     _text(item.get("app")),
                     _text(item.get("binary")),
+                    float(item.get("since") or self.clock()),
                 )
                 for item in items
             ]
@@ -318,11 +381,14 @@ class Ducker:
             return []
 
     async def recover(self) -> None:
-        """Restore what an earlier run of the service ducked and never restored, also on the new
-        stream of a program whose ducked stream is gone."""
-        if not self._ducked:
-            self._ducked = await asyncio.to_thread(self._read)
+        """Restore what an earlier run of the service, or the computer before it restarted,
+        ducked and never restored, also on the new stream of a program whose ducked stream is
+        gone. `settle` looks for those still missing."""
+        if not self._ducked and not self._pending:
+            self._ducked = await asyncio.to_thread(self._read, self.record)
+            self._ducked += await asyncio.to_thread(self._read, self.legacy)
         await self.restore()
+        await asyncio.to_thread(self.legacy.unlink, missing_ok=True)
 
     async def streams(self) -> list[Stream]:
         """The playback streams of other programs."""
@@ -345,37 +411,62 @@ class Ducker:
         found = VOLUME.search(output) if code == 0 else None
         return float(found.group(1)) if found else None
 
-    async def _put_back(self, node: int, item: _Ducked) -> bool:
-        """Set `node` back to the volume before the duck if it still has the ducked one."""
-        now = await self.volume(node)
-        if now is None or abs(now - item.set_to) > SAME:
-            # Gone, or changed by someone else since: theirs to keep.
-            return False
-        await tool("wpctl", "set-volume", str(node), f"{item.before:.2f}")
-        return True
+    def _drop(self, item: _Ducked) -> None:
+        # A duck, a restore and a look may run at the same time: removed once.
+        self._pending = [other for other in self._pending if other is not item]
 
-    async def _adopt(self, streams: list[Stream], taken: set[int]) -> None:
-        """Put back the new streams of the programs whose ducked stream is gone."""
-        for item in list(self._orphans):
-            for stream in streams:
-                if (
-                    stream.node not in taken
-                    and stream.same_program(item)
-                    and await self._put_back(stream.node, item)
-                ):
+    async def _resolve(self, streams: list[Stream]) -> list[Stream]:
+        """Put back every stream that still has a volume ducked here, of the programs pending;
+        forget what can no longer be put back. The streams put back."""
+        now = self.clock()
+        put: list[tuple[Stream, _Ducked]] = []
+        taken: set[int] = set()
+        for item in list(self._pending):
+            if now - item.since > FORGET_AFTER:
+                self._drop(item)
+                continue
+            if item.app is None:
+                # Written by an old release: only its own stream can be told.
+                mine = [stream for stream in streams if stream.node == item.node]
+            else:
+                mine = [stream for stream in streams if stream.same_program(item)]
+            done = item.app is None or any(
+                stream.same_program(item) and abs(other.set_to - item.set_to) <= SAME for stream, other in put
+            )
+            for stream in mine:
+                if stream.node in taken:
+                    continue
+                volume = await self.volume(stream.node)
+                if volume is None:  # gone meanwhile
+                    continue
+                if abs(volume - item.set_to) <= SAME:
+                    await tool("wpctl", "set-volume", str(stream.node), f"{item.before:.2f}")
                     taken.add(stream.node)
-                    # A settle, a duck and a restore may look at the same time: removed once.
-                    self._orphans = [other for other in self._orphans if other is not item]
-                    break
+                    put.append((stream, item))
+                    done = True
+                elif stream.node in item.known:
+                    # Its own stream, changed by someone else since: theirs to keep.
+                    done = done or stream.node == item.node
+                elif stream.node in self._seen:
+                    # A new stream, past the moment it is given its stored volume, at another
+                    # one: the program's stored volume is no longer the ducked one.
+                    done = True
+            if done:
+                self._drop(item)
+        self._seen = {stream.node for stream in streams}
+        return [stream for stream, _ in put]
 
     async def duck(self, level: float, spare: Collection[int] = ()) -> None:
         """Turn down the streams of other programs to `level` times their volume, but those of
         the processes in `spare` (players paused for the turn)."""
+        self._ducking = True
         streams = await self.streams()
-        if self._orphans:
+        if self._pending:
             # A program that opened its new stream since: at its own volume before this duck.
-            await self._adopt(streams, set())
+            restored = await self._resolve(streams)
             await asyncio.to_thread(self._write)
+            if restored:
+                log.info("put back %s: %s", _streams(len(restored)), _names(restored))
         if self._ducked:
             return
         for stream in streams:
@@ -385,38 +476,55 @@ class Ducker:
             if before is None or before <= 0:
                 continue
             target = round(before * level, 2)
-            code, _ = await tool("wpctl", "set-volume", str(stream.node), f"{target:.2f}")
-            if code == 0:
-                self._ducked.append(_Ducked(stream.node, before, target, stream.app, stream.binary))
-        if self._ducked:
+            item = _Ducked(stream.node, before, target, stream.app, stream.binary, self.clock())
+            # Written down first: a stop or a crash while it is set loses nothing.
+            self._ducked.append(item)
             await asyncio.to_thread(self._write)
+            code, _ = await tool("wpctl", "set-volume", str(stream.node), f"{target:.2f}")
+            if code != 0:
+                self._ducked.remove(item)
+        await asyncio.to_thread(self._write)
+        if self._ducked:
+            log.info("turned down %s: %s", _streams(len(self._ducked)), _names(self._ducked))
 
     async def restore(self) -> None:
-        ducked, self._ducked = self._ducked, []
-        if not ducked and not self._orphans:
+        """Put back what is ducked; what cannot be yet is pending, for `settle`."""
+        if not self._ducked and not self._pending:
+            self._ducking = False
             await asyncio.to_thread(self._write)
             return
         streams = await self.streams()
-        present = {stream.node: stream for stream in streams}
-        taken: set[int] = set()
-        for item in ducked:
-            stream = present.get(item.node)
-            if stream is not None and (item.app is None or stream.same_program(item)):
-                taken.add(item.node)
-                await self._put_back(item.node, item)
-            elif item.app is not None:
-                self._orphans.append(item)
-        await self._adopt(streams, taken)
+        # In one step, after the last wait before it: cancelled anywhere, nothing is lost.
+        known = frozenset(stream.node for stream in streams)
+        for item in self._ducked:
+            item.known = known
+        self._pending += self._ducked
+        self._ducked = []
+        self._ducking = False
+        restored = await self._resolve(streams)
         await asyncio.to_thread(self._write)
+        self._hurry_until = asyncio.get_running_loop().time() + SETTLE
+        line = f"put back {_streams(len(restored))}" + (f": {_names(restored)}" if restored else "")
+        if self._pending:
+            line += f"; waiting for {len(self._pending)} to come back: {_names(self._pending)}"
+        log.info("%s", line)
 
-    async def settle(self, wait: float = SETTLE, every: float = SETTLE_EVERY) -> None:
-        """Look for the new streams of programs whose ducked stream was gone, for `wait` seconds;
-        then they are forgotten."""
-        mine = list(self._orphans)  # those of a later restore are its own settle's to forget
-        waited = 0.0
-        while any(item is other for item in mine for other in self._orphans) and waited < wait:
-            await asyncio.sleep(every)
-            waited += every
-            await self._adopt(await self.streams(), set())
-        self._orphans = [item for item in self._orphans if all(item is not other for other in mine)]
-        await asyncio.to_thread(self._write)
+    async def settle(self, every: float = SETTLE_EVERY, then: float = WATCH_EVERY) -> None:
+        """Look for the new streams of programs whose ducked stream was gone, every `every`
+        seconds for SETTLE seconds after a restore, then every `then` seconds, until each is put
+        back or forgotten. Returns at once while another call looks."""
+        if self._watching:
+            return
+        self._watching = True
+        try:
+            while self._pending:
+                hurry = asyncio.get_running_loop().time() < self._hurry_until
+                await asyncio.sleep(every if hurry else then)
+                if self._ducking:
+                    continue  # a turn is on: its restore looks
+                restored = await self._resolve(await self.streams())
+                await asyncio.to_thread(self._write)
+                if restored:
+                    log.info("put back %s: %s", _streams(len(restored)), _names(restored))
+        finally:
+            self._watching = False

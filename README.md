@@ -96,11 +96,16 @@ stopped). A question asked back keeps them paused, and other sound turned down, 
 exchange is over (answered without a further question, cancelled, dismissed, or the prompt's time
 ran out). Sound that does not come from such a player is turned down instead (`ducking`, to
 `ducking_level`), and the assistant's own voice never is. PipeWire (WirePlumber) remembers a
-program's volume for its next stream, so a turned-down volume must not outlive its stream: a paused
-player's stream is not turned down, and a program that closed its turned-down stream meanwhile gets
-its volume back on the new one it opens. A crash mid-turn, or while a question waits, is no reason
-to stay paused or turned down: the next start of the assistant plays them again and puts the
-volumes back.
+program's volume for its next stream, so a turned-down volume must not outlive its turn: a paused
+player's stream is not turned down, every stream of a turned-down program that still has the
+lowered volume is put back (also one it opened during the turn), and a program that closed its
+turned-down stream meanwhile gets its volume back on the next one it opens, however much later
+(the assistant looks for it every few seconds, for up to 30 days). What was turned down is written
+to `~/.local/state/plasma-assist/ducked.json` before it is, so a crash, a stop or a restart of the
+computer mid-turn is no reason to stay turned down either: the next start of the assistant puts the
+volumes back (and plays the paused players again). A volume someone changed meanwhile is left as
+it is. The journal has one line when other sound is turned down and one when it is put back, with
+the programs' names only.
 
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you

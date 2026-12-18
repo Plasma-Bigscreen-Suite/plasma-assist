@@ -75,5 +75,10 @@ audio they read is the same audio that goes to Home Assistant, sent once.
   length and end. Nothing of that is stored, logged or shown in `plasma-assist state`.
 - **Waking from suspend.** The service listens on the system bus for logind's `PrepareForSleep`
   signal, only to look for an update when the computer wakes. It sends nothing there.
+- **Turned-down volumes.** While other sound is turned down for a turn, and until it is put back,
+  `~/.local/state/plasma-assist/ducked.json` holds, for each stream turned down, the program's
+  name and binary (`application.name`, `application.process.binary`), its PipeWire node id, its
+  volume before and after, and when. Never what it plays. The journal logs the programs' names
+  when they are turned down and put back. `uninstall.sh` removes the file.
 - **Spoken answers** are fetched from Home Assistant's text-to-speech address into a file in
   `$XDG_RUNTIME_DIR/plasma-assist/` (a folder only you can read, in memory), played and removed.

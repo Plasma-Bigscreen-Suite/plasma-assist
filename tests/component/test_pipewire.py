@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -21,12 +22,18 @@ from tests.helpers import until
 BIN = Path(__file__).parent.parent / "fixtures" / "bin"
 
 
+def record(tmp_path):
+    """Where the ducked volumes are written down: kept across a reboot."""
+    return tmp_path / "state" / "plasma-assist" / "ducked.json"
+
+
 @pytest.fixture
 def stubs(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{BIN}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("STUB_LOG", str(tmp_path / "log.jsonl"))
     monkeypatch.setenv("STUB_PW_STATE", str(tmp_path / "state.json"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"volumes": {}, "nodes": [], "sources": ["@DEFAULT_AUDIO_SOURCE@"]}))
 
@@ -247,22 +254,22 @@ async def test_capture_asks_for_low_latency(stubs):
 async def test_ducked_streams_are_recovered_after_a_crash(stubs, tmp_path):
     stubs.state(nodes=[node(41, "a"), node(42, "b")], volumes={"41": 0.5, "42": 1.0})
     await Ducker().duck(0.5)  # this service "dies" here, before it restores
-    assert (tmp_path / "plasma-assist" / "ducked.json").exists()
+    assert record(tmp_path).exists()
     stubs.state(volumes={"41": 0.25, "42": 0.8})  # b was turned up meanwhile
     await Ducker().recover()
     assert stubs.state()["volumes"] == {"41": 0.5, "42": 0.8}
     sets = [call["argv"] for call in stubs.calls("wpctl") if call["argv"][0] == "set-volume"]
     assert sets.count(["set-volume", "41", "0.50"]) == 1
-    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+    assert not record(tmp_path).exists()
     await Ducker().recover()  # nothing written down: nothing to do
 
 
 async def test_a_damaged_record_is_ignored(stubs, tmp_path):
-    record = tmp_path / "plasma-assist" / "ducked.json"
-    record.parent.mkdir(exist_ok=True)
-    record.write_text('[{"node": "x"}]')
+    written = record(tmp_path)
+    written.parent.mkdir(parents=True)
+    written.write_text('[{"node": "x"}]')
     await Ducker().recover()
-    assert not record.exists()
+    assert not written.exists()
 
 
 async def test_recover_in_the_same_run_restores_what_it_ducked(stubs):
@@ -339,7 +346,7 @@ async def test_a_duck_does_not_outlive_its_stream(stubs, tmp_path):
     assert stubs.state()["volumes"] == {"70": 0.04}
     stubs.state(nodes=[], volumes={})  # paused: the stream is gone
     await ducker.restore()
-    assert (tmp_path / "plasma-assist" / "ducked.json").exists()  # still looked for
+    assert record(tmp_path).exists()  # still looked for
 
     async def played_again():
         await asyncio.sleep(0.05)
@@ -349,21 +356,222 @@ async def test_a_duck_does_not_outlive_its_stream(stubs, tmp_path):
             volumes={"80": 0.5, "81": 0.04},
         )
 
-    await asyncio.gather(played_again(), ducker.settle(wait=2.0, every=0.02))
+    await asyncio.gather(played_again(), ducker.settle(every=0.02))
     assert stubs.state()["volumes"] == {"80": 0.5, "81": 0.2}
-    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+    assert not record(tmp_path).exists()
     await ducker.settle()  # nothing looked for: returns at once
 
 
-async def test_a_program_that_never_comes_back_is_forgotten(stubs, tmp_path):
+async def test_a_program_that_comes_back_after_the_settle_time_is_still_put_back(
+    stubs, tmp_path, monkeypatch
+):
+    """A player opens its stream again minutes later, at the volume WirePlumber stored for it: the
+    ducked one. It is put back then, however long it took."""
+    monkeypatch.setattr(pipewire, "SETTLE", 0.05)
+    stubs.state(nodes=[app_node(70, "VacuumTube", 270, "vacuumtube")], volumes={"70": 1.0})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[], volumes={})  # the stream closed during the turn
+    await ducker.restore()
+    watching = asyncio.create_task(ducker.settle(every=0.01, then=0.02))
+    await asyncio.sleep(0.2)  # well past the settle time
+    assert not watching.done()
+    assert record(tmp_path).exists()
+    stubs.state(nodes=[app_node(71, "VacuumTube", 280, "vacuumtube")], volumes={"71": 0.2})
+    await asyncio.wait_for(watching, 5)
+    assert stubs.state()["volumes"] == {"71": 1.0}
+    assert not record(tmp_path).exists()
+
+
+async def test_one_look_at_a_time(stubs, monkeypatch):
     stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.2})
     ducker = Ducker()
     await ducker.duck(0.2)
-    stubs.state(nodes=[app_node(72, "other", 9)], volumes={"72": 0.04})
+    stubs.state(nodes=[], volumes={})
     await ducker.restore()
-    await ducker.settle(wait=0.05, every=0.02)
-    assert stubs.state()["volumes"] == {"72": 0.04}
-    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+    first = asyncio.create_task(ducker.settle(every=0.01))
+    await asyncio.sleep(0.03)
+    await asyncio.wait_for(ducker.settle(every=0.01), 1)  # the first one looks: returns at once
+    assert not first.done()
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    stubs.state(nodes=[app_node(71, SENDSPIN, 270)], volumes={"71": 0.04})
+    await asyncio.wait_for(ducker.settle(every=0.01), 1)  # a cancelled look does not block the next
+    assert stubs.state()["volumes"] == {"71": 0.2}
+
+
+async def test_a_program_whose_new_streams_start_at_another_volume_is_forgotten(stubs, tmp_path):
+    """Its remembered volume is no longer the ducked one (the person set it): nothing to put back."""
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[app_node(72, "other", 9)], volumes={"72": 0.1})
+    await ducker.restore()
+    stubs.state(nodes=[app_node(72, "other", 9), app_node(71, SENDSPIN, 280)], volumes={"72": 0.1, "71": 0.7})
+    await asyncio.wait_for(ducker.settle(every=0.01), 1)
+    assert stubs.state()["volumes"] == {"72": 0.1, "71": 0.7}
+    assert not record(tmp_path).exists()
+
+
+async def test_a_stream_seen_once_at_another_volume_is_not_proof(stubs, tmp_path):
+    """A new stream may show up a moment before WirePlumber gives it its stored volume."""
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[], volumes={})
+    await ducker.restore()
+    stubs.state(nodes=[app_node(71, SENDSPIN, 280)], volumes={"71": 1.0})
+    await ducker.restore()  # a look: 71 is new, at a volume not yet its own
+    stubs.state(volumes={"71": 0.1})
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"71": 0.5}
+    assert not record(tmp_path).exists()
+
+
+async def test_a_record_too_old_is_forgotten_without_touching_anything(stubs, tmp_path):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    now = [1000.0]
+    await Ducker(clock=lambda: now[0]).duck(0.2)  # the service dies here
+    now[0] += pipewire.FORGET_AFTER + 1
+    stubs.state(nodes=[app_node(71, SENDSPIN, 280)], volumes={"71": 0.1})
+    await Ducker(clock=lambda: now[0]).recover()
+    assert stubs.state()["volumes"] == {"71": 0.1}
+    assert not record(tmp_path).exists()
+
+
+async def test_a_reboot_mid_turn_does_not_keep_a_program_turned_down(stubs, tmp_path):
+    """The record outlives a reboot (which empties XDG_RUNTIME_DIR); the program, started again
+    after the assistant, opens its stream at the ducked volume WirePlumber stored."""
+    stubs.state(nodes=[app_node(70, "VacuumTube", 270, "vacuumtube")], volumes={"70": 1.0})
+    await Ducker().duck(0.2)  # the computer restarts mid-turn
+    for leftover in (tmp_path / "plasma-assist").glob("*"):
+        leftover.unlink()
+    stubs.state(nodes=[], volumes={})
+    ducker = Ducker()
+    await ducker.recover()  # the assistant starts first
+    assert record(tmp_path).exists()
+
+    async def autostarted():
+        await asyncio.sleep(0.05)
+        stubs.state(nodes=[app_node(30, "VacuumTube", 900, "vacuumtube")], volumes={"30": 0.2})
+
+    await asyncio.gather(autostarted(), asyncio.wait_for(ducker.settle(every=0.01), 5))
+    assert stubs.state()["volumes"] == {"30": 1.0}
+    assert not record(tmp_path).exists()
+
+
+async def test_a_stop_while_restoring_loses_nothing(stubs, tmp_path):
+    """The service stops mid-turn: its putting back is cancelled half-way, then done again."""
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    looking, held = asyncio.Event(), asyncio.Event()
+    original = ducker.streams
+
+    async def slow_streams():
+        looking.set()
+        await held.wait()
+        return await original()
+
+    ducker.streams = slow_streams  # type: ignore[method-assign]
+    restoring = asyncio.create_task(ducker.restore())
+    await looking.wait()
+    restoring.cancel()
+    await asyncio.gather(restoring, return_exceptions=True)
+    ducker.streams = original  # type: ignore[method-assign]
+    assert record(tmp_path).exists()
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"70": 0.5}
+    assert not record(tmp_path).exists()
+
+
+async def test_a_duck_cancelled_after_setting_a_volume_still_knows_it(stubs, tmp_path):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    ducker = Ducker()
+    original = pipewire.tool
+
+    async def cancelled_after_setting(*argv, **kwargs):
+        result = await original(*argv, **kwargs)
+        if argv[:2] == ("wpctl", "set-volume"):
+            # Written down before the volume was set: a crash here loses nothing either.
+            assert json.loads(record(tmp_path).read_text())[0]["set_to"] == 0.1
+            raise asyncio.CancelledError
+        return result
+
+    pipewire.tool = cancelled_after_setting
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await ducker.duck(0.2)
+    finally:
+        pipewire.tool = original
+    assert stubs.state()["volumes"] == {"70": 0.1}
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"70": 0.5}
+
+
+async def test_every_stream_of_a_ducked_program_is_put_back(stubs, tmp_path):
+    """A stream the program opens during the turn starts at the ducked volume WirePlumber stored."""
+    stubs.state(nodes=[app_node(70, "stremio-tv", 270, "stremio")], volumes={"70": 1.0})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(
+        nodes=[app_node(70, "stremio-tv", 270, "stremio"), app_node(71, "stremio-tv", 270, "stremio")],
+        volumes={"70": 0.2, "71": 0.2},
+    )
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"70": 1.0, "71": 1.0}
+    assert not record(tmp_path).exists()
+
+
+async def test_two_gone_streams_of_one_program_are_put_back_once(stubs, tmp_path):
+    stubs.state(
+        nodes=[app_node(70, "stremio-tv", 270, "stremio"), app_node(71, "stremio-tv", 270, "stremio")],
+        volumes={"70": 1.0, "71": 1.0},
+    )
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[app_node(72, "stremio-tv", 270, "stremio")], volumes={"72": 0.2})
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"72": 1.0}
+    assert not record(tmp_path).exists()
+
+
+async def test_no_stream_is_put_back_by_the_watcher_while_a_turn_has_them_down(stubs, tmp_path):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 1.0})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[], volumes={})
+    await ducker.restore()
+    watching = asyncio.create_task(ducker.settle(every=0.01))
+    await ducker.duck(0.2)  # the next turn: nothing of the program to turn down
+    stubs.state(nodes=[app_node(71, SENDSPIN, 280)], volumes={"71": 0.2})  # it starts mid-turn
+    await asyncio.sleep(0.1)
+    assert stubs.state()["volumes"] == {"71": 0.2}  # down with the rest until the turn ends
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"71": 1.0}
+    await asyncio.wait_for(watching, 1)
+
+
+async def test_a_duck_and_its_putting_back_are_logged_without_titles(stubs, caplog):
+    playing = app_node(70, "VacuumTube", 270, "vacuumtube")
+    playing["props"]["media.name"] = "Some video title"
+    stubs.state(nodes=[playing, app_node(71, "stremio-tv", 280, "stremio")], volumes={"70": 1.0, "71": 1.0})
+    ducker = Ducker()
+    with caplog.at_level(logging.INFO, logger="plasma_assist.adapters.pipewire"):
+        await ducker.duck(0.2)
+        stubs.state(nodes=[playing], volumes={"70": 0.2})
+        await ducker.restore()
+        stubs.state(
+            nodes=[playing, app_node(72, "stremio-tv", 290, "stremio")], volumes={"70": 1.0, "72": 0.2}
+        )
+        await asyncio.wait_for(ducker.settle(every=0.01), 1)
+    lines = [entry.getMessage() for entry in caplog.records]
+    assert lines == [
+        "turned down 2 streams: stremio-tv, VacuumTube",
+        "put back 1 stream: VacuumTube; waiting for 1 to come back: stremio-tv",
+        "put back 1 stream: stremio-tv",
+    ]
+    assert "title" not in " ".join(lines)
 
 
 async def test_the_next_turn_puts_back_a_new_stream_before_ducking(stubs):
@@ -396,16 +604,40 @@ async def test_recover_puts_back_the_new_stream_of_a_ducked_program(stubs, tmp_p
     stubs.state(nodes=[app_node(90, SENDSPIN, 270)], volumes={"90": 0.04})
     await Ducker().recover()
     assert stubs.state()["volumes"] == {"90": 0.2}
-    assert not (tmp_path / "plasma-assist" / "ducked.json").exists()
+    assert not record(tmp_path).exists()
 
 
 async def test_an_old_record_without_programs_still_restores_its_nodes(stubs, tmp_path):
-    record = tmp_path / "plasma-assist" / "ducked.json"
-    record.parent.mkdir(exist_ok=True)
-    record.write_text(
+    """Written by an earlier release, in XDG_RUNTIME_DIR, before an update restarted the service."""
+    old = tmp_path / "plasma-assist" / "ducked.json"
+    old.parent.mkdir(exist_ok=True)
+    old.write_text(
         json.dumps([{"node": 41, "before": 0.5, "set_to": 0.25}, {"node": 9, "before": 1, "set_to": 0.5}])
     )
     stubs.state(nodes=[node(41, "a")], volumes={"41": 0.25})
     await Ducker().recover()
     assert stubs.state()["volumes"] == {"41": 0.5}
-    assert not record.exists()
+    assert not old.exists()
+    assert not record(tmp_path).exists()
+
+
+async def test_a_stream_gone_while_it_is_looked_at_stays_looked_for(stubs, tmp_path):
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    ducker = Ducker()
+    await ducker.duck(0.2)
+    stubs.state(nodes=[app_node(71, SENDSPIN, 280)], volumes={})  # listed, but gone when asked
+    await ducker.restore()
+    assert record(tmp_path).exists()
+    stubs.state(volumes={"71": 0.1})
+    await ducker.restore()
+    assert stubs.state()["volumes"] == {"71": 0.5}
+
+
+async def test_a_record_that_cannot_be_written_leaves_no_partial_file(stubs, tmp_path):
+    place = tmp_path / "records"
+    (place / "ducked.json").mkdir(parents=True)  # cannot be replaced by a file
+    stubs.state(nodes=[app_node(70, SENDSPIN, 270)], volumes={"70": 0.5})
+    with pytest.raises(OSError):
+        await Ducker(record=place / "ducked.json").duck(0.2)
+    assert [path.name for path in place.iterdir()] == ["ducked.json"]
+    assert stubs.state()["volumes"] == {"70": 0.5}  # not turned down unless written down

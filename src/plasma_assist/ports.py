@@ -91,10 +91,13 @@ class Ducker(Protocol):
     async def restore(self) -> None: ...
 
     async def settle(self) -> None:
-        """After `restore`: wait a moment for the programs whose ducked stream was gone to open a
-        new one, and put that back too."""
+        """After `restore` or `recover`: look for the programs whose ducked stream was gone until
+        they open a new one, and put that back too. Returns when none is left to look for, or at
+        once while another call looks."""
 
-    async def recover(self) -> None: ...
+    async def recover(self) -> None:
+        """Put back what an earlier run of the service, or the computer before it restarted,
+        ducked and never put back."""
 
 
 class MediaPlayers(Protocol):

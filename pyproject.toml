@@ -16,7 +16,7 @@ dependencies = ["aiohttp>=3.9,<4", "dbus-next==0.2.3"]
 wakeword = ["pymicro-wakeword>=2.5,<3"]
 # Live captions from a local streaming recogniser. The model is downloaded by `plasma-assist setup`.
 partials = ["sherpa-onnx>=2.0,<3"]
-test = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=6", "ruff==0.17.7"]
+test = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=6", "ruff==0.17.8"]
 
 [project.scripts]
 plasma-assist = "plasma_assist.cli:main"

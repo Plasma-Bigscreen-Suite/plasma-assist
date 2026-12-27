@@ -27,6 +27,7 @@ from plasma_assist.core.session import (
     reading_time,
 )
 from plasma_assist.core.settings import Settings
+from tests.fakes import World, settle
 
 
 def ask(
@@ -130,11 +131,11 @@ def test_follow_up_press_waits_reply_window(conversation_window, until):
     assert not talk.awaiting_reply
 
 
-# What a cancel ends.
+# What Back and `cancel` end.
 
 
-def test_cancel_ends_turn_wait_and_conversation():
-    """Back on the remote: `end` in a turn, and in the wait for a press."""
+def test_back_ends_turn_wait_and_conversation():
+    """`end`, in a turn and in the wait for a press."""
     speaking = Session(Settings())
     speaking.activate("remote", 0)
     speaking.update(events.RunStarted(1, "c1"), 0.1)
@@ -152,6 +153,101 @@ def test_cancel_ends_turn_wait_and_conversation():
         assert not talk.awaiting_reply and not talk.hearing
         assert talk.playback_finished(12) == []  # the voice that was stopped asks nothing back
         assert runs(talk.activate("remote", 13)) == [StartRun(2, None)]
+
+
+async def answer(w: World, *, back: bool = False) -> None:
+    """The turn in progress is answered, and its answer is being spoken."""
+    run = w.ha.runs[-1]
+    run.emit("run-start", {"conversation_id": "c1", "runner_data": {"stt_binary_handler_id": 1}})
+    run.emit("stt-end", {"stt_output": {"text": "Turn on the lamp"}})
+    response = {"speech": {"plain": {"speech": "Which one?"}}}
+    output = {"response": response, "conversation_id": "c1", "continue_conversation": back}
+    run.emit("intent-end", {"intent_output": output})
+    run.emit("tts-end", {"tts_output": {"url": "/answer.mp3"}})
+    run.emit("run-end")
+    await settle()
+
+
+async def exchange(w: World, *, back: bool = False) -> None:
+    """A turn from the button until its answer was spoken and read."""
+    await w.execute("activate", source="remote")
+    await answer(w, back=back)
+    w.player.finish()
+    await w.clock.advance(20)
+
+
+async def cancel_starting(w: World) -> None:
+    await exchange(w)
+    await w.execute("activate", source="remote")
+    assert w.state == "wake"
+
+
+async def cancel_listening(w: World) -> None:
+    await cancel_starting(w)
+    started = {"conversation_id": "c1", "runner_data": {"stt_binary_handler_id": 1}}
+    w.ha.runs[-1].emit("run-start", started)
+    await settle()
+    assert w.state == "listening"
+
+
+async def cancel_speaking(w: World) -> None:
+    await w.execute("activate", source="remote")
+    await answer(w)
+    assert w.state == "responding" and w.player.played
+
+
+async def cancel_follow_up(w: World) -> None:
+    await w.execute("activate", source="remote")
+    await answer(w, back=True)
+    w.player.finish()
+    await settle()
+    assert w.service.session.turn == 2 and w.service.session.hearing
+
+
+async def cancel_error(w: World) -> None:
+    await cancel_starting(w)
+    w.ha.runs[-1].emit("error", {"code": "intent-failed", "message": ""})
+    await settle()
+    assert w.state == "error"
+
+
+async def cancel_idle(w: World) -> None:
+    await exchange(w)
+    assert w.state == "idle" and not w.service.session.awaiting_reply
+
+
+@pytest.mark.parametrize(
+    "state",
+    [cancel_starting, cancel_listening, cancel_speaking, cancel_follow_up, cancel_error, cancel_idle],
+)
+async def test_cancel_keeps_the_conversation_and_its_window(state):
+    """The `cancel` command stops the turn only: the next one goes on where the last answer was."""
+    w = World(Settings())
+    await w.start()
+    await state(w)
+    talk = w.service.session
+    until = talk.conversation_until
+    assert (await w.execute("cancel"))["ok"]
+    assert (talk.state, talk.turn) == (IDLE, None)
+    assert (talk.conversation_id, talk.conversation_until) == ("c1", until)
+    await w.execute("activate", source="remote")
+    assert w.ha.requests[-1]["conversation_id"] == "c1"
+    await w.execute("cancel")
+    await w.clock.advance(until - w.clock.now)  # the cancels did not make it last longer
+    await w.execute("activate", source="remote")
+    assert w.ha.requests[-1]["conversation_id"] is None
+
+
+async def test_cancel_in_the_wait_for_a_press_ends_the_conversation():
+    w = World(Settings(follow_up="press"))
+    await w.start()
+    await exchange(w, back=True)
+    talk = w.service.session
+    assert talk.awaiting_reply
+    assert (await w.execute("cancel"))["result"] == {"action": "dismissed"}
+    assert (talk.awaiting_reply, talk.conversation_id, talk.conversation_until) == (False, None, 0.0)
+    await w.execute("activate", source="remote")
+    assert w.ha.requests[-1]["conversation_id"] is None
 
 
 # The answer.

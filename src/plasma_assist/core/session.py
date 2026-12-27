@@ -384,7 +384,7 @@ class Session:
             if self.state not in (LISTENING, PROCESSING, RESPONDING):
                 return []
             effects = self._end_audio(now) if self.state == LISTENING else []
-            turn.answer += update.text
+            turn.answer = (turn.answer + update.text)[: events.MAX_TEXT]
             self._enter(RESPONDING, now + self.settings.response_timeout)
             return [*effects, Say(turn.answer)]
         if isinstance(update, events.IntentDone):

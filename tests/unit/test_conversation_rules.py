@@ -253,6 +253,19 @@ async def test_cancel_in_the_wait_for_a_press_ends_the_conversation():
 # The answer.
 
 
+def test_streamed_answer_is_cut_to_4000_characters_at_every_piece():
+    talk = Session(Settings())
+    talk.activate("remote", 0)
+    talk.update(events.RunStarted(1, "c1"), 0.1)
+    talk.update(events.Transcript("Tell me everything"), 0.9)
+    assert talk.update(events.ResponseDelta("a" * 3000), 1) == [Say("a" * 3000)]
+    whole = "a" * 3000 + "b" * 1000
+    assert talk.update(events.ResponseDelta("b" * 3000), 2) == [Say(whole)]
+    assert talk.update(events.ResponseDelta("c"), 3) == [Say(whole)]
+    # An end without the text keeps what was streamed.
+    assert talk.update(events.IntentDone("", False, "c1", False), 4) == [Say(whole)]
+
+
 def test_long_answer_is_cut_to_4000_characters_and_still_spoken():
     assert events.MAX_TEXT == 4000
     talk = Session(Settings())

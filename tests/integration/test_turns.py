@@ -141,6 +141,47 @@ async def test_the_answer_waits_for_the_bridge_to_free_the_sound_output(harness)
         bridge.stop()
 
 
+async def test_cancel_during_an_unanswered_begin_is_carried_out(harness):
+    """The bridge still waits for a player to close the sound output: the person need not."""
+    from tests.fake_bridge import FakeBridge, Interruptions
+
+    url = await harness.home_assistant(vad_bytes=32000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    interruptions = Interruptions()
+    gate = interruptions.hold_begin = asyncio.Event()
+    bridge = await FakeBridge(interruptions=interruptions).start()
+    try:
+        await harness.start()
+        assert (await harness.command("activate"))[0] == 0
+        for _ in range(50):
+            if interruptions.begun:
+                break
+            await asyncio.sleep(0.05)
+        assert set(interruptions.active) == {"i1"}
+        # An answer is ready, and only its voice waits for the bridge.
+        await harness.until(lambda state: state["state"] in ("responding", "executing"), what="the answer")
+        asked = time.monotonic()
+        code, _, err = await harness.command("cancel")
+        assert (code, err) == (0, "")
+        assert time.monotonic() - asked < 3  # most of it the command's own start
+        assert (await harness.state())["state"] == "idle"
+        assert interruptions.ended == []
+        gate.set()
+        for _ in range(50):
+            if interruptions.ended:
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1)
+        assert interruptions.ended == ["i1"] and interruptions.active == {}
+        assert harness.stubs("pw-play") == []
+        assert (await harness.state())["sound"] is None
+        assert await harness.stop() == 0
+        assert interruptions.ended == ["i1"]
+    finally:
+        bridge.stop()
+
+
 async def test_wake_word_turn_with_pre_roll(harness):
     pytest.importorskip("pymicro_wakeword")
     from plasma_assist.adapters.recognisers import MicroWakeWord

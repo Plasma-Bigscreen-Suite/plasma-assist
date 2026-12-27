@@ -7,16 +7,18 @@ heard; `End` lets the bridge play them again.
 rather than made through a proxy, which binds by name alone. A bridge that does not know the
 options (`UnknownMethod`) is asked with the plain form, one that does not know `resume`
 (`InvalidArgs`) once more without it. After anything else, a timeout above all, nothing is asked a
-second time: the bridge may have begun without its answer arriving. Once that call is over, or
-LATE_TIMEOUT later, `List` says what is held in this component's name, and what nobody here knows
-about is ended.
+second time: the bridge may have begun without its answer arriving. An answer that comes late is
+given to who asked (`late`), who holds it or gives it back; `reconcile` asks `List` what is held in
+this component's name and ends what nobody here knows about. No interruption is ended twice.
 
-Nothing here raises or starts the bridge: without it on the bus there is no hold, at once."""
+`present` follows whether the bridge is on the bus (`watch`), so that nothing is asked, or waited
+for, without one. Nothing here raises or starts the bridge."""
 
 import asyncio
 import json
 import logging
-from collections.abc import Coroutine
+from collections import deque
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from dbus_next import Message, MessageFlag, MessageType
@@ -31,6 +33,9 @@ NAME = "org.bigscreen.Bridge"
 PATH = "/org/bigscreen/Bridge"
 INTERFACE = "org.bigscreen.Bridge.Interruptions"
 OWNER = "assist"
+BUS = "org.freedesktop.DBus"
+BUS_PATH = "/org/freedesktop/DBus"
+RULE = f"type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{NAME}'"
 RELEASE = '{"release_audio":true}'
 RELEASE_AND_RESUME = '{"release_audio":true,"resume":true}'
 UNKNOWN_METHOD = ErrorType.UNKNOWN_METHOD.value
@@ -42,8 +47,12 @@ ABSENT = (ErrorType.SERVICE_UNKNOWN.value, "org.freedesktop.DBus.Error.NameHasNo
 BEGIN_TIMEOUT = 4.5
 PLAIN_TIMEOUT = 1.5
 END_TIMEOUT = 5.0
-# How long an answer that did not come in time is still waited for before `List` is asked.
-LATE_TIMEOUT = 30.0
+# The interruptions ended last, by id: neither is ended again.
+REMEMBERED_ENDED = 64
+
+
+Late = Callable[[Hold], None]
+Reader = Callable[[object], Hold]
 
 
 class Failed(Exception):
@@ -66,17 +75,51 @@ class Interruptions:
         timeout: float = BEGIN_TIMEOUT,
         plain_timeout: float = PLAIN_TIMEOUT,
         end_timeout: float = END_TIMEOUT,
-        late_timeout: float = LATE_TIMEOUT,
     ) -> None:
         self.bus = bus
         self.timeout = timeout
         self.plain_timeout = plain_timeout
         self.end_timeout = end_timeout
-        self.late_timeout = late_timeout
+        self._present: bool | None = None  # None: not known yet
         self._held: set[str] = set()
+        self._ended: deque[str] = deque(maxlen=REMEMBERED_ENDED)
         # One at a time, so that `List` never shows an interruption whose id is still on its way.
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
+
+    # Whether there is a bridge.
+
+    @property
+    def present(self) -> bool:
+        return self._present is True
+
+    async def watch(self) -> None:
+        self.bus.add_message_handler(self._name_changed)
+        try:
+            await self._ask_bus("AddMatch", RULE)
+            owned = await self._ask_bus("NameHasOwner", NAME)
+        except Exception as error:  # refused, not answered, or the connection broke
+            log.warning("whether there is a bridge is not known: %s", type(error).__name__)
+            return
+        if self._present is None:  # else it changed while this was answered
+            self._present = owned
+
+    async def _ask_bus(self, member: str, argument: str) -> bool:
+        message = Message(
+            destination=BUS, path=BUS_PATH, interface=BUS, member=member, signature="s", body=[argument]
+        )
+        reply = await asyncio.wait_for(self.bus.call(message), self.plain_timeout)
+        return reply is not None and reply.body == [True]
+
+    def _name_changed(self, message: Message) -> None:
+        if (
+            message.message_type == MessageType.SIGNAL
+            and message.sender == BUS
+            and message.member == "NameOwnerChanged"
+            and message.signature == "sss"
+            and message.body[0] == NAME
+        ):
+            self._present = bool(message.body[2])
 
     # The bus.
 
@@ -114,58 +157,71 @@ class Interruptions:
 
     # Beginning.
 
-    async def _begin(self, seconds: float, *arguments: str) -> Any:
-        """`Begin`. One that is not answered in time is ended once it has begun."""
+    async def _begin(self, seconds: float, read: Reader, late: Late | None, *arguments: str) -> Hold:
+        """`Begin`, its answer read by `read`. One that is given up on is seen to when it comes."""
         call = self._keep(self._call("Begin", OWNER, *arguments))
         try:
-            return await asyncio.wait_for(asyncio.shield(call), seconds)
+            return read(await asyncio.wait_for(asyncio.shield(call), seconds))
         except TimeoutError:
-            self._keep(self._reconcile_after(call))
+            self._keep(self._see_to(call, read, late))
             raise Unanswered("Begin") from None
+        except asyncio.CancelledError:
+            self._keep(self._see_to(call, read, late))
+            raise
 
-    async def _reconcile_after(self, call: asyncio.Task[Any]) -> None:
-        await asyncio.wait([call], timeout=self.late_timeout)
-        async with self._lock:
-            await self._end_all_but(self._held)
-
-    async def _begin_with_options(self, reason: str) -> Any:
+    async def _see_to(self, call: asyncio.Task[Any], read: Reader, late: Late | None) -> None:
+        """An answer nobody waits for any more."""
         try:
-            return await self._begin(self.timeout, reason, RELEASE_AND_RESUME)
+            hold = read(await call)
+        except Failed as error:
+            log.debug("a late answer of the bridge: %s", error)
+            async with self._lock:
+                await self._end_all_but(self._held)
+            return
+        if hold.interruption_id in self._ended:
+            return  # by `reconcile`, meanwhile
+        self._held.add(hold.interruption_id)
+        if late is not None:
+            late(hold)
+        else:
+            await self.release(hold)
+
+    async def _begin_with_options(self, reason: str, late: Late | None) -> Hold:
+        try:
+            return await self._begin(self.timeout, _hold, late, reason, RELEASE_AND_RESUME)
         except Failed as error:
             if error.name != INVALID_ARGS:
                 raise
-        return await self._begin(self.timeout, reason, RELEASE)
+        return await self._begin(self.timeout, _hold, late, reason, RELEASE)
 
-    async def _take(self, reason: str) -> Hold:
+    async def _take(self, reason: str, late: Late | None) -> Hold:
         try:
-            return _hold(await self._begin_with_options(reason))
+            return await self._begin_with_options(reason, late)
         except Failed as error:
             if error.name != UNKNOWN_METHOD:
                 raise
-        interruption_id = await self._begin(self.plain_timeout, reason)
-        return Hold(_id(interruption_id), options=False, output="unknown", players=())
+        return await self._begin(self.plain_timeout, _plain_hold, late, reason)
 
     # The port.
 
-    async def take(self, reason: str) -> Hold | None:
+    async def take(self, reason: str, late: Late | None = None) -> Hold | None:
         async with self._lock:
             try:
-                hold = await self._take(reason)
+                hold = await self._take(reason, late)
             except Failed as error:
                 if error.name in ABSENT:
                     log.debug("no bridge to ask for the sound output")
                     return None
                 log.warning("the bridge did not give the sound output: %s", error)
-                if not isinstance(error, Unanswered):  # else it may still begin: ended after that
+                if not isinstance(error, Unanswered):  # else it may still begin
                     await self._end_all_but(self._held)
                 return None
             self._held.add(hold.interruption_id)
             return hold
 
     async def release(self, hold: Hold) -> None:
-        async with self._lock:
-            if hold.interruption_id not in self._held:
-                return
+        # Not in turn: it must not wait for a `Begin` on its way, and `_end` ends nothing twice.
+        if hold.interruption_id in self._held:
             self._held.discard(hold.interruption_id)
             await self._end(hold.interruption_id)
 
@@ -176,6 +232,9 @@ class Interruptions:
     # Ending.
 
     async def _end(self, interruption_id: str) -> None:
+        if interruption_id in self._ended:
+            return
+        self._ended.append(interruption_id)
         try:
             await self._within(self.end_timeout, "End", interruption_id)
         except Failed as error:
@@ -200,6 +259,10 @@ def _id(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise Failed("Begin", "answered without an id")
     return value
+
+
+def _plain_hold(answer: object) -> Hold:
+    return Hold(_id(answer), options=False, output="unknown", players=())
 
 
 def _hold(answer: object) -> Hold:

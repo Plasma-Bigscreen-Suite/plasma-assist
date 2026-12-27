@@ -134,8 +134,17 @@ class Interruptions(Protocol):
     """The bridge's interruptions: other programs' players pause and give the sound output up,
     until the hold is released. Never raises."""
 
-    async def take(self, reason: str) -> Hold | None:
-        """Ask for the sound output; None without the bridge, or when it did not answer."""
+    @property
+    def present(self) -> bool:
+        """Whether the bridge is on the bus now, as far as `watch` knows."""
+
+    async def watch(self) -> None:
+        """Start following whether the bridge is there."""
+
+    async def take(self, reason: str, late: Callable[[Hold], None] | None = None) -> Hold | None:
+        """Ask for the sound output; None without the bridge, or when it refused or did not answer
+        in time. `late` is given the hold of an answer that comes after that, to keep or to
+        release; without it that hold is released."""
 
     async def release(self, hold: Hold) -> None:
         """Give it back: the bridge plays its players again. A second time does nothing."""

@@ -237,9 +237,12 @@ class Service:
         self._tasks: set[asyncio.Task[Any]] = set()
         # Pausing, ducking and putting them back: one at a time, in order.
         self._giving_way = asyncio.Lock()
-        # The sound output held for the exchange, and whether the bridge has answered (or was not
-        # asked).
+        # The sound output held for the exchange, whether the bridge has answered (or was not
+        # asked), and the exchange that may hold it: None once it is over.
         self._hold: Hold | None = None
+        self._holding: object | None = None
+        # The bridge was asked and gave no hold: it may have begun all the same.
+        self._unanswered = False
         self._sound_answered = asyncio.Event()
         self._sound_answered.set()
         # Stopping the voice, which has to be over before the sound output is given back.
@@ -310,7 +313,9 @@ class Service:
         for problem in self.settings.problems:
             log.warning("settings: %s", problem)
         if self.sound is not None:
-            # What an earlier run held. First of all, so it can never end what a turn takes.
+            await self.sound.watch()
+            # What an earlier run held. Before any turn can ask: until `watch` is done there is no
+            # bridge to ask.
             self._spawn(self.sound.reconcile(set()))
         await self.ducker.recover()
         # A program an earlier run turned down may open its stream only later (at boot, after
@@ -347,8 +352,11 @@ class Service:
             await asyncio.gather(self._capturing, return_exceptions=True)
         await self.capture.stop()
         await self.player.stop()
-        await self.ducker.restore()
-        await self._resume()
+        self._holding = None
+        try:
+            await self.ducker.restore()
+        finally:
+            await self._resume()
         await self.overlay.stop()
         await self.window.close()
         self._threads.shutdown(wait=False, cancel_futures=True)
@@ -937,14 +945,17 @@ class Service:
             elif isinstance(effect, session.StopPlayback):
                 self._silencing = self._spawn(self.player.stop())
             elif isinstance(effect, session.Pause):
-                if self.sound is not None:
-                    self._sound_answered = asyncio.Event()
-                self._spawn(self._in_order(partial(self._pause, self._sound_answered)))
+                self._holding = exchange = object()
+                self._sound_answered = answered = asyncio.Event()
+                if self.sound is None or not (self.sound.present or self._hold):
+                    answered.set()  # nobody to wait for
+                self._spawn(self._in_order(partial(self._pause, exchange, answered)))
             elif isinstance(effect, session.Duck):
                 self._spawn(self._in_order(partial(self._duck, self.settings.ducking_level)))
             elif isinstance(effect, session.Unduck):
                 self._spawn(self._unduck())
             elif isinstance(effect, session.Resume):
+                self._holding = None
                 self._spawn(self._in_order(self._resume))
             elif isinstance(effect, session.Caption):
                 if effect.final:
@@ -962,33 +973,53 @@ class Service:
             except Exception:  # a bug: the next step (playing the players again) still happens
                 log.exception("giving way to the assistant, or back")
 
-    async def _pause(self, answered: asyncio.Event) -> None:
+    async def _pause(self, exchange: object, answered: asyncio.Event) -> None:
         # The bridge first: the players it pauses are its own to play again, so only those it does
         # not know are paused, and remembered, here.
-        if self.sound is not None:
+        if self.sound is not None and self.sound.present:
+            self._unanswered = True
             try:
-                self._hold = await self.sound.take(SOUND_REASON)
-            finally:
-                answered.set()
-            if self._hold is not None:
+                hold = await self.sound.take(SOUND_REASON, partial(self._late_hold, exchange))
+            except Exception:  # a bug: the players are paused all the same
+                log.exception("asking for the sound output")
+                hold = None
+            if hold is not None:
+                self._hold, self._unanswered = hold, False
                 self.publisher.changed()
+        answered.set()
         await self.media.pause()
+
+    def _late_hold(self, exchange: object, hold: Hold) -> None:
+        """The bridge answered after it was given up on: the exchange that asked holds the sound
+        output from now on, so nothing plays again while the assistant listens or speaks; one that
+        is over gives it back at once."""
+        if exchange is self._holding:
+            self._hold = hold
+            self.publisher.changed()
+        else:
+            assert self.sound is not None  # it gave the hold
+            self._spawn(self.sound.release(hold))
 
     async def _resume(self) -> None:
         try:
             await self.media.resume()
-        finally:
-            await self._release_sound()
+        except Exception:  # a bug: the sound output is given back all the same
+            log.exception("playing the players again")
+        await self._release_sound()
 
     async def _release_sound(self) -> None:
-        if self._hold is None:
+        if self.sound is None or not (self._hold or self._unanswered):
             return
-        assert self.sound is not None  # it gave the hold
         if self._silencing is not None:
             await asyncio.wait([self._silencing])
-        hold, self._hold = self._hold, None
-        await self.sound.release(hold)
-        self.publisher.changed()
+        # Forgotten only once it is done, so one that is interrupted by a stop is done again there.
+        if self._hold is not None:
+            await self.sound.release(self._hold)
+            self._hold = None
+            self.publisher.changed()
+        else:
+            await self.sound.reconcile(set())
+        self._unanswered = False
 
     async def _sound_ready(self) -> None:
         """Wait until the sound output is there for the voice, SOUND_WAIT at most. Without the

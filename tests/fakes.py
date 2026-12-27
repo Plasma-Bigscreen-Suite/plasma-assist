@@ -254,32 +254,57 @@ class FakeMediaPlayers:
 
 
 class FakeSound:
-    """The bridge's interruptions: `gate`, when set, holds `take` until it opens (a bridge that waits
-    for a player to close the sound output). `output` None: no bridge."""
+    """The bridge's interruptions. `present` False: no bridge. `gate`, when set, holds `take` until it
+    opens (a bridge that waits for a player to close the sound output). `output` None: refused.
+    `unanswered`: `take` gives up, and `answer` is the bridge's late answer. `end_gate` holds the
+    answer to `release`. `released` has every id that was ended, by `release` or `reconcile`."""
 
     def __init__(self, order: list[str]) -> None:
         self.order = order
+        self.present = True
+        self.watched = 0
         self.gate: asyncio.Event | None = None
+        self.end_gate: asyncio.Event | None = None
         self.output: str | None = "free"
+        self.failure: Exception | None = None
+        self.unanswered = False
+        self.answer: Any = None
         self.reasons: list[str] = []
+        self.active: list[str] = []
         self.released: list[str] = []
         self.reconciled: list[set[str]] = []
 
-    async def take(self, reason: str) -> Hold | None:
+    async def watch(self) -> None:
+        self.watched += 1
+
+    async def take(self, reason: str, late=None) -> Hold | None:
         self.reasons.append(reason)
         self.order.append("take")
+        if self.failure is not None:
+            raise self.failure
+        hold = Hold(f"i{len(self.reasons)}", options=True, output=self.output or "", players=())
+        if self.output is not None:
+            self.active.append(hold.interruption_id)
         if self.gate is not None:
             await self.gate.wait()
-        if self.output is None:
+        if self.unanswered:
+            self.answer = lambda: late(hold)
             return None
-        return Hold(f"i{len(self.reasons)}", options=True, output=self.output, players=())
+        return hold if self.output is not None else None
 
     async def release(self, hold: Hold) -> None:
-        self.released.append(hold.interruption_id)
         self.order.append("release")
+        if hold.interruption_id in self.active:
+            self.active.remove(hold.interruption_id)
+            self.released.append(hold.interruption_id)
+            if self.end_gate is not None:
+                await self.end_gate.wait()
 
     async def reconcile(self, held: set[str]) -> None:
         self.reconciled.append(set(held))
+        for interruption_id in [i for i in self.active if i not in held]:
+            self.active.remove(interruption_id)
+            self.released.append(interruption_id)
 
 
 class FakeLock:

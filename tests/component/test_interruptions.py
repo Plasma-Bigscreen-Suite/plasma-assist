@@ -113,12 +113,149 @@ async def test_late_reply_is_reconciled(fake, sound):
     assert set(fake.active) == {"other"}
 
 
-async def test_a_begin_that_is_never_answered_is_ended_all_the_same(fake, sound):
-    fake.silent_begin = True
-    sound.late_timeout = 0.2
-    assert await sound.take(REASON) is None
+async def test_a_begin_that_is_never_answered_is_ended_once_by_reconcile(fake, sound):
+    gate = fake.hold_begin = asyncio.Event()
+    late: list[Hold] = []
+    assert await sound.take(REASON, late.append) is None
+    await sound.reconcile(set())
+    assert fake.ended == ["i1"]
+    gate.set()  # answered after all: there is nothing left to hold or to end
+    await until(lambda: not sound._tasks)
+    assert fake.ended == ["i1"] and late == []
+
+
+async def test_a_late_hold_is_given_to_who_asked(fake, sound):
+    fake.hold_begin = asyncio.Event()
+    fake.released = [False]
+    late: list[Hold] = []
+    assert await sound.take(REASON, late.append) is None
+    fake.hold_begin.set()
+    await until(lambda: late)
+    assert (late[0].interruption_id, late[0].output) == ("i1", "busy")
     assert fake.ended == []
+    await sound.release(late[0])
+    assert fake.ended == ["i1"]
+
+
+async def test_a_late_answer_without_an_id_is_reconciled(fake, sound):
+    gate = fake.hold_begin = asyncio.Event()
+    fake.answer = "not json"
+    late: list[Hold] = []
+    assert await sound.take(REASON, late.append) is None
+    gate.set()
     await until(lambda: fake.ended == ["i1"])
+    assert late == []
+
+
+async def test_a_take_that_is_cancelled_does_not_lose_what_it_began(fake, sound):
+    gate = fake.hold_begin = asyncio.Event()
+    taking = asyncio.create_task(sound.take(REASON))
+    await until(lambda: fake.active)
+    taking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await taking
+    assert fake.ended == []
+    gate.set()
+    await until(lambda: fake.ended == ["i1"])
+
+
+async def test_reconcile_waits_for_a_begin_on_its_way(fake, sound):
+    """`List` shows it before its id is known here: it must not be taken for one left behind."""
+    sound.timeout = 5
+    gate = fake.hold_begin = asyncio.Event()
+    taking = asyncio.create_task(sound.take(REASON))
+    await until(lambda: fake.active)
+    held: set[str] = set()
+    reconciling = asyncio.create_task(sound.reconcile(held))
+    await asyncio.sleep(0.1)
+    assert not reconciling.done() and fake.ended == []
+    taking.add_done_callback(lambda done: held.add(done.result().interruption_id))
+    gate.set()
+    hold = await taking
+    await reconciling
+    assert hold is not None and set(fake.active) == {hold.interruption_id}
+    assert fake.ended == []
+    await sound.release(hold)
+    assert fake.ended == [hold.interruption_id]
+
+
+async def test_whether_the_bridge_is_there_is_followed(bus, sound):
+    assert not sound.present
+    await sound.watch()
+    assert not sound.present
+    first = await FakeBridge(interruptions=FakeInterruptions()).start()
+    await until(lambda: sound.present)
+    second = Interruptions(bus)
+    await second.watch()
+    assert second.present
+    first.stop()
+    await until(lambda: not sound.present and not second.present)
+
+
+async def test_a_bridge_that_starts_while_the_bus_is_asked_is_there(bus):
+    bridge = FakeBridge(interruptions=FakeInterruptions())
+
+    class Slow:
+        add_message_handler = bus.add_message_handler
+
+        async def call(self, message):
+            reply = await bus.call(message)
+            if message.member == "NameHasOwner":
+                await bridge.start()
+                await until(lambda: sound.present)
+            return reply
+
+    sound = Interruptions(Slow())  # type: ignore[arg-type]
+    await sound.watch()
+    assert sound.present
+    bridge.stop()
+
+
+async def test_what_reconcile_ended_is_not_ended_again_by_release(fake, sound):
+    hold = await sound.take(REASON)
+    assert hold is not None
+    await sound.reconcile(set())
+    await sound.release(hold)
+    assert fake.ended == ["i1"]
+
+
+async def test_a_bus_that_does_not_say_has_no_bridge():
+    class Broken:
+        def add_message_handler(self, handler):
+            pass
+
+        async def call(self, message):
+            raise OSError("closed")
+
+    sound = Interruptions(Broken())  # type: ignore[arg-type]
+    await sound.watch()
+    assert not sound.present
+
+
+async def test_a_late_reply_in_the_service_is_held_until_the_exchange_is_over(fake, bus, sound):
+    """The service with this client: a film the bridge paused late stays paused while the answer is
+    spoken, and is ended once."""
+    from tests.fakes import World
+    from tests.unit.test_service_pause import answered
+
+    w = World(sound=True)
+    w.service.sound = sound
+    gate = fake.hold_begin = asyncio.Event()
+    await w.start()
+    try:
+        await answered(w)
+        await until(lambda: "speech" in w.order)
+        assert w.service.get_state()["sound"] is None
+        gate.set()
+        await until(lambda: w.service.get_state()["sound"] == "free")
+        assert fake.ended == []
+        w.player.finish()
+        await w.clock.advance(20)
+        await until(lambda: fake.ended == ["i1"])
+    finally:
+        World.started.remove(w)
+        await w.service.stop()
+    assert fake.ended == ["i1"]
 
 
 async def test_a_late_reply_does_not_end_the_next_hold(fake, sound):

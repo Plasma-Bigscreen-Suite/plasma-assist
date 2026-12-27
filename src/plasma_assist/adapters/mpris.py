@@ -1,15 +1,18 @@
 """The media players of the session, through MPRIS on the session bus: paused while the assistant
 listens and answers, and played again afterwards.
 
-Only a player that plays and says it can pause is paused. Only what was paused here is played
-again, and only if the same program (unique bus name) still owns the player's name and it says
-Paused. A player the person started again, stopped or closed meanwhile is theirs. One that reports
-a pause as Stopped (a Sendspin player under Music Assistant) cannot be told from one the person
-stopped, so it is left alone too; the bridge, where there is one, knows it and pauses and plays it
-itself, before this looks. What was paused is also written down, so a
-service that dies mid-turn plays them again when it starts (`recover`). A player that refuses or
-does not answer is skipped, with one warning a turn; nothing here raises, and a resume always ends
-with the record cleared.
+Only a player that plays and says it can pause is paused. Only what was paused here and left
+untouched since is played again: the same program (unique bus name) still owns the player's name,
+it reports the status it reported once paused, and it has the same track. That status is Paused,
+or Stopped, because some players report a pause so (Music Assistant reports a paused Sendspin
+player as idle, and Play carries on from there). A player the person started again, stopped,
+closed or gave another track meanwhile is theirs. One whose status after the pause is not known
+(it did not say in SETTLE seconds, or an earlier release wrote the record) is played again unless
+it plays.
+
+What was paused is also written down, so a service that dies mid-turn plays them again when it
+starts (`recover`). A player that refuses or does not answer is skipped, with one warning a turn;
+nothing here raises, and a resume always ends with the record cleared.
 
 The processes of the players paused are known too (`processes`), so their streams are not ducked."""
 
@@ -18,7 +21,7 @@ import json
 import logging
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +39,14 @@ BUS_PATH = "/org/freedesktop/DBus"
 NO_OWNER = "org.freedesktop.DBus.Error.NameHasNoOwner"
 # How long one player may take to answer one call, in seconds.
 CALL_TIMEOUT = 2.0
+# How long the players paused may take, all together, to report that they no longer play, and how
+# often they are asked.
+SETTLE = 1.0
+SETTLE_EVERY = 0.05
+PAUSED = ("Paused", "Stopped")
+# What tells one track from another, the best first, and the track id that means there is none.
+TRACK = ("mpris:trackid", "xesam:url", "xesam:title")
+NO_TRACK = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
 
 
 class Failed(Exception):
@@ -48,12 +59,16 @@ class Failed(Exception):
 class _Paused:
     name: str  # org.mpris.MediaPlayer2.*
     owner: str  # the unique name of the program that owned it when it was paused
+    # What it reported once paused (one of PAUSED; None: not known), and its track then.
+    status: str | None = None
+    track: str | None = None
 
 
 class MediaPlayers:
     def __init__(self, bus: MessageBus, record: Path | None = None, timeout: float = CALL_TIMEOUT) -> None:
         self.bus = bus
         self.timeout = timeout
+        self.settle = SETTLE
         self._paused: list[_Paused] = []
         self._processes: set[int] = set()
         self._warned = False
@@ -72,7 +87,9 @@ class MediaPlayers:
     def _read(self) -> list[_Paused]:
         try:
             items = json.loads(self.record.read_text())
-            found = [_Paused(item["name"], item["owner"]) for item in items]
+            found = [
+                _Paused(item["name"], item["owner"], item.get("status"), item.get("track")) for item in items
+            ]
         except (OSError, ValueError, TypeError, KeyError):
             return []
         valid = all(
@@ -80,6 +97,8 @@ class MediaPlayers:
             and item.name.startswith(PREFIX)
             and isinstance(item.owner, str)
             and item.owner.startswith(":")
+            and item.status in (None, *PAUSED)
+            and isinstance(item.track, str | None)
             for item in found
         )
         return found if valid else []
@@ -109,6 +128,38 @@ class MediaPlayers:
     async def _property(self, owner: str, name: str) -> Any:
         (value,) = await self._call(owner, PATH, PROPERTIES, "Get", PLAYER, name)
         return value.value
+
+    async def _track(self, owner: str) -> str | None:
+        """What tells the player's track from another; None when it does not say."""
+        try:
+            metadata = await self._property(owner, "Metadata")
+        except Failed as error:
+            if error.name.startswith("org.freedesktop.DBus.Error."):
+                return None  # it has none
+            raise
+        found = [metadata[key].value for key in TRACK if key in metadata]
+        return next(
+            (value for value in found if isinstance(value, str) and value not in ("", NO_TRACK)), None
+        )
+
+    async def _settled(self, item: _Paused, until: float) -> _Paused:
+        """The player with what it reports now that it was paused, which may take a moment."""
+        while True:
+            status = await self._property(item.owner, "PlaybackStatus")
+            if status in PAUSED:
+                return replace(item, status=status, track=await self._track(item.owner))
+            if asyncio.get_running_loop().time() >= until:
+                return item
+            await asyncio.sleep(SETTLE_EVERY)
+
+    async def _untouched(self, item: _Paused) -> bool:
+        """Whether the player is as it was left here."""
+        if await self._owner(item.name) != item.owner:
+            return False
+        status = await self._property(item.owner, "PlaybackStatus")
+        if item.status is None:
+            return status != "Playing"
+        return status == item.status and await self._track(item.owner) == item.track
 
     async def _owner(self, name: str) -> str:
         (owner,) = await self._call(BUS, BUS_PATH, BUS, "GetNameOwner", name)
@@ -161,6 +212,14 @@ class MediaPlayers:
             process = await self._process(owner)
             if process is not None:
                 self._processes.add(process)
+        until = asyncio.get_running_loop().time() + self.settle
+        for index, item in enumerate(self._paused):
+            try:
+                self._paused[index] = await self._settled(item, until)
+            except Failed as error:
+                log.debug("what a paused player reports is not known: %s", error)
+        if self._paused:
+            await asyncio.to_thread(self._write)
 
     def processes(self) -> set[int]:
         return set(self._processes)
@@ -171,8 +230,7 @@ class MediaPlayers:
             # Forgotten only once handled, so a resume that is interrupted can be done again.
             item = self._paused[0]
             try:
-                same = await self._owner(item.name) == item.owner
-                if same and await self._property(item.owner, "PlaybackStatus") == "Paused":
+                if await self._untouched(item):
                     await self._call(item.owner, PATH, PLAYER, "Play")
             except Failed as error:
                 if error.name != NO_OWNER:  # closed meanwhile: nothing to play

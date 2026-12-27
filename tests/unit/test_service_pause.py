@@ -356,3 +356,25 @@ async def test_players_that_cannot_be_played_again_do_not_keep_the_hold():
     await w.execute("cancel")
     w.media.resume = working  # type: ignore[method-assign]
     assert w.sound.released == ["i1"]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_volume_is_restored_before_the_hold_ends(stop):
+    w = await with_bridge()
+    await w.execute("activate")
+    restore = w.ducker.restore
+    gate = asyncio.Event()
+
+    async def slow_restore() -> None:
+        await gate.wait()
+        await restore()
+
+    w.ducker.restore = slow_restore  # type: ignore[method-assign]
+    ending = asyncio.create_task(w.service.stop() if stop else w.execute("cancel"))
+    await settle(60)
+    assert w.sound.released == [] and "unduck" not in w.order
+    gate.set()
+    await ending
+    await settle()
+    assert w.order[-3:] == ["unduck", "resume", "release"]
+    assert w.sound.released == ["i1"]

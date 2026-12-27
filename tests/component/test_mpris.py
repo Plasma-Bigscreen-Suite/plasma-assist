@@ -5,6 +5,7 @@ import json
 import logging
 
 import pytest
+from dbus_next import Variant
 from dbus_next.aio import MessageBus
 
 from plasma_assist.adapters.mpris import MediaPlayers
@@ -51,7 +52,14 @@ async def test_only_players_that_play_and_can_pause_are_paused(buses, players, t
     assert film.called == ["Pause"] and film.status == "Paused"
     assert paused.called == stopped.called == stubborn.called == []
     record = json.loads((tmp_path / "paused.json").read_text())
-    assert record == [{"name": PREFIX + "Sendspin.tv", "owner": film_bus.unique_name}]
+    assert record == [
+        {
+            "name": PREFIX + "Sendspin.tv",
+            "owner": film_bus.unique_name,
+            "status": "Paused",
+            "track": "/track/1",
+        }
+    ]
     await players.resume()
     assert film.called == ["Pause", "Play"] and film.status == "Playing"
     assert paused.called == stopped.called == stubborn.called == []
@@ -87,16 +95,123 @@ async def test_players_changed_meanwhile_are_left_alone(buses, players):
     assert kept_bus.unique_name != replaced_bus.unique_name
 
 
-async def test_resume_skips_a_stopped_player(buses, players):
-    """Stopped is not a pause to end: the person stopped it, or it says so itself once paused."""
-    _, film = await player(buses, "Sendspin.living_room")
-    _, stopped = await player(buses, "mpv")
-    _, says_stopped = await player(buses, "vlc", stopped_when_paused=True)
+async def test_resume_plays_a_player_that_reports_stopped_for_pause(buses, players, tmp_path):
+    """Music Assistant reports a paused Sendspin player as idle: Stopped, not Paused, after Pause;
+    Play from there carries on."""
+    _, music = await player(buses, "Sendspin.living_room", stopped_when_paused=True)
     await players.pause()
-    stopped.status = "Stopped"
+    (entry,) = json.loads((tmp_path / "paused.json").read_text())
+    assert (entry["status"], entry["track"]) == ("Stopped", "/track/1")
     await players.resume()
-    assert film.called == ["Pause", "Play"]
-    assert stopped.called == says_stopped.called == ["Pause"]
+    assert music.called == ["Pause", "Play"] and music.status == "Playing"
+
+
+async def test_resume_skips_a_player_stopped_after_our_pause(buses, players):
+    _, film = await player(buses, "mpv")
+    await players.pause()
+    assert film.status == "Paused"
+    film.status = "Stopped"
+    await players.resume()
+    assert film.called == ["Pause"]
+
+
+@pytest.mark.parametrize("stopped_when_paused", [False, True])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"mpris:trackid": Variant("o", "/track/1")}, {"mpris:trackid": Variant("o", "/track/2")}),
+        # Without an id of its own a track is known by its address, and else by its title.
+        ({"xesam:url": Variant("s", "file:///a")}, {"xesam:url": Variant("s", "file:///b")}),
+        ({"xesam:title": Variant("s", "A")}, {"xesam:title": Variant("s", "B")}),
+        ({"xesam:title": Variant("s", "A")}, {}),
+    ],
+)
+async def test_resume_skips_a_changed_track(buses, players, before, after, stopped_when_paused):
+    _, music = await player(buses, "mpv", stopped_when_paused=stopped_when_paused)
+    music.metadata = before
+    await players.pause()
+    music.metadata = after
+    await players.resume()
+    assert music.called == ["Pause"]
+
+
+NO_TRACK = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [None, {}, {"mpris:trackid": Variant("o", NO_TRACK), "xesam:title": Variant("s", "A")}],
+)
+async def test_a_player_without_a_track_id_is_played_again(buses, players, metadata):
+    _, music = await player(buses, "mpv")
+    music.metadata = metadata
+    await players.pause()
+    await players.resume()
+    assert music.called == ["Pause", "Play"]
+
+
+async def test_the_status_is_read_once_the_pause_has_settled(buses, players, tmp_path):
+    _, music = await player(buses, "Sendspin.tv", stopped_when_paused=True)
+    music.pause_delay = 0.2
+    await players.pause()
+    assert json.loads((tmp_path / "paused.json").read_text())[0]["status"] == "Stopped"
+    await players.resume()
+    assert music.called == ["Pause", "Play"]
+
+
+async def test_a_pause_that_does_not_settle_in_time_is_not_a_reason_to_stay_paused(buses, players, tmp_path):
+    _, music = await player(buses, "Sendspin.tv")
+    music.pause_delay = 0.4
+    players.settle = 0.1
+    await players.pause()
+    assert json.loads((tmp_path / "paused.json").read_text())[0]["status"] is None
+    await until(lambda: music.status == "Paused")
+    await players.resume()
+    assert music.called == ["Pause", "Play"]
+
+
+async def test_a_player_that_closes_while_its_pause_settles_is_skipped(buses, players, caplog):
+    bus, music = await player(buses, "Sendspin.tv")
+    music.on_pause = lambda: asyncio.get_running_loop().call_later(0.05, bus.disconnect)
+    music.pause_delay = 5
+    await players.pause()
+    await players.resume()
+    assert music.called == ["Pause"]
+
+
+async def test_a_track_that_is_not_answered_for_is_not_a_reason_to_stay_paused(buses, tmp_path):
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, music = await player(buses, "Sendspin.tv")
+
+    class Silent:
+        unique_name = bus.unique_name
+
+        async def call(self, message):
+            if message.body[-1:] == ["Metadata"]:
+                await asyncio.Event().wait()
+            return await bus.call(message)
+
+    players = MediaPlayers(Silent(), record=tmp_path / "paused.json", timeout=0.2)  # type: ignore[arg-type]
+    await players.pause()
+    assert json.loads((tmp_path / "paused.json").read_text())[0]["status"] is None
+    await players.resume()
+    assert music.called == ["Pause", "Play"]
+
+
+async def test_old_paused_file_is_still_honoured(buses, players, tmp_path):
+    """Written by an earlier release, which kept no status and no track: whatever does not play is
+    played again, so an update in the middle of a turn leaves no music behind."""
+    entries, stand_ins = [], []
+    for suffix, status in (("a", "Paused"), ("b", "Stopped"), ("c", "Playing")):
+        bus, stand_in = await player(buses, suffix, status=status)
+        entries.append({"name": PREFIX + suffix, "owner": bus.unique_name})
+        stand_ins.append(stand_in)
+    record = tmp_path / "paused.json"
+    record.write_text(json.dumps(entries))
+    await players.recover()
+    assert [stand_in.called for stand_in in stand_ins] == [["Play"], ["Play"], []]
+    assert not record.exists()
 
 
 async def test_resume_skips_a_player_the_bridge_holds(buses, players, tmp_path):
@@ -110,10 +225,11 @@ async def test_resume_skips_a_player_the_bridge_holds(buses, players, tmp_path):
     assert music.called == ["Pause", "Play"]
 
 
-async def test_recover_skips_a_stopped_player(buses, players, tmp_path):
+async def test_recover_skips_a_player_stopped_after_our_pause(buses, players, tmp_path):
     bus, film = await player(buses, "mpv", status="Stopped")
     record = tmp_path / "paused.json"
-    record.write_text(json.dumps([{"name": PREFIX + "mpv", "owner": bus.unique_name}]))
+    entry = {"name": PREFIX + "mpv", "owner": bus.unique_name, "status": "Paused", "track": "/track/1"}
+    record.write_text(json.dumps([entry]))
     await players.recover()
     assert film.called == []
     assert not record.exists()
@@ -233,6 +349,8 @@ async def test_a_player_paused_is_written_down_before_the_next_one_is_asked(buse
         '[{"name": "org.example.Other", "owner": ":1.5"}]',
         '[{"name": "org.mpris.MediaPlayer2.mpv", "owner": "mpv"}]',
         '[{"name": "org.mpris.MediaPlayer2.mpv"}]',
+        '[{"name": "org.mpris.MediaPlayer2.mpv", "owner": ":1.5", "status": 3}]',
+        '[{"name": "org.mpris.MediaPlayer2.mpv", "owner": ":1.5", "status": "Paused", "track": 3}]',
         "[3]",
     ],
 )

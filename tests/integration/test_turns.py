@@ -297,18 +297,18 @@ async def test_a_second_service_is_refused(harness):
 
 
 async def test_a_turn_that_fails_plays_the_paused_player_again(harness):
-    """The run fails; the turn ends after its error shows."""
+    """Sendspin reports Stopped once paused; the run fails; the turn ends after its error shows."""
     from tests.fake_mpris import serve
 
     url = await harness.home_assistant(error="stt-no-text-recognized")
     harness.credentials(url)
-    music_bus, music = await serve("Sendspin.instance270")
+    music_bus, music = await serve("Sendspin.instance270", stopped_when_paused=True)
     try:
         await harness.start()
         code, _, _ = await harness.command("activate")
         assert code == 0
         await harness.until(lambda state: state["state"] == "error", what="the error")
-        assert music.called == ["Pause"] and music.status == "Paused"
+        assert music.called == ["Pause"] and music.status == "Stopped"
         state = await harness.until(lambda state: state["state"] == "idle", what="idle")
         assert state["last_outcome"] == "error"
         for _ in range(50):
@@ -350,7 +350,7 @@ async def test_a_player_that_closes_its_stream_gets_its_own_volume_back(harness)
     stream(70, 0.2)
     url = await harness.home_assistant(error="stt-no-text-recognized")
     harness.credentials(url)
-    music_bus, music = await serve("Sendspin.instance270")
+    music_bus, music = await serve("Sendspin.instance270", stopped_when_paused=True)
     remembered: list[float] = []
 
     def closed() -> None:

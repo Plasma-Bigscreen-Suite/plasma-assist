@@ -82,7 +82,8 @@ class Player(Protocol):
     async def play(self, audio: bytes) -> None:
         """Play the audio and return when it is done or stopped."""
 
-    async def stop(self) -> None: ...
+    async def stop(self) -> None:
+        """Silence; returns once nothing plays, also when the audio was only about to start."""
 
 
 class Ducker(Protocol):
@@ -112,8 +113,8 @@ class MediaPlayers(Protocol):
         """The process ids of the players it paused."""
 
     async def resume(self) -> None:
-        """Play again the players it paused that are still paused, if the same program still
-        owns them."""
+        """Play again the players it paused that were left as they were: the same program, still
+        paused, on the same track."""
 
     async def recover(self) -> None:
         """Play again what an earlier run of the service paused and never played again."""

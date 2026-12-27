@@ -2,6 +2,7 @@
 use fakes (tests/fakes.py) or the real adapters against fake peers."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .core import events
@@ -116,6 +117,30 @@ class MediaPlayers(Protocol):
 
     async def recover(self) -> None:
         """Play again what an earlier run of the service paused and never played again."""
+
+
+@dataclass(frozen=True)
+class Hold:
+    """The sound output, held through the bridge until it is released."""
+
+    interruption_id: str
+    options: bool  # False: a bridge that only pauses, and cannot say what became of the output
+    output: str  # "free", "busy" (a player still has it) or "unknown"
+    players: tuple[dict[str, Any], ...]  # what the bridge said of each player
+
+
+class Interruptions(Protocol):
+    """The bridge's interruptions: other programs' players pause and give the sound output up,
+    until the hold is released. Never raises."""
+
+    async def take(self, reason: str) -> Hold | None:
+        """Ask for the sound output; None without the bridge, or when it did not answer."""
+
+    async def release(self, hold: Hold) -> None:
+        """Give it back: the bridge plays its players again. A second time does nothing."""
+
+    async def reconcile(self, held: set[str]) -> None:
+        """End what the bridge holds in the assistant's name and is not in `held`."""
 
 
 class WakeWord(Protocol):

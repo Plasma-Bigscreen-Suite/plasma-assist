@@ -1,0 +1,262 @@
+"""The bridge's interruptions against a fake bridge on the private session bus."""
+
+import asyncio
+import json
+import logging
+import time
+
+import pytest
+from dbus_next.aio import MessageBus
+from dbus_next.constants import ErrorType
+
+from plasma_assist.adapters import interruptions as adapter
+from plasma_assist.adapters.interruptions import Hold, Interruptions
+from tests.fake_bridge import FakeBridge
+from tests.fake_bridge import Interruptions as FakeInterruptions
+from tests.helpers import until
+
+FULL = '{"release_audio":true,"resume":true}'
+RELEASE = '{"release_audio":true}'
+REASON = "assist_speech"
+
+
+@pytest.fixture
+async def bus():
+    connection = await MessageBus().connect()
+    yield connection
+    connection.disconnect()
+
+
+@pytest.fixture
+async def fake():
+    bridge = await FakeBridge(interruptions=FakeInterruptions()).start()
+    yield bridge.interruptions
+    bridge.stop()
+
+
+@pytest.fixture
+def sound(bus):
+    return Interruptions(bus, timeout=0.3, plain_timeout=0.3, end_timeout=0.3)
+
+
+def test_the_deadlines():
+    """The bridge answers within 3 s with options and 1 s without: nobody gives up sooner."""
+    assert (adapter.BEGIN_TIMEOUT, adapter.PLAIN_TIMEOUT, adapter.END_TIMEOUT) == (4.5, 1.5, 5.0)
+
+
+@pytest.mark.parametrize(
+    ("released", "output"),
+    [
+        ([], "free"),
+        ([True, True], "free"),
+        ([True, None], "unknown"),
+        ([None, False, True], "busy"),
+    ],
+)
+async def test_take_parses_players_and_output(fake, sound, released, output):
+    fake.released = released
+    hold = await sound.take(REASON)
+    assert hold == Hold(
+        interruption_id="i1",
+        options=True,
+        output=output,
+        players=tuple(
+            {"player": f"p{number}", "app": "stremio", "released": value}
+            for number, value in enumerate(released, 1)
+        ),
+    )
+    assert fake.begun == [("assist", REASON, FULL)]
+
+
+async def test_unknown_method_falls_back_to_plain_begin(fake, sound):
+    fake.no_options = True
+    hold = await sound.take(REASON)
+    assert hold == Hold("i1", options=False, output="unknown", players=())
+    assert fake.begun == [("assist", REASON, None)]
+    await sound.release(hold)
+    assert fake.ended == ["i1"] and fake.active == {}
+
+
+async def test_invalid_args_retries_without_resume_once(fake, sound):
+    fake.no_resume = True
+    hold = await sound.take(REASON)
+    assert hold is not None and hold.options and hold.output == "free"
+    assert [options for _, _, options in fake.begun] == [FULL, RELEASE]
+    fake.begun.clear()
+    fake.refuse = ErrorType.INVALID_ARGS.value
+    assert await sound.take(REASON) is None
+    assert [options for _, _, options in fake.begun] == [FULL, RELEASE]
+
+
+async def test_timeout_sends_no_second_begin(fake, sound):
+    fake.silent_begin = True
+    assert await sound.take(REASON) is None
+    await asyncio.sleep(0.1)
+    assert [options for _, _, options in fake.begun] == [FULL]
+
+
+async def test_a_plain_begin_that_is_not_answered_is_not_asked_again(fake, sound):
+    fake.no_options = fake.silent_begin = True
+    assert await sound.take(REASON) is None
+    assert [options for _, _, options in fake.begun] == [None]
+
+
+async def test_late_reply_is_reconciled(fake, sound):
+    """Given up on, then begun after all: ended as soon as the bridge answers, without a hold of
+    another component being touched."""
+    fake.active["other"] = ("glance", "glance_fullscreen")
+    fake.hold_begin = asyncio.Event()
+    assert await sound.take(REASON) is None
+    assert set(fake.active) == {"other", "i1"} and fake.ended == []
+    fake.hold_begin.set()
+    await until(lambda: fake.ended == ["i1"])
+    assert set(fake.active) == {"other"}
+
+
+async def test_a_begin_that_is_never_answered_is_ended_all_the_same(fake, sound):
+    fake.silent_begin = True
+    sound.late_timeout = 0.2
+    assert await sound.take(REASON) is None
+    assert fake.ended == []
+    await until(lambda: fake.ended == ["i1"])
+
+
+async def test_a_late_reply_does_not_end_the_next_hold(fake, sound):
+    gate = fake.hold_begin = asyncio.Event()
+    assert await sound.take(REASON) is None
+    fake.hold_begin = None
+    hold = await sound.take(REASON)
+    assert hold is not None and hold.interruption_id == "i2"
+    gate.set()
+    await until(lambda: fake.ended == ["i1"])
+    assert set(fake.active) == {"i2"}
+
+
+async def test_reconcile_ends_what_is_ours_and_not_held(fake, sound):
+    fake.active.update({"old": ("assist", REASON), "kept": ("assist", REASON), "cast": ("cast", "cast")})
+    await sound.reconcile({"kept"})
+    assert fake.ended == ["old"]
+    assert set(fake.active) == {"kept", "cast"}
+
+
+@pytest.mark.parametrize(
+    "listing", ["not json", "{}", '[3, {"owner": "assist"}, {"owner": "assist", "id": 5}]']
+)
+async def test_a_list_of_another_shape_ends_nothing(fake, sound, listing):
+    fake.listing = listing
+    await sound.reconcile(set())
+    assert fake.ended == []
+
+
+async def test_bridge_absent_returns_none_quickly(bus, caplog):
+    sound = Interruptions(bus)
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger=adapter.log.name):
+        assert await sound.take(REASON) is None
+        await sound.reconcile(set())
+        await sound.release(Hold("i1", options=True, output="free", players=()))
+    assert time.monotonic() - started < 1
+    assert caplog.records == []  # most televisions without a bridge: nothing to say every turn
+
+
+async def test_the_bridge_is_never_started(bus):
+    """Every call says so: a bus that could start the bridge must not."""
+    from dbus_next import Message, MessageFlag
+
+    sent: list[Message] = []
+
+    class Watched:
+        async def call(self, message):
+            sent.append(message)
+            return await bus.call(message)
+
+    sound = Interruptions(Watched())  # type: ignore[arg-type]
+    assert await sound.take(REASON) is None
+    await sound.reconcile(set())
+    assert [message.member for message in sent] == ["Begin", "List"]
+    assert all(message.flags & MessageFlag.NO_AUTOSTART for message in sent)
+
+
+async def test_a_bridge_without_interruptions_holds_nothing(bus, sound):
+    bridge = await FakeBridge().start()
+    try:
+        assert await sound.take(REASON) is None
+    finally:
+        bridge.stop()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["not json", "[]", "{}", '{"interruption_id": ""}', '{"interruption_id": 5, "players": []}'],
+)
+async def test_an_answer_without_an_id_is_reconciled(fake, sound, answer):
+    fake.answer = answer
+    assert await sound.take(REASON) is None
+    await until(lambda: fake.ended == ["i1"])
+
+
+@pytest.mark.parametrize("players", [None, "x", [3]])
+async def test_players_of_another_shape_are_not_known_to_be_free(fake, sound, players):
+    fake.answer = json.dumps({"interruption_id": "i1", "players": players})
+    assert await sound.take(REASON) == Hold("i1", options=True, output="unknown", players=())
+
+
+async def test_bridge_restart_forgets_the_hold(bus, sound):
+    first = await FakeBridge(interruptions=FakeInterruptions()).start()
+    hold = await sound.take(REASON)
+    assert hold is not None
+    first.stop()
+    again = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        await sound.release(hold)
+        assert again.interruptions.ended == ["i1"]  # unknown there: does nothing
+        assert await sound.take(REASON) is not None
+    finally:
+        again.stop()
+
+
+async def test_release_ends_exactly_once(fake, sound):
+    hold = await sound.take(REASON)
+    assert hold is not None
+    await asyncio.gather(sound.release(hold), sound.release(hold))
+    await sound.release(hold)
+    assert fake.ended == ["i1"]
+
+
+async def test_an_end_that_is_refused_is_logged_and_not_raised(fake, sound, caplog):
+    hold = await sound.take(REASON)
+    assert hold is not None
+    fake.refuse_end = True
+    with caplog.at_level(logging.WARNING, logger=adapter.log.name):
+        await sound.release(hold)
+    assert fake.ended == ["i1"]
+    assert "End" in caplog.text
+
+
+async def test_a_list_and_an_end_that_are_not_answered_are_given_up_on(bus, caplog):
+    class Silent:
+        async def call(self, message):
+            if message.member == "Begin":
+                return await bus.call(message)
+            await asyncio.Event().wait()
+
+    bridge = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        sound = Interruptions(Silent(), plain_timeout=0.1, end_timeout=0.1)  # type: ignore[arg-type]
+        hold = await sound.take(REASON)
+        assert hold is not None
+        await sound.reconcile(set())
+        await sound.release(hold)
+        assert "End: not answered" in caplog.text
+    finally:
+        bridge.stop()
+
+
+async def test_a_broken_connection_holds_nothing_and_raises_nothing():
+    class Broken:
+        async def call(self, message):
+            raise OSError("closed")
+
+    sound = Interruptions(Broken())  # type: ignore[arg-type]
+    assert await sound.take(REASON) is None
+    await sound.reconcile(set())

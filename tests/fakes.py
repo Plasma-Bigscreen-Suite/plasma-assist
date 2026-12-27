@@ -272,6 +272,7 @@ class FakeSound:
         self.failure: Exception | None = None
         self.unanswered = False
         self.unanswered_ids: set[str] = set()
+        self.list_fails = False  # `reconcile` learns nothing, and is still to be done
         self.answer: Any = None
         self.reasons: list[str] = []
         self.active: list[str] = []
@@ -326,6 +327,9 @@ class FakeSound:
 
     async def reconcile(self, held: set[str]) -> None:
         self.reconciled.append(set(held))
+        if self.list_fails:
+            self.unanswered_ids.add("List")
+            return
         for interruption_id in [i for i in self.active if i not in held | self.held]:
             self.active.remove(interruption_id)
             self.released.append(interruption_id)

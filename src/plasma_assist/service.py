@@ -121,6 +121,8 @@ PREPARE_HOLD = 3.0
 SOUND_REASON = "assist_speech"
 # A spoken answer waits this long for the sound output, and is then tried without it.
 SOUND_WAIT = 4.5
+# After `List` failed, the bridge is asked once more what it holds after this long.
+LIST_RETRY = 30.0
 # Bus connections that went away lately: a held turn asked for by one of them finishes at once.
 REMEMBERED_GONE = 64
 
@@ -248,6 +250,8 @@ class Service:
         # Holds that came late and have no exchange yet: the one in progress takes one over, or they
         # are given back.
         self._overdue: list[Hold] = []
+        # The bridge is to be asked again what it holds, after it could not say.
+        self._listing: asyncio.Future[Any] | None = None
         # Stopping the voice, which has to be over before the sound output is given back.
         self._silencing: asyncio.Future[Any] | None = None
         self._timer: asyncio.Task[None] | None = None
@@ -361,6 +365,8 @@ class Service:
             # In order: a hold that comes late now is seen to before or after, never in between.
             await self._in_order(self._resume)
             await self._in_order(self._release_overdue)
+            if self._listing is not None:
+                self._listing.cancel()
         await self.overlay.stop()
         await self.window.close()
         self._threads.shutdown(wait=False, cancel_futures=True)
@@ -1040,10 +1046,35 @@ class Service:
         await self._release_sound()
 
     async def _reconcile_sound(self) -> None:
-        """At the start. A turn that has asked already, without an answer, does it when it is over."""
+        """At the start. A turn that has asked already, without a clear answer, does it when it is
+        over."""
         assert self.sound is not None
-        if not self._unanswered:
-            await self.sound.reconcile(set())
+        if not self.sound.unclear:
+            await self._list()
+
+    async def _list(self) -> None:
+        """End what the bridge holds for the assistant and nobody here knows of. If it could not say
+        (`List` failed), it is asked again later."""
+        assert self.sound is not None
+        await self.sound.reconcile(set())
+        if self.sound.unclear:
+            if self._listing is not None:
+                self._listing.cancel()
+            self._listing = self._spawn(self._list_again())
+
+    async def _list_again(self) -> None:
+        """Once, LIST_RETRY later, and never during an exchange: what is ended may be what keeps a
+        film paused. One that asked for the sound output does it at its end (`_release_sound`), any
+        other is waited for."""
+        assert self.sound is not None
+        while True:
+            await self.sleep(LIST_RETRY)
+            async with self._giving_way:
+                if not self.sound.unclear:
+                    return  # done meanwhile
+                if self.session.state == session.IDLE and not self.session.awaiting_reply:
+                    await self.sound.reconcile(set())
+                    return
 
     async def _release_sound(self) -> None:
         if self.sound is None or not (self._hold or self.sound.unclear):
@@ -1056,7 +1087,7 @@ class Service:
             self._hold = None
             self.publisher.changed()
         if self.sound.unclear:  # also with a hold taken over from an earlier exchange
-            await self.sound.reconcile(set())
+            await self._list()
         self._unanswered = False
 
     async def _release_overdue(self) -> None:

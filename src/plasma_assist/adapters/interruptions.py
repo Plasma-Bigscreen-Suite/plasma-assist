@@ -146,7 +146,9 @@ class Interruptions:
             and message.body[0] == NAME
         ):
             self._present = bool(message.body[2])
-            self._ended.clear()  # another bridge, or none: it knows nothing of the last one's
+            # Another bridge, or none: it knows nothing of the last one's, and may use its ids again.
+            self._held.clear()
+            self._ended.clear()
             self._followed = True
 
     @property
@@ -268,6 +270,8 @@ class Interruptions:
                 else:
                     log.warning("the bridge did not give the sound output: %s", error)
                 return None
+            # Given out again by a bridge that restarted unseen (the bus does not always tell).
+            self._ended.discard(hold.interruption_id)
             self._held.add(hold.interruption_id)
             return hold
 

@@ -449,17 +449,26 @@ async def test_a_late_reply_in_the_service_is_held_until_the_exchange_is_over(fa
     assert fake.ended == ["i1"]
 
 
-async def test_an_unclear_error_in_the_service_is_reconciled_when_the_exchange_is_over(fake, bus, sound):
+@pytest.mark.parametrize("late", [False, True])
+async def test_an_unclear_error_in_the_service_is_reconciled_when_the_exchange_is_over(
+    fake, bus, sound, late
+):
+    """Also one that comes after `Begin` was given up on, as D-Bus's own does after a while."""
     from tests.fakes import World
 
     w = World(sound=True)
     w.service.sound = sound
     fake.fail_begun = ErrorType.NO_REPLY.value
+    gate = fake.hold_begin = asyncio.Event() if late else None
     await w.start()
     try:
         await until(lambda: fake.lists == 1)  # the one at the start
         await w.execute("activate", source="remote")
         await until(lambda: "duck" in w.order)
+        if gate is not None:
+            assert sound._tasks  # still on its way
+            gate.set()
+        await until(lambda: not sound._tasks)
         await asyncio.sleep(0.1)
         assert w.service.get_state()["sound"] is None
         assert (fake.lists, fake.ended) == (1, [])
@@ -566,6 +575,40 @@ async def test_bridge_restart_forgets_the_hold(bus, sound):
         assert await sound.take(REASON) is not None
     finally:
         again.stop()
+
+
+async def test_a_hold_of_a_bridge_that_went_is_not_ended_at_the_next_one(bus, sound):
+    """Its id may be another interruption's there."""
+    await sound.watch()
+    first = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        await until(lambda: sound._present is True)
+        hold = await sound.take(REASON)
+        assert hold is not None
+    finally:
+        first.stop()
+    await until(lambda: not sound.present)
+    again = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        await until(lambda: sound.present)
+        again.interruptions.active[hold.interruption_id] = ("cast", "cast")
+        await sound.release(hold)
+        assert again.interruptions.ended == []
+    finally:
+        again.stop()
+
+
+async def test_an_id_given_out_again_can_be_ended_again(sound):
+    """By a bridge that restarted while the bus does not tell (`watch` failed, or was not called)."""
+    for _ in range(2):
+        bridge = await FakeBridge(interruptions=FakeInterruptions()).start()
+        try:
+            hold = await sound.take(REASON)
+            assert hold is not None and hold.interruption_id == "i1"
+            await sound.release(hold)
+            assert bridge.interruptions.ended == ["i1"]
+        finally:
+            bridge.stop()
 
 
 async def test_release_ends_exactly_once(fake, sound):

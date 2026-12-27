@@ -7,7 +7,7 @@ import pytest
 
 from plasma_assist.core.session import ERROR_HOLD, reading_time
 from plasma_assist.core.settings import Settings
-from plasma_assist.service import SOUND_WAIT
+from plasma_assist.service import LIST_RETRY, SOUND_WAIT
 from tests.fakes import World, settle
 
 STARTED = {"conversation_id": "c1", "runner_data": {"stt_binary_handler_id": 1}}
@@ -761,6 +761,126 @@ async def test_the_reconcile_at_the_start_leaves_a_turn_without_an_answer_alone(
     await w.execute("cancel")
     await settle(60)
     assert w.sound.ended() == ["i1"]
+
+
+async def test_a_refused_turn_does_not_keep_the_reconcile_at_the_start_from_being_done():
+    """A turn that began before it and got a definite answer has nothing to reconcile itself."""
+    w = World(sound=True)
+    w.sound.output = None
+    w.sound.active.append("left")
+    watch = w.sound.watch
+
+    async def slow_watch() -> None:
+        await watch()
+        assert (await w.execute("activate"))["ok"]
+        await settle()
+        assert w.sound.reasons == ["assist_speech"]
+
+    w.sound.watch = slow_watch  # type: ignore[method-assign]
+    await w.start()
+    await settle(60)
+    assert w.sound.ended() == ["left"]
+
+
+async def unlisted(w: World) -> None:
+    """An exchange without a clear answer is over, and `List` failed."""
+    w.sound.unanswered = w.sound.list_fails = True
+    await w.execute("activate")
+    await w.execute("cancel")
+    await settle(60)
+    assert len(w.sound.reconciled) == 2 and w.sound.ended() == []
+    w.sound.unanswered = False
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_list_that_failed_is_tried_again_once_after_30_s(fails):
+    assert LIST_RETRY == 30
+    w = await with_bridge()
+    await unlisted(w)
+    w.sound.list_fails = fails
+    await w.clock.advance(LIST_RETRY - 0.1)
+    assert len(w.sound.reconciled) == 2
+    await w.clock.advance(0.2)
+    assert len(w.sound.reconciled) == 3
+    assert w.sound.ended() == ([] if fails else ["i1"])
+    await w.clock.advance(LIST_RETRY * 4)
+    assert len(w.sound.reconciled) == 3  # once
+    assert w.clock.sleeping == []
+
+
+async def test_a_list_that_failed_at_the_start_is_tried_again_too():
+    w = World(sound=True)
+    w.sound.active.append("left")
+    w.sound.list_fails = True
+    await w.start()
+    await settle()
+    assert w.sound.ended() == []
+    w.sound.list_fails = False
+    await w.clock.advance(LIST_RETRY)
+    assert w.sound.ended() == ["left"]
+
+
+async def test_a_list_is_not_tried_again_while_an_exchange_is_active():
+    """Neither when it takes the sound output nor after 30 s: only when it ends."""
+    w = await with_bridge(Settings(listen_timeout=60))
+    await unlisted(w)
+    w.sound.list_fails = False
+    await w.clock.advance(LIST_RETRY - 5)
+    await w.execute("activate")
+    w.ha.runs[-1].emit("run-start", STARTED)
+    await settle()
+    await w.clock.advance(10)
+    assert w.state == "listening"
+    assert len(w.sound.reconciled) == 2 and w.sound.ended() == []
+    await w.execute("cancel")
+    await settle(60)
+    assert len(w.sound.reconciled) == 3 and w.sound.ended() == ["i2", "i1"]
+    await w.clock.advance(LIST_RETRY * 4)
+    assert len(w.sound.reconciled) == 3
+
+
+async def test_a_list_waits_for_an_exchange_that_does_not_ask_for_the_sound_output():
+    """Nothing is given back at its end, so it is tried again after it."""
+    w = await with_bridge(Settings(listen_timeout=60))
+    await unlisted(w)
+    w.sound.list_fails = False
+    await w.service.configure({"pause_playback": False})
+    await w.clock.advance(LIST_RETRY - 5)
+    await w.execute("activate")
+    w.ha.runs[-1].emit("run-start", STARTED)
+    await settle()
+    await w.clock.advance(10)
+    assert w.state == "listening"
+    assert len(w.sound.reconciled) == 2
+    await w.execute("cancel")
+    await w.clock.advance(LIST_RETRY)
+    assert len(w.sound.reconciled) == 3 and w.sound.ended() == ["i1"]
+
+
+async def test_a_list_that_fails_again_after_the_next_exchange_is_tried_again_30_s_after_that():
+    w = await with_bridge()
+    await unlisted(w)
+    await w.clock.advance(20)
+    await w.execute("activate")
+    await w.execute("cancel")
+    await settle(60)
+    assert len(w.sound.reconciled) == 3
+    w.sound.list_fails = False
+    await w.clock.advance(LIST_RETRY - 1)
+    assert len(w.sound.reconciled) == 3
+    await w.clock.advance(1)
+    assert len(w.sound.reconciled) == 4 and w.sound.ended() == ["i2", "i1"]
+
+
+async def test_nothing_is_tried_again_after_a_stop():
+    w = await with_bridge()
+    await unlisted(w)
+    await w.service.stop()
+    await settle()
+    asked = len(w.sound.reconciled)
+    w.sound.list_fails = False
+    await w.clock.advance(LIST_RETRY * 2)
+    assert len(w.sound.reconciled) == asked and w.sound.ended() == []
 
 
 async def test_a_begin_that_is_never_answered_is_reconciled_when_the_exchange_is_over():

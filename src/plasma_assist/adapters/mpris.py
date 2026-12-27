@@ -8,7 +8,7 @@ or Stopped, because some players report a pause so (Music Assistant reports a pa
 player as idle, and Play carries on from there). A player the person started again, stopped,
 closed or gave another track meanwhile is theirs. One whose status after the pause is not known
 (it did not say in SETTLE seconds, or an earlier release wrote the record) is played again unless
-it plays.
+it plays; a track that is not known is not compared.
 
 What was paused is also written down, so a service that dies mid-turn plays them again when it
 starts (`recover`). A player that refuses or does not answer is skipped, with one warning a turn;
@@ -17,6 +17,7 @@ nothing here raises, and a resume always ends with the record cleared.
 The processes of the players paused are known too (`processes`), so their streams are not ducked."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -59,7 +60,8 @@ class Failed(Exception):
 class _Paused:
     name: str  # org.mpris.MediaPlayer2.*
     owner: str  # the unique name of the program that owned it when it was paused
-    # What it reported once paused (one of PAUSED; None: not known), and its track then.
+    # What it reported once paused (one of PAUSED), and a digest of what told its track from
+    # another then (what was playing is not written down); None: not known.
     status: str | None = None
     track: str | None = None
 
@@ -130,36 +132,42 @@ class MediaPlayers:
         return value.value
 
     async def _track(self, owner: str) -> str | None:
-        """What tells the player's track from another; None when it does not say."""
+        """A digest of what tells the player's track from another; None when it is not known."""
         try:
             metadata = await self._property(owner, "Metadata")
-        except Failed as error:
-            if error.name.startswith("org.freedesktop.DBus.Error."):
-                return None  # it has none
-            raise
-        found = [metadata[key].value for key in TRACK if key in metadata]
-        return next(
-            (value for value in found if isinstance(value, str) and value not in ("", NO_TRACK)), None
-        )
+            found = [metadata[key].value for key in TRACK if key in metadata]
+        except Exception as error:  # refused, not answered, or not metadata at all
+            log.debug("the track of %s is not known: %s", owner, type(error).__name__)
+            return None
+        usable = (value for value in found if isinstance(value, str) and value not in ("", NO_TRACK))
+        return hashlib.sha256(next(usable, "").encode()).hexdigest()
 
-    async def _settled(self, item: _Paused, until: float) -> _Paused:
-        """The player with what it reports now that it was paused, which may take a moment."""
-        while True:
-            status = await self._property(item.owner, "PlaybackStatus")
-            if status in PAUSED:
-                return replace(item, status=status, track=await self._track(item.owner))
-            if asyncio.get_running_loop().time() >= until:
-                return item
-            await asyncio.sleep(SETTLE_EVERY)
+    async def _settle(self, index: int) -> None:
+        """Note what a player reports now that it was paused, which may take a moment."""
+        item = self._paused[index]
+        try:
+            while True:
+                status = await self._property(item.owner, "PlaybackStatus")
+                if status in PAUSED:
+                    break
+                await asyncio.sleep(SETTLE_EVERY)
+        except Exception as error:  # refused, not answered, or an odd answer
+            log.debug("what %s reports once paused is not known: %s", item.name, type(error).__name__)
+            return
+        # At once: the status counts even if the track does not come in time.
+        item = self._paused[index] = replace(item, status=status)
+        self._paused[index] = replace(item, track=await self._track(item.owner))
 
     async def _untouched(self, item: _Paused) -> bool:
-        """Whether the player is as it was left here."""
+        """Whether the player is as it was left here, as far as it is known."""
         if await self._owner(item.name) != item.owner:
             return False
         status = await self._property(item.owner, "PlaybackStatus")
         if item.status is None:
             return status != "Playing"
-        return status == item.status and await self._track(item.owner) == item.track
+        if status != item.status:
+            return False
+        return item.track is None or await self._track(item.owner) in (item.track, None)
 
     async def _owner(self, name: str) -> str:
         (owner,) = await self._call(BUS, BUS_PATH, BUS, "GetNameOwner", name)
@@ -205,6 +213,9 @@ class MediaPlayers:
                 if error.name != NO_OWNER:  # gone since it was listed: nothing to pause
                     self._warn(error)
                 continue
+            except Exception as error:  # an answer of a shape no player should give
+                self._warn(Failed(name, type(error).__name__))
+                continue
             self._paused.append(_Paused(name, owner))
             # Written down at once: a service that dies while the next player is asked (which may
             # take CALL_TIMEOUT for each call) still plays this one again when it starts.
@@ -212,13 +223,13 @@ class MediaPlayers:
             process = await self._process(owner)
             if process is not None:
                 self._processes.add(process)
-        until = asyncio.get_running_loop().time() + self.settle
-        for index, item in enumerate(self._paused):
-            try:
-                self._paused[index] = await self._settled(item, until)
-            except Failed as error:
-                log.debug("what a paused player reports is not known: %s", error)
         if self._paused:
+            settling = [asyncio.create_task(self._settle(index)) for index in range(len(self._paused))]
+            try:
+                await asyncio.wait(settling, timeout=self.settle)
+            finally:
+                for task in settling:
+                    task.cancel()
             await asyncio.to_thread(self._write)
 
     def processes(self) -> set[int]:

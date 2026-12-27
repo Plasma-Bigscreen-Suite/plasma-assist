@@ -1,8 +1,10 @@
 """The media players adapter against stand-in MPRIS players on the private session bus."""
 
 import asyncio
+import hashlib
 import json
 import logging
+import time
 
 import pytest
 from dbus_next import Variant
@@ -34,6 +36,10 @@ def warnings(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "plasma_assist.adapters.mpris"]
 
 
+def digest(identity: str) -> str:
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 async def player(buses, suffix: str, **state):
     bus, stand_in = await serve(suffix, **state)
     buses.append(bus)
@@ -57,7 +63,7 @@ async def test_only_players_that_play_and_can_pause_are_paused(buses, players, t
             "name": PREFIX + "Sendspin.tv",
             "owner": film_bus.unique_name,
             "status": "Paused",
-            "track": "/track/1",
+            "track": digest("/track/1"),
         }
     ]
     await players.resume()
@@ -101,7 +107,7 @@ async def test_resume_plays_a_player_that_reports_stopped_for_pause(buses, playe
     _, music = await player(buses, "Sendspin.living_room", stopped_when_paused=True)
     await players.pause()
     (entry,) = json.loads((tmp_path / "paused.json").read_text())
-    assert (entry["status"], entry["track"]) == ("Stopped", "/track/1")
+    assert (entry["status"], entry["track"]) == ("Stopped", digest("/track/1"))
     await players.resume()
     assert music.called == ["Pause", "Play"] and music.status == "Playing"
 
@@ -179,6 +185,105 @@ async def test_a_player_that_closes_while_its_pause_settles_is_skipped(buses, pl
     assert music.called == ["Pause"]
 
 
+async def test_what_was_playing_is_not_written_down(buses, players, tmp_path):
+    _, music = await player(buses, "mpv")
+    music.metadata = {"xesam:url": Variant("s", "https://example.org/film?signature=secret")}
+    await players.pause()
+    assert "example" not in (tmp_path / "paused.json").read_text()
+
+
+async def test_players_that_hang_once_paused_do_not_hold_up_the_turn(buses, tmp_path):
+    """Both are given up on together, one that answers is known all the same."""
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    first_bus, first = await player(buses, "a")
+    second_bus, second = await player(buses, "b")
+    _, third = await player(buses, "c")
+    hanging = (first_bus.unique_name, second_bus.unique_name)
+
+    class Hanging:
+        unique_name = bus.unique_name
+
+        async def call(self, message):
+            stand_in = {hanging[0]: first, hanging[1]: second}.get(message.destination)
+            if stand_in is not None and stand_in.called and message.member == "Get":
+                await asyncio.Event().wait()
+            return await bus.call(message)
+
+    players = MediaPlayers(Hanging(), record=tmp_path / "paused.json", timeout=5)  # type: ignore[arg-type]
+    players.settle = 0.3
+    started = time.monotonic()
+    await players.pause()
+    assert time.monotonic() - started < 1
+    entries = json.loads((tmp_path / "paused.json").read_text())
+    assert [entry["status"] for entry in entries] == [None, None, "Paused"]
+    players.bus = bus
+    await players.resume()
+    assert first.called == second.called == third.called == ["Pause", "Play"]
+
+
+class Odd:
+    """A connection on which every player answers for its Metadata with a number."""
+
+    def __init__(self, bus) -> None:
+        self.bus = bus
+        self.unique_name = bus.unique_name
+
+    async def call(self, message):
+        from dbus_next import Message, MessageType
+
+        reply = await self.bus.call(message)
+        if message.body[-1:] != ["Metadata"]:
+            return reply
+        return Message(
+            message_type=MessageType.METHOD_RETURN,
+            reply_serial=reply.reply_serial,
+            signature="v",
+            body=[Variant("i", 5)],
+        )
+
+
+@pytest.mark.parametrize("later", [False, True])
+async def test_metadata_of_another_shape_is_an_unknown_track(buses, tmp_path, later):
+    """Also when it is so only by the time the player is played again."""
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, music = await player(buses, "mpv")
+    odd = Odd(bus)
+    players = MediaPlayers(bus if later else odd, record=tmp_path / "paused.json")  # type: ignore[arg-type]
+    await players.pause()
+    (entry,) = json.loads((tmp_path / "paused.json").read_text())
+    assert (entry["status"], entry["track"]) == ("Paused", digest("/track/1") if later else None)
+    players.bus = odd  # type: ignore[assignment]
+    await players.resume()
+    assert music.called == ["Pause", "Play"]
+
+
+async def test_a_player_with_an_odd_answer_does_not_keep_the_others_playing(buses, tmp_path, caplog):
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, music = await player(buses, "mpv")
+    players = MediaPlayers(_shaped(bus, "GetNameOwner", [], ""), record=tmp_path / "paused.json")  # type: ignore[arg-type]
+    with caplog.at_level(logging.WARNING, logger="plasma_assist.adapters.mpris"):
+        await players.pause()
+    assert music.called == [] and len(warnings(caplog)) == 1
+
+
+async def test_an_unknown_track_keeps_the_status_that_is_known(buses, tmp_path):
+    bus = await MessageBus().connect()
+    buses.append(bus)
+    _, music = await player(buses, "mpv")
+    music.metadata = None  # refused
+    record = tmp_path / "paused.json"
+    players = MediaPlayers(bus, record=record)
+    await players.pause()
+    (entry,) = json.loads(record.read_text())
+    assert (entry["status"], entry["track"]) == ("Paused", None)
+    music.status = "Stopped"
+    await players.resume()
+    assert music.called == ["Pause"]
+
+
 async def test_a_track_that_is_not_answered_for_is_not_a_reason_to_stay_paused(buses, tmp_path):
     bus = await MessageBus().connect()
     buses.append(bus)
@@ -194,7 +299,8 @@ async def test_a_track_that_is_not_answered_for_is_not_a_reason_to_stay_paused(b
 
     players = MediaPlayers(Silent(), record=tmp_path / "paused.json", timeout=0.2)  # type: ignore[arg-type]
     await players.pause()
-    assert json.loads((tmp_path / "paused.json").read_text())[0]["status"] is None
+    (entry,) = json.loads((tmp_path / "paused.json").read_text())
+    assert (entry["status"], entry["track"]) == ("Paused", None)
     await players.resume()
     assert music.called == ["Pause", "Play"]
 
@@ -228,7 +334,12 @@ async def test_resume_skips_a_player_the_bridge_holds(buses, players, tmp_path):
 async def test_recover_skips_a_player_stopped_after_our_pause(buses, players, tmp_path):
     bus, film = await player(buses, "mpv", status="Stopped")
     record = tmp_path / "paused.json"
-    entry = {"name": PREFIX + "mpv", "owner": bus.unique_name, "status": "Paused", "track": "/track/1"}
+    entry = {
+        "name": PREFIX + "mpv",
+        "owner": bus.unique_name,
+        "status": "Paused",
+        "track": digest("/track/1"),
+    }
     record.write_text(json.dumps([entry]))
     await players.recover()
     assert film.called == []

@@ -553,6 +553,163 @@ async def test_a_late_answer_that_is_not_given_back_yet_is_at_a_stop(late_while_
     assert w.sound.released == ["i1"]
 
 
+async def over_unanswered(w: World):
+    """An exchange that is over and whose `Begin` was never answered: what brings the answer now."""
+    w.sound.unanswered = True
+    await w.execute("activate")
+    w.sound.active.clear()  # the bridge does not list what it is still beginning
+    await w.execute("cancel")
+    answer = w.sound.answer
+    w.sound.unanswered = False
+
+    def late() -> None:
+        w.sound.active.append("i1")
+        answer()
+
+    return late
+
+
+async def test_a_slow_end_of_a_late_hold_does_not_delay_the_next_exchange():
+    w = await with_bridge()
+    late = await over_unanswered(w)
+    w.sound.end_gate = asyncio.Event()
+    late()
+    await settle()
+    assert w.sound.released == ["i1"]  # asked for, and not answered yet
+    await answered(w)
+    assert len(w.sound.reasons) == 2 and w.sound.active == ["i2"]
+    assert w.order[-4:] == ["take", "pause", "duck", "speech"]
+    w.sound.end_gate.set()
+    await settle()
+    assert w.sound.released == ["i1"] and await sound(w) == "free"
+    await w.execute("cancel")
+    await settle(60)
+    assert w.sound.released == ["i1", "i2"]
+
+
+@pytest.mark.parametrize("arrives", ["while it asks", "after it asked"])
+@pytest.mark.parametrize("own", ["refused", "unanswered"])
+async def test_a_late_hold_is_adopted_by_an_exchange_without_one(own, arrives):
+    w = await with_bridge()
+    late = await over_unanswered(w)
+    if own == "refused":
+        w.sound.output = None
+    else:
+        w.sound.unanswered = True
+    w.sound.gate = asyncio.Event()
+    await w.execute("activate")
+    if arrives == "while it asks":
+        late()
+        await settle()
+    assert w.sound.released == [] and await sound(w) is None
+    w.sound.gate.set()
+    await settle()
+    changes = w.publisher.changes
+    if arrives == "after it asked":
+        late()
+        await settle()
+        assert w.publisher.changes > changes
+    assert w.sound.released == [] and await sound(w) is not None
+    await w.clock.advance(5)
+    assert w.sound.released == []  # nothing plays again while the assistant listens
+    await w.execute("cancel")
+    await settle(60)
+    assert w.order[-3:] == ["unduck", "resume", "release"]
+    # What the bridge may have begun for the exchange itself is ended as well.
+    assert w.sound.released == (["i1"] if own == "refused" else ["i1", "i2"])
+    assert await sound(w) is None
+    await w.service.stop()
+    assert w.sound.released == (["i1"] if own == "refused" else ["i1", "i2"])
+
+
+async def test_an_own_late_hold_after_an_adopted_one_is_ended():
+    w = await with_bridge()
+    late = await over_unanswered(w)
+    w.sound.unanswered = True
+    await w.execute("activate")
+    late()
+    await settle()
+    assert w.sound.released == [] and await sound(w) == "free"
+    w.sound.answer()
+    await settle()
+    assert w.sound.released == ["i2"] and await sound(w) == "free"
+    await w.execute("cancel")
+    await settle(60)
+    assert w.sound.released == ["i2", "i1"]
+
+
+async def test_a_late_hold_is_ended_when_the_exchange_has_its_own():
+    w = await with_bridge()
+    late = await over_unanswered(w)
+    w.sound.gate = asyncio.Event()
+    await w.execute("activate")
+    late()
+    await settle()
+    assert w.sound.released == []  # it is not known yet whether it is needed
+    w.sound.gate.set()
+    await settle()
+    assert w.sound.released == ["i1"] and w.sound.active == ["i2"]
+    await w.execute("cancel")
+    await settle(60)
+    assert w.sound.released == ["i1", "i2"]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_late_hold_that_waits_for_the_voice_waits_for_the_next_exchange_too(
+    late_while_stopping, refused
+):
+    """The next exchange began before the hold could be given back: what plays stays paused until it
+    is known whether the bridge gives that exchange a hold of its own."""
+    w, voice, volumes = late_while_stopping
+    volumes.set()
+    w.sound.unanswered = False
+    if refused:
+        w.sound.output = None
+    await w.execute("activate")
+    assert w.sound.released == [] and len(w.sound.reasons) == 1
+    voice.set()
+    await settle(60)
+    assert len(w.sound.reasons) == 2
+    assert w.sound.released == ([] if refused else ["i1"])
+    assert await sound(w) == "free"
+    await w.execute("cancel")
+    await settle(60)
+    assert w.sound.released == (["i1"] if refused else ["i1", "i2"])
+    assert w.order[-3:] == ["unduck", "resume", "release"]
+
+
+async def test_a_late_hold_adopted_is_given_back_at_a_stop():
+    w = await with_bridge()
+    late = await over_unanswered(w)
+    w.sound.output = None
+    await w.execute("activate")
+    late()
+    await settle()
+    assert w.sound.released == []
+    await asyncio.wait_for(w.service.stop(), 1)
+    assert w.order[-3:] == ["unduck", "resume", "release"]
+    assert w.sound.released == ["i1"]
+
+
+async def test_a_hold_that_comes_while_the_service_stops_is_given_back():
+    """The bridge answers just as it is asked what it holds."""
+    w = await with_bridge()
+    w.sound.unanswered = True
+    await w.execute("activate")
+    w.sound.active.clear()
+    reconcile = w.sound.reconcile
+
+    async def answered_meanwhile(held: set[str]) -> None:
+        await reconcile(held)
+        w.sound.active.append("i1")
+        w.sound.answer()
+        await settle()
+
+    w.sound.reconcile = answered_meanwhile  # type: ignore[method-assign]
+    await asyncio.wait_for(w.service.stop(), 1)
+    assert w.sound.released == ["i1"]
+
+
 async def test_a_begin_that_is_never_answered_is_reconciled_when_the_exchange_is_over():
     w = await with_bridge()
     w.sound.unanswered = True

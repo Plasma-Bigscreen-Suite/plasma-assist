@@ -245,7 +245,8 @@ class Service:
         self._unanswered = False
         self._sound_answered = asyncio.Event()
         self._sound_answered.set()
-        # Holds that came late, for exchanges that were over: to be given back.
+        # Holds that came late and have no exchange yet: the one in progress takes one over, or they
+        # are given back.
         self._overdue: list[Hold] = []
         # Stopping the voice, which has to be over before the sound output is given back.
         self._silencing: asyncio.Future[Any] | None = None
@@ -357,7 +358,8 @@ class Service:
         try:
             await self.ducker.restore()
         finally:
-            await self._resume()
+            # In order: a hold that comes late now is seen to before or after, never in between.
+            await self._in_order(self._resume)
             await self._in_order(self._release_overdue)
         await self.overlay.stop()
         await self.window.close()
@@ -993,14 +995,38 @@ class Service:
 
     def _late_hold(self, exchange: object, hold: Hold) -> None:
         """The bridge answered after it was given up on: the exchange that asked holds the sound
-        output from now on, so nothing plays again while the assistant listens or speaks; one that
-        is over gives it back, once its voice is silent and the volumes are back."""
-        if exchange is self._holding:
-            self._hold = hold
+        output from now on, so nothing plays again while the assistant listens or speaks. When that
+        one is over, or holds another by now, see `_see_to_overdue`."""
+        if exchange is self._holding and self._hold is None:
+            self._hold, self._unanswered = hold, False
             self.publisher.changed()
         else:
             self._overdue.append(hold)
-            self._spawn(self._in_order(self._release_overdue))
+            self._spawn(self._see_to_overdue(hold))
+
+    async def _see_to_overdue(self, hold: Hold) -> None:
+        """Have the exchange in progress take the hold over if it needs one, else give it back: once
+        the voice is silent and the volumes are back, but outside the order, so that a bridge slow
+        to answer does not keep the next exchange waiting."""
+        await self._in_order(partial(self._adopt, hold))
+        if hold in self._overdue and self._holding is not None:
+            # An exchange began meanwhile: whether it needs the hold shows once it has asked.
+            await self._sound_answered.wait()
+            await self._in_order(partial(self._adopt, hold))
+        if hold in self._overdue:  # else taken over, or given back by a stop
+            assert self.sound is not None  # it gave the hold
+            self._overdue.remove(hold)
+            await self.sound.release(hold)
+
+    async def _adopt(self, hold: Hold) -> None:
+        """In order, so no `take` and no give-back is under way: an exchange that asked, got nothing
+        and has not given back yet holds `hold` from now on, and gives it back as its own."""
+        if self._unanswered and self._hold is None:
+            self._overdue.remove(hold)
+            self._hold = hold
+            self.publisher.changed()
+        else:
+            await self._silenced()
 
     async def _resume(self) -> None:
         try:
@@ -1018,16 +1044,16 @@ class Service:
             await self.sound.release(self._hold)
             self._hold = None
             self.publisher.changed()
-        else:
+        if self._unanswered:  # also with a hold taken over from an earlier exchange
             await self.sound.reconcile(set())
-        self._unanswered = False
+            self._unanswered = False
 
     async def _release_overdue(self) -> None:
+        """At a stop: what is still waiting to be given back."""
         await self._silenced()
         while self._overdue:
             assert self.sound is not None  # it gave the hold
-            await self.sound.release(self._overdue[0])
-            del self._overdue[0]
+            await self.sound.release(self._overdue.pop(0))
 
     async def _silenced(self) -> None:
         if self._silencing is not None:

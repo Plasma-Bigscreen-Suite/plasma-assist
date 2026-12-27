@@ -713,6 +713,56 @@ async def test_a_hold_that_comes_while_the_service_stops_is_given_back():
     assert w.sound.ended() == ["i1"]
 
 
+async def test_a_bridge_that_refused_is_not_asked_what_it_holds():
+    w = await with_bridge()
+    w.sound.output = None
+    await w.execute("activate")
+    await w.execute("cancel")
+    assert w.sound.reasons == ["assist_speech"]
+    assert w.sound.reconciled == [set()]  # the one at the start
+
+
+async def test_what_could_not_be_reconciled_is_tried_again_when_the_next_exchange_ends():
+    w = await with_bridge()
+    w.sound.unanswered_ids.add("left")  # `List` failed at the start
+    await w.execute("activate")
+    assert len(w.sound.reconciled) == 1
+    await w.execute("cancel")
+    assert w.sound.ended() == ["i1"] and len(w.sound.reconciled) == 2
+
+
+async def test_the_bridge_is_told_whether_the_exchange_still_wants_the_sound():
+    w = await with_bridge()
+    await w.execute("activate")
+    first = w.sound.wanted
+    assert first()
+    await w.execute("cancel")
+    assert not first()
+    await w.execute("activate")
+    assert w.sound.wanted() and not first()
+
+
+async def test_the_reconcile_at_the_start_leaves_a_turn_without_an_answer_alone():
+    """A turn that began before it: what the bridge may have begun for it stays until it is over."""
+    w = World(sound=True)
+    w.sound.unanswered = True
+    watch = w.sound.watch
+
+    async def slow_watch() -> None:
+        await watch()
+        assert (await w.execute("activate"))["ok"]
+        await settle()
+        assert w.sound.active == ["i1"]
+
+    w.sound.watch = slow_watch  # type: ignore[method-assign]
+    await w.start()
+    await settle(60)
+    assert w.sound.reconciled == [] and w.sound.ended() == []
+    await w.execute("cancel")
+    await settle(60)
+    assert w.sound.ended() == ["i1"]
+
+
 async def test_a_begin_that_is_never_answered_is_reconciled_when_the_exchange_is_over():
     w = await with_bridge()
     w.sound.unanswered = True

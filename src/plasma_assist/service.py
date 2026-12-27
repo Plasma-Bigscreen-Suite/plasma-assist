@@ -241,7 +241,7 @@ class Service:
         # asked), and the exchange that may hold it: None once it is over.
         self._hold: Hold | None = None
         self._holding: object | None = None
-        # The bridge was asked and gave no hold: it may have begun all the same.
+        # The bridge was asked for the exchange and gave no hold.
         self._unanswered = False
         self._sound_answered = asyncio.Event()
         self._sound_answered.set()
@@ -318,7 +318,7 @@ class Service:
         if self.sound is not None:
             await self.sound.watch()
             # What an earlier run held. A turn that asked already keeps its hold.
-            self._spawn(self.sound.reconcile(set()))
+            self._spawn(self._in_order(self._reconcile_sound))
         await self.ducker.recover()
         # A program an earlier run turned down may open its stream only later (at boot, after
         # the assistant): looked for from now on, not from the next turn.
@@ -983,7 +983,11 @@ class Service:
         if self.sound is not None and self.sound.present:
             self._unanswered = True
             try:
-                hold = await self.sound.take(SOUND_REASON, partial(self._late_hold, exchange))
+                hold = await self.sound.take(
+                    SOUND_REASON,
+                    partial(self._late_hold, exchange),
+                    lambda: exchange is self._holding,
+                )
             except Exception:  # a bug: the players are paused all the same
                 log.exception("asking for the sound output")
                 hold = None
@@ -1035,8 +1039,15 @@ class Service:
             log.exception("playing the players again")
         await self._release_sound()
 
+    async def _reconcile_sound(self) -> None:
+        """At the start. A turn that has asked already, without an answer, does it when it is over."""
+        assert self.sound is not None
+        if not self._unanswered:
+            await self.sound.reconcile(set())
+
     async def _release_sound(self) -> None:
-        if self.sound is None or not (self._hold or self._unanswered):
+        if self.sound is None or not (self._hold or self.sound.unclear):
+            self._unanswered = False
             return
         await self._silenced()
         # Forgotten only once it is done, so one that is interrupted by a stop is done again there.
@@ -1044,9 +1055,9 @@ class Service:
             await self.sound.release(self._hold)
             self._hold = None
             self.publisher.changed()
-        if self._unanswered:  # also with a hold taken over from an earlier exchange
+        if self.sound.unclear:  # also with a hold taken over from an earlier exchange
             await self.sound.reconcile(set())
-            self._unanswered = False
+        self._unanswered = False
 
     async def _release_overdue(self) -> None:
         """At a stop: what is still waiting to be given back."""

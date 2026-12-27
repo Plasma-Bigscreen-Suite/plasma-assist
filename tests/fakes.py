@@ -257,9 +257,10 @@ class FakeSound:
     """The bridge's interruptions. `present` False: no bridge. `gate`, when set, holds `take` until it
     opens (a bridge that waits for a player to close the sound output). `output` None: refused.
     `unanswered`: `take` gives up, and `answer` is the bridge's late answer. `end_gate` holds the
-    answer to `release`. `held` has the ids given out and not released, which `reconcile` never ends;
-    `released` every id that was ended, by `release` or `reconcile`, and `releases` the id of every
-    call of `release`, whether or not it ended anything."""
+    answer to `release`. `unanswered_ids`: those of a `take` that was cut off or `unanswered`,
+    until its answer or `reconcile` comes. `held` has the ids given out and not released, which
+    `reconcile` never ends; `released` every id that was ended, by `release` or `reconcile`, and
+    `releases` the id of every call of `release`, whether or not it ended anything."""
 
     def __init__(self, order: list[str]) -> None:
         self.order = order
@@ -270,6 +271,7 @@ class FakeSound:
         self.output: str | None = "free"
         self.failure: Exception | None = None
         self.unanswered = False
+        self.unanswered_ids: set[str] = set()
         self.answer: Any = None
         self.reasons: list[str] = []
         self.active: list[str] = []
@@ -278,10 +280,15 @@ class FakeSound:
         self.releases: list[str] = []
         self.reconciled: list[set[str]] = []
 
+    @property
+    def unclear(self) -> bool:
+        return bool(self.unanswered_ids)
+
     async def watch(self) -> None:
         self.watched += 1
 
-    async def take(self, reason: str, late=None) -> Hold | None:
+    async def take(self, reason: str, late=None, wanted=lambda: True) -> Hold | None:
+        self.wanted = wanted
         self.reasons.append(reason)
         self.order.append("take")
         if self.failure is not None:
@@ -289,11 +296,19 @@ class FakeSound:
         hold = Hold(f"i{len(self.reasons)}", options=True, output=self.output or "", players=())
         if self.output is not None:
             self.active.append(hold.interruption_id)
+        self.unanswered_ids.add(hold.interruption_id)
         if self.gate is not None:
             await self.gate.wait()
         if self.unanswered:
-            self.answer = lambda: (self.held.add(hold.interruption_id), late(hold))
+
+            def answer() -> None:
+                self.unanswered_ids.discard(hold.interruption_id)
+                self.held.add(hold.interruption_id)
+                late(hold)
+
+            self.answer = answer
             return None
+        self.unanswered_ids.discard(hold.interruption_id)
         if self.output is None:
             return None
         self.held.add(hold.interruption_id)
@@ -314,6 +329,7 @@ class FakeSound:
         for interruption_id in [i for i in self.active if i not in held | self.held]:
             self.active.remove(interruption_id)
             self.released.append(interruption_id)
+        self.unanswered_ids.clear()
 
     def ended(self, *again: str) -> list[str]:
         """The ids that were ended, in order. None may have been released twice, but for `again`."""

@@ -6,11 +6,13 @@ heard; `End` lets the bridge play them again.
 `Begin` exists twice and the signature of the call chooses the form, so calls are written out here
 rather than made through a proxy, which binds by name alone. A bridge that does not know the
 options (`UnknownMethod`) is asked with the plain form, one that does not know `resume`
-(`InvalidArgs`) once more without it. After anything else, a timeout above all, nothing is asked a
-second time: the bridge may have begun without its answer arriving. An answer that comes late is
-given to who asked (`late`), who holds it or gives it back; `reconcile` asks `List` what is held in
-this component's name and ends what nobody here knows about, never what is held here. No
-interruption is ended twice.
+(`InvalidArgs`) once more without it, both only while the sound output is still `wanted`. `Busy`
+began nothing. After anything else, a timeout above all, nothing is asked a second time: the bridge
+may have begun without a clear answer (`unclear`). An answer that comes late is given to who asked
+(`late`), who holds it or gives it back. Nothing is ended for want of an answer until who asked says
+that it is over: then `reconcile` asks `List` what is held in this component's name and ends what
+nobody here knows about, never what is held here. No interruption is ended twice while the bridge
+stays on the bus.
 
 `present` follows whether the bridge is on the bus (`watch`), so that nothing is asked, or waited
 for, without one. While that is not known (the bus was slow to say) the bridge is asked: without
@@ -20,7 +22,6 @@ starts the bridge."""
 import asyncio
 import json
 import logging
-from collections import deque
 from collections.abc import Callable, Collection, Coroutine
 from typing import Any
 
@@ -43,6 +44,8 @@ RELEASE = '{"release_audio":true}'
 RELEASE_AND_RESUME = '{"release_audio":true,"resume":true}'
 UNKNOWN_METHOD = ErrorType.UNKNOWN_METHOD.value
 INVALID_ARGS = ErrorType.INVALID_ARGS.value
+# At its limit, so nothing was begun.
+BUSY = "org.bigscreen.Bridge.Error.Busy"
 # The bridge is not on the bus.
 ABSENT = (ErrorType.SERVICE_UNKNOWN.value, "org.freedesktop.DBus.Error.NameHasNoOwner")
 # The bridge answers `Begin` within 3 s with options (the players close the sound output first)
@@ -50,11 +53,10 @@ ABSENT = (ErrorType.SERVICE_UNKNOWN.value, "org.freedesktop.DBus.Error.NameHasNo
 BEGIN_TIMEOUT = 4.5
 PLAIN_TIMEOUT = 1.5
 END_TIMEOUT = 5.0
-# The interruptions ended last, by id: neither is ended again.
-REMEMBERED_ENDED = 64
 
 
 Late = Callable[[Hold], None]
+Wanted = Callable[[], bool]
 Reader = Callable[[object], Hold]
 
 
@@ -69,6 +71,17 @@ class Failed(Exception):
 class Unanswered(Failed):
     def __init__(self, member: str) -> None:
         super().__init__(member, "not answered")
+
+
+class NotWanted(Failed):
+    """An older bridge would have to be asked again, and nobody waits for the answer any more."""
+
+    def __init__(self) -> None:
+        super().__init__("Begin", "no longer wanted")
+
+
+# Nothing was begun; anything else is no clear answer.
+REFUSED = (*ABSENT, UNKNOWN_METHOD, INVALID_ARGS, BUSY)
 
 
 class Interruptions:
@@ -87,7 +100,11 @@ class Interruptions:
         # Whether the bus tells when the bridge comes and goes.
         self._followed = False
         self._held: set[str] = set()
-        self._ended: deque[str] = deque(maxlen=REMEMBERED_ENDED)
+        # Every id given to `End` since this bridge came: none is ended again.
+        self._ended: set[str] = set()
+        # The calls of `Begin` without a clear answer since `List` was last answered, and `List` itself
+        # when it failed.
+        self._unclear: set[object] = set()
         # One at a time, so that `List` never shows an interruption whose id is still on its way.
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -129,7 +146,12 @@ class Interruptions:
             and message.body[0] == NAME
         ):
             self._present = bool(message.body[2])
+            self._ended.clear()  # another bridge, or none: it knows nothing of the last one's
             self._followed = True
+
+    @property
+    def unclear(self) -> bool:
+        return bool(self._unclear)
 
     def _learn(self, present: bool) -> None:
         """What a call to the bridge showed, if it is not known. An absence counts only while the
@@ -179,14 +201,21 @@ class Interruptions:
     async def _begin(self, seconds: float, read: Reader, late: Late | None, *arguments: str) -> Hold:
         """`Begin`, its answer read by `read`. One that is given up on is seen to when it comes."""
         call = self._keep(self._call("Begin", OWNER, *arguments))
+        self._unclear.add(call)
         try:
-            return read(await asyncio.wait_for(asyncio.shield(call), seconds))
+            hold = read(await asyncio.wait_for(asyncio.shield(call), seconds))
         except TimeoutError:
             self._keep(self._see_to(call, read, late))
             raise Unanswered("Begin") from None
         except asyncio.CancelledError:
             self._keep(self._see_to(call, read, late))
             raise
+        except Failed as error:
+            if error.name in REFUSED:
+                self._unclear.discard(call)
+            raise
+        self._unclear.discard(call)
+        return hold
 
     async def _see_to(self, call: asyncio.Task[Any], read: Reader, late: Late | None) -> None:
         """An answer nobody waits for any more."""
@@ -194,9 +223,8 @@ class Interruptions:
             hold = read(await call)
         except Failed as error:
             log.debug("a late answer of the bridge: %s", error)
-            async with self._lock:
-                await self._end_all_but()
             return
+        self._unclear.discard(call)
         if hold.interruption_id in self._ended:
             return  # by `reconcile`, meanwhile
         self._held.add(hold.interruption_id)
@@ -205,35 +233,40 @@ class Interruptions:
         else:
             await self.release(hold)
 
-    async def _begin_with_options(self, reason: str, late: Late | None) -> Hold:
+    async def _begin_with_options(self, reason: str, late: Late | None, wanted: Wanted) -> Hold:
         try:
             return await self._begin(self.timeout, _hold, late, reason, RELEASE_AND_RESUME)
         except Failed as error:
             if error.name != INVALID_ARGS:
                 raise
+        if not wanted():
+            raise NotWanted
         return await self._begin(self.timeout, _hold, late, reason, RELEASE)
 
-    async def _take(self, reason: str, late: Late | None) -> Hold:
+    async def _take(self, reason: str, late: Late | None, wanted: Wanted) -> Hold:
         try:
-            return await self._begin_with_options(reason, late)
+            return await self._begin_with_options(reason, late, wanted)
         except Failed as error:
             if error.name != UNKNOWN_METHOD:
                 raise
+        if not wanted():
+            raise NotWanted
         return await self._begin(self.plain_timeout, _plain_hold, late, reason)
 
     # The port.
 
-    async def take(self, reason: str, late: Late | None = None) -> Hold | None:
+    async def take(self, reason: str, late: Late | None = None, wanted: Wanted = lambda: True) -> Hold | None:
         async with self._lock:
             try:
-                hold = await self._take(reason, late)
+                hold = await self._take(reason, late, wanted)
+            except NotWanted as error:
+                log.debug("the sound output: %s", error)
+                return None
             except Failed as error:
                 if error.name in ABSENT:
                     log.debug("no bridge to ask for the sound output")
-                    return None
-                log.warning("the bridge did not give the sound output: %s", error)
-                if not isinstance(error, Unanswered):  # else it may still begin
-                    await self._end_all_but()
+                else:
+                    log.warning("the bridge did not give the sound output: %s", error)
                 return None
             self._held.add(hold.interruption_id)
             return hold
@@ -253,20 +286,24 @@ class Interruptions:
     async def _end(self, interruption_id: str) -> None:
         if interruption_id in self._ended:
             return
-        self._ended.append(interruption_id)
+        self._ended.add(interruption_id)
         try:
             await self._within(self.end_timeout, "End", interruption_id)
         except Failed as error:
             level = logging.DEBUG if error.name in ABSENT else logging.WARNING
             log.log(level, "the sound output was not given back to the bridge: %s", error)
 
-    async def _end_all_but(self, held: Collection[str] = ()) -> None:
+    async def _end_all_but(self, held: Collection[str]) -> None:
         """End what `List` shows in this component's name, but for `held` and what is held here by
         then: an answer may come, late, while it is asked."""
         try:
             entries = json.loads(await self._within(self.plain_timeout, "List"))
         except (Failed, ValueError, TypeError) as error:
             log.debug("what the bridge holds is not known: %s", error)
+            if isinstance(error, Failed) and error.name in REFUSED:
+                self._unclear.clear()  # no bridge, or one without interruptions: it holds nothing
+            else:
+                self._unclear.add("List")
             return
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, dict) or entry.get("owner") != OWNER:
@@ -278,6 +315,7 @@ class Interruptions:
                 and interruption_id not in self._held
             ):
                 await self._end(interruption_id)
+        self._unclear.clear()
 
 
 def _id(value: object) -> str:

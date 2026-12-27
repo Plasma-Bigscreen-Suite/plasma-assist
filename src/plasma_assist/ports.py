@@ -138,13 +138,25 @@ class Interruptions(Protocol):
     def present(self) -> bool:
         """Whether the bridge is worth asking: it is on the bus now, or `watch` could not tell."""
 
+    @property
+    def unclear(self) -> bool:
+        """Whether the bridge may hold something nobody here knows of: a `take` had no clear answer,
+        or `reconcile` could not ask. To be reconciled once the exchange that asked is over, never
+        before: what it holds may be what keeps the players paused."""
+
     async def watch(self) -> None:
         """Start following whether the bridge is there."""
 
-    async def take(self, reason: str, late: Callable[[Hold], None] | None = None) -> Hold | None:
+    async def take(
+        self,
+        reason: str,
+        late: Callable[[Hold], None] | None = None,
+        wanted: Callable[[], bool] = lambda: True,
+    ) -> Hold | None:
         """Ask for the sound output; None without the bridge, or when it refused or did not answer
         in time. `late` is given the hold of an answer that comes after that, to keep or to
-        release; without it that hold is released."""
+        release; without it that hold is released. An older bridge is asked a second time, in its own
+        way, only while `wanted` says so."""
 
     async def release(self, hold: Hold) -> None:
         """Give it back: the bridge plays its players again. A second time does nothing."""

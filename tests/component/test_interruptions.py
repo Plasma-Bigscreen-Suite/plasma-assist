@@ -138,14 +138,99 @@ async def test_a_late_hold_is_given_to_who_asked(fake, sound):
     assert fake.ended == ["i1"]
 
 
-async def test_a_late_answer_without_an_id_is_reconciled(fake, sound):
+async def test_a_late_answer_without_an_id_is_left_to_reconcile(fake, sound):
+    """What asked may still be active, and its film must not play again under it."""
     gate = fake.hold_begin = asyncio.Event()
     fake.answer = "not json"
     late: list[Hold] = []
     assert await sound.take(REASON, late.append) is None
     gate.set()
-    await until(lambda: fake.ended == ["i1"])
-    assert late == []
+    await until(lambda: not sound._tasks)
+    assert (fake.lists, fake.ended, late) == (0, [], [])
+    assert sound.unclear
+    await sound.reconcile(set())
+    assert fake.ended == ["i1"] and not sound.unclear
+
+
+@pytest.mark.parametrize(
+    "error", [ErrorType.NO_REPLY.value, ErrorType.DISCONNECTED.value, "org.example.Error.Unheard"]
+)
+async def test_an_unclear_error_is_treated_as_a_timeout(fake, sound, error):
+    """It may have begun: no second `Begin`, and no `List` before what asked has ended."""
+    fake.fail_begun = error
+    assert await sound.take(REASON) is None
+    assert [options for _, _, options in fake.begun] == [FULL]
+    assert (fake.lists, fake.ended) == (0, [])
+    assert sound.unclear
+    await sound.reconcile(set())
+    assert (fake.lists, fake.ended) == (1, ["i1"])
+    assert not sound.unclear
+
+
+@pytest.mark.parametrize("error", [adapter.BUSY, ErrorType.INVALID_ARGS.value])
+async def test_a_refusal_leaves_nothing_to_reconcile(fake, sound, error):
+    fake.refuse = error
+    assert await sound.take(REASON) is None
+    assert len(fake.begun) == (1 if error == adapter.BUSY else 2)
+    assert fake.lists == 0 and not sound.unclear
+
+
+async def test_a_late_answer_with_an_id_leaves_nothing_to_reconcile(fake, sound):
+    gate = fake.hold_begin = asyncio.Event()
+    late: list[Hold] = []
+    assert await sound.take(REASON, late.append) is None
+    assert sound.unclear
+    gate.set()
+    await until(lambda: late)
+    assert not sound.unclear
+
+
+async def test_a_list_that_failed_is_still_to_be_done(fake, sound):
+    fake.active["left"] = ("assist", REASON)
+    fake.refuse_list = True
+    await sound.reconcile(set())
+    assert sound.unclear and fake.ended == []
+    fake.refuse_list = False
+    await sound.reconcile(set())
+    assert not sound.unclear and fake.ended == ["left"]
+
+
+@pytest.mark.parametrize("older", ["no_options", "no_resume"])
+async def test_an_older_bridge_is_not_asked_again_once_nobody_wants_it(fake, sound, older):
+    setattr(fake, older, True)
+    assert await sound.take(REASON, wanted=lambda: False) is None
+    assert [options for _, _, options in fake.begun] == ([] if older == "no_options" else [FULL])
+    assert fake.active == {} and not sound.unclear
+
+
+async def test_an_id_is_never_ended_twice_while_the_bridge_stays(bus, sound):
+    """However many came after it, and although the bridge lists it still; a new bridge counts its
+    interruptions afresh."""
+    await sound.watch()
+    first = await FakeBridge(interruptions=FakeInterruptions()).start()
+    old = first.interruptions
+    try:
+        await until(lambda: sound._present is True)
+        old.refuse_end = True
+        for _ in range(70):
+            hold = await sound.take(REASON)
+            assert hold is not None
+            await sound.release(hold)
+        assert len(old.active) == len(old.ended) == 70
+        await sound.reconcile(set())
+        assert len(old.ended) == 70
+    finally:
+        first.stop()
+    await until(lambda: not sound.present)
+    again = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        await until(lambda: sound.present)
+        hold = await sound.take(REASON)
+        assert hold is not None and hold.interruption_id == "i1"
+        await sound.release(hold)
+        assert again.interruptions.ended == ["i1"]
+    finally:
+        again.stop()
 
 
 async def test_a_take_that_is_cancelled_does_not_lose_what_it_began(fake, sound):
@@ -364,6 +449,29 @@ async def test_a_late_reply_in_the_service_is_held_until_the_exchange_is_over(fa
     assert fake.ended == ["i1"]
 
 
+async def test_an_unclear_error_in_the_service_is_reconciled_when_the_exchange_is_over(fake, bus, sound):
+    from tests.fakes import World
+
+    w = World(sound=True)
+    w.service.sound = sound
+    fake.fail_begun = ErrorType.NO_REPLY.value
+    await w.start()
+    try:
+        await until(lambda: fake.lists == 1)  # the one at the start
+        await w.execute("activate", source="remote")
+        await until(lambda: "duck" in w.order)
+        await asyncio.sleep(0.1)
+        assert w.service.get_state()["sound"] is None
+        assert (fake.lists, fake.ended) == (1, [])
+        await w.execute("cancel")
+        await until(lambda: fake.ended == ["i1"])
+        assert fake.lists == 2 and len(fake.begun) == 1
+    finally:
+        World.started.remove(w)
+        await w.service.stop()
+    assert fake.ended == ["i1"]
+
+
 async def test_a_late_reply_does_not_end_the_next_hold(fake, sound):
     gate = fake.hold_begin = asyncio.Event()
     assert await sound.take(REASON) is None
@@ -432,9 +540,11 @@ async def test_a_bridge_without_interruptions_holds_nothing(bus, sound):
     "answer",
     ["not json", "[]", "{}", '{"interruption_id": ""}', '{"interruption_id": 5, "players": []}'],
 )
-async def test_an_answer_without_an_id_is_reconciled(fake, sound, answer):
+async def test_an_answer_without_an_id_is_left_to_reconcile(fake, sound, answer):
     fake.answer = answer
     assert await sound.take(REASON) is None
+    assert fake.lists == 0 and sound.unclear
+    await sound.reconcile(set())
     await until(lambda: fake.ended == ["i1"])
 
 

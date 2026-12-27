@@ -31,6 +31,8 @@ class Interruptions(ServiceInterface):
         self.no_resume = False
         # An error `Begin` with options is refused with.
         self.refuse: str | None = None
+        # An error `Begin` answers with although it has begun.
+        self.fail_begun: str | None = None
         # While set and not open, `Begin` has begun but is not answered yet.
         self.hold_begin: asyncio.Event | None = None
         # `Begin` begins, and is never answered.
@@ -48,6 +50,8 @@ class Interruptions(ServiceInterface):
         self.begun_at: list[float] = []
         self.ended_at: list[float] = []
         self.active: dict[str, tuple[str, str]] = {}
+        self.lists = 0  # calls of `List`
+        self.refuse_list = False
 
     async def _begin(self, owner: str, reason: str, options: str | None) -> str:
         self.begun.append((owner, reason, options))
@@ -58,6 +62,8 @@ class Interruptions(ServiceInterface):
             await asyncio.Event().wait()
         if self.hold_begin is not None:
             await self.hold_begin.wait()
+        if self.fail_begun is not None:
+            raise DBusError(self.fail_begun, "no clear answer")
         return interruption_id
 
     @method(name="Begin")
@@ -93,6 +99,9 @@ class Interruptions(ServiceInterface):
 
     @method()
     def List(self) -> "s":
+        self.lists += 1
+        if self.refuse_list:
+            raise DBusError(ErrorType.FAILED, "refused")
         if self.listing is not None:
             return self.listing
         return json.dumps(

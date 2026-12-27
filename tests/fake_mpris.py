@@ -20,7 +20,7 @@ class StandInPlayer(ServiceInterface):
     ) -> None:
         super().__init__("org.mpris.MediaPlayer2.Player")
         self.status = status
-        # Sendspin under Music Assistant reports a paused player as Stopped.
+        # Some players (Sendspin under Music Assistant) report a paused player as Stopped.
         self.paused_status = "Stopped" if stopped_when_paused else "Paused"
         self.can_pause = can_pause
         # Each call and the wall-clock time it came at, for comparing with other programs' logs.

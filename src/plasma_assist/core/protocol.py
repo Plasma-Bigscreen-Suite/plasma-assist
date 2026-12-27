@@ -11,6 +11,9 @@ from typing import Any
 
 PROTOCOL = 1
 COMPONENT = "assist"
+# What this build does beyond its commands (get_state `features`). `sound_takeover`: it asks the
+# bridge for the sound output while it answers, and `sound` says what came of it.
+FEATURES = ("sound_takeover",)
 MAX_REQUEST_BYTES = 16 * 1024
 MAX_ID_LENGTH = 128
 REMEMBERED_REPLIES = 128
@@ -196,6 +199,9 @@ class Status:
     expanded: str | None = None
     # The Glance experience `expand` would open now, or None.
     expandable: str | None = None
+    # The sound output held through the bridge: "free", "busy" (a player still has it) or
+    # "unknown"; None while none is held.
+    sound: str | None = None
 
 
 def capabilities(status: Status) -> list[str]:
@@ -217,6 +223,7 @@ def state_result(status: Status) -> dict[str, Any]:
         "ready": status.ready,
         "state": status.state,
         "capabilities": capabilities(status),
+        "features": list(FEATURES),
         "wake_word": dict(status.wake_word),
         "microphone": {"available": status.microphone_available, "muted": status.muted},
         "home_assistant": {"configured": status.configured, "connected": status.connected},
@@ -229,4 +236,5 @@ def state_result(status: Status) -> dict[str, Any]:
         "presented": status.presented,
         "expanded": status.expanded,
         "expandable": status.expandable,
+        "sound": status.sound,
     }

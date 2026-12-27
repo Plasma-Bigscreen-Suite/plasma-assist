@@ -5,6 +5,7 @@ import itertools
 import json
 import struct
 import sys
+import time
 import wave
 
 import pytest
@@ -96,6 +97,48 @@ async def test_players_pause_for_the_turn_and_play_again_after_the_spoken_answer
     finally:
         film_bus.disconnect()
         idle_bus.disconnect()
+
+
+async def test_the_answer_waits_for_the_bridge_to_free_the_sound_output(harness):
+    """A film the bridge pauses and plays again, and a player it does not know."""
+    from tests.fake_bridge import FakeBridge, Interruptions
+    from tests.fake_mpris import serve
+
+    url = await harness.home_assistant(vad_bytes=32000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    harness.env["STUB_PLAY_SECONDS"] = "0.5"
+    interruptions = Interruptions()
+    interruptions.active["left"] = ("assist", "assist_speech")  # by a run that crashed
+    gate = interruptions.hold_begin = asyncio.Event()
+    bridge = await FakeBridge(interruptions=interruptions).start()
+    film_bus, film = await serve("io.github.shreyasajj.StremioTV", status="Paused")
+    other_bus, other = await serve("mpv")
+    try:
+        await harness.start()
+        assert interruptions.ended == ["left"]
+        assert (await harness.state())["sound"] is None
+        await harness.command("activate")
+        # The question is heard and answered meanwhile: only the voice waits.
+        await harness.until(lambda state: state["state"] in ("responding", "executing"), what="the answer")
+        assert other.called == harness.stubs("pw-play") == []
+        gate.set()
+        opened = time.time()
+        state = await harness.until(lambda state: state["sound"] is not None, what="the sound output")
+        assert state["sound"] == "free" and state["features"] == ["sound_takeover"]
+        await harness.until(lambda state: state["state"] == "idle" and state["sound"] is None, what="idle")
+        (play,) = harness.stubs("pw-play")
+        assert play["at"] >= opened
+        assert other.called == ["Pause", "Play"] and film.called == []
+        assert [begun[:2] for begun in interruptions.begun] == [("assist", "assist_speech")]
+        assert interruptions.ended == ["left", "i1"]
+        assert interruptions.ended_at[-1] >= play["at"] + 0.5
+        assert await harness.stop() == 0
+        assert interruptions.ended == ["left", "i1"]
+    finally:
+        for bus in (film_bus, other_bus):
+            bus.disconnect()
+        bridge.stop()
 
 
 async def test_wake_word_turn_with_pre_roll(harness):
@@ -254,18 +297,18 @@ async def test_a_second_service_is_refused(harness):
 
 
 async def test_a_turn_that_fails_plays_the_paused_player_again(harness):
-    """Sendspin reports Stopped once paused; the run fails; the turn ends after its error shows."""
+    """The run fails; the turn ends after its error shows."""
     from tests.fake_mpris import serve
 
     url = await harness.home_assistant(error="stt-no-text-recognized")
     harness.credentials(url)
-    music_bus, music = await serve("Sendspin.instance270", stopped_when_paused=True)
+    music_bus, music = await serve("Sendspin.instance270")
     try:
         await harness.start()
         code, _, _ = await harness.command("activate")
         assert code == 0
         await harness.until(lambda state: state["state"] == "error", what="the error")
-        assert music.called == ["Pause"] and music.status == "Stopped"
+        assert music.called == ["Pause"] and music.status == "Paused"
         state = await harness.until(lambda state: state["state"] == "idle", what="idle")
         assert state["last_outcome"] == "error"
         for _ in range(50):
@@ -307,7 +350,7 @@ async def test_a_player_that_closes_its_stream_gets_its_own_volume_back(harness)
     stream(70, 0.2)
     url = await harness.home_assistant(error="stt-no-text-recognized")
     harness.credentials(url)
-    music_bus, music = await serve("Sendspin.instance270", stopped_when_paused=True)
+    music_bus, music = await serve("Sendspin.instance270")
     remembered: list[float] = []
 
     def closed() -> None:

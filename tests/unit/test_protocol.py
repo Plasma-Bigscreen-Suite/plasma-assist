@@ -140,6 +140,7 @@ def test_state_result():
             "set_muted",
             "set_wake_word",
         ],
+        "features": ["sound_takeover"],
         "wake_word": {"enabled": False, "mode": "off", "phrases": []},
         "microphone": {"available": True, "muted": False},
         "home_assistant": {"configured": True, "connected": True},
@@ -152,6 +153,7 @@ def test_state_result():
         "presented": False,
         "expanded": None,
         "expandable": None,
+        "sound": None,
     }
     assert "token" not in json.dumps(result)
     unconfigured = state_result(replace(status, configured=False))
@@ -167,6 +169,7 @@ def test_state_result():
     ]
     shown = state_result(replace(status, presented=True, expanded="timer", expandable=None))
     assert (shown["presented"], shown["expanded"], shown["expandable"]) == (True, "timer", None)
+    assert state_result(replace(status, sound="busy"))["sound"] == "busy"
 
 
 def test_back_and_expand_take_no_arguments():

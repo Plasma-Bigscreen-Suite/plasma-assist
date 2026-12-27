@@ -87,17 +87,36 @@ async def test_players_changed_meanwhile_are_left_alone(buses, players):
     assert kept_bus.unique_name != replaced_bus.unique_name
 
 
-async def test_a_player_that_reports_stopped_once_paused_is_played_again(buses, players):
-    """Music Assistant reports a paused Sendspin player as idle: Stopped, not Paused, after Pause;
-    Play from there carries on."""
-    _, music = await player(buses, "Sendspin.living_room")
+async def test_resume_skips_a_stopped_player(buses, players):
+    """Stopped is not a pause to end: the person stopped it, or it says so itself once paused."""
+    _, film = await player(buses, "Sendspin.living_room")
     _, stopped = await player(buses, "mpv")
+    _, says_stopped = await player(buses, "vlc", stopped_when_paused=True)
     await players.pause()
-    music.status = "Stopped"
     stopped.status = "Stopped"
     await players.resume()
-    assert music.called == ["Pause", "Play"] and music.status == "Playing"
-    assert stopped.called == ["Pause", "Play"]
+    assert film.called == ["Pause", "Play"]
+    assert stopped.called == says_stopped.called == ["Pause"]
+
+
+async def test_resume_skips_a_player_the_bridge_holds(buses, players, tmp_path):
+    """The bridge paused it before this service looked: it is the bridge's to play again."""
+    _, film = await player(buses, "io.github.shreyasajj.StremioTV", status="Paused")
+    _, music = await player(buses, "mpv")
+    await players.pause()
+    assert len(json.loads((tmp_path / "paused.json").read_text())) == 1
+    await players.resume()
+    assert film.called == [] and film.status == "Paused"
+    assert music.called == ["Pause", "Play"]
+
+
+async def test_recover_skips_a_stopped_player(buses, players, tmp_path):
+    bus, film = await player(buses, "mpv", status="Stopped")
+    record = tmp_path / "paused.json"
+    record.write_text(json.dumps([{"name": PREFIX + "mpv", "owner": bus.unique_name}]))
+    await players.recover()
+    assert film.called == []
+    assert not record.exists()
 
 
 async def test_its_own_connection_is_never_paused(buses, tmp_path):

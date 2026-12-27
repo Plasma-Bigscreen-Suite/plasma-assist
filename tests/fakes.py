@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 
 from plasma_assist.core.cards import Card
 from plasma_assist.core.settings import Settings
-from plasma_assist.ports import GlanceError
+from plasma_assist.ports import GlanceError, Hold
 from plasma_assist.service import Service
 
 
@@ -251,6 +251,35 @@ class FakeMediaPlayers:
     async def recover(self) -> None:
         self.log.append("recover")
         self.order.append("recover players")
+
+
+class FakeSound:
+    """The bridge's interruptions: `gate`, when set, holds `take` until it opens (a bridge that waits
+    for a player to close the sound output). `output` None: no bridge."""
+
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+        self.gate: asyncio.Event | None = None
+        self.output: str | None = "free"
+        self.reasons: list[str] = []
+        self.released: list[str] = []
+        self.reconciled: list[set[str]] = []
+
+    async def take(self, reason: str) -> Hold | None:
+        self.reasons.append(reason)
+        self.order.append("take")
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.output is None:
+            return None
+        return Hold(f"i{len(self.reasons)}", options=True, output=self.output, players=())
+
+    async def release(self, hold: Hold) -> None:
+        self.released.append(hold.interruption_id)
+        self.order.append("release")
+
+    async def reconcile(self, held: set[str]) -> None:
+        self.reconciled.append(set(held))
 
 
 class FakeLock:
@@ -549,7 +578,7 @@ class World:
     started: ClassVar[list["World"]] = []
 
     def __init__(
-        self, settings: Settings | None = None, *, detector=True, partials=False, microphone=True
+        self, settings: Settings | None = None, *, detector=True, partials=False, microphone=True, sound=False
     ) -> None:
         self.clock = FakeClock()
         self.store = MemoryStore(settings)
@@ -560,6 +589,8 @@ class World:
         self.player = FakePlayer(self.order)
         self.ducker = FakeDucker(self.order)
         self.media = FakeMediaPlayers(self.order)
+        # `sound`: with the bridge's interruptions; else the service is given none.
+        self.sound = FakeSound(self.order)
         self.lock = FakeLock()
         self.overlay = FakeOverlay()
         self.window = FakeWindow()
@@ -586,6 +617,7 @@ class World:
             player=self.player,
             ducker=self.ducker,
             media=self.media,
+            sound=self.sound if sound else None,
             lock=self.lock,
             overlay=self.overlay,
             publisher=self.publisher,

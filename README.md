@@ -89,23 +89,30 @@ in [privacy.md](docs/privacy.md).
 **What is playing** pauses while the assistant listens and answers (`pause_playback`, on by
 default): every media player that takes part in MPRIS on the session bus (Couchside's Sendspin
 player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
-again once the answer has been spoken. A player you start again or close meanwhile is left as you
-left it (one you stop is played again: some players, Sendspin among them, report a pause as
-stopped). A question asked back keeps them paused, and other sound turned down, while
-"Tap to answer · Back to dismiss" shows and while you answer: they come back once, when the
-exchange is over (answered without a further question, cancelled, dismissed, or the prompt's time
-ran out). Sound that does not come from such a player is turned down instead (`ducking`, to
-`ducking_level`), and the assistant's own voice never is. PipeWire (WirePlumber) remembers a
-program's volume for its next stream, so a turned-down volume must not outlive its turn: a paused
-player's stream is not turned down, every stream of a turned-down program that still has the
-lowered volume is put back (also one it opened during the turn), and a program that closed its
-turned-down stream meanwhile gets its volume back on the next one it opens, however much later
-(the assistant looks for it every few seconds, for up to 30 days). What was turned down is written
-to `~/.local/state/plasma-assist/ducked.json` before it is, so a crash, a stop or a restart of the
-computer mid-turn is no reason to stay turned down either: the next start of the assistant puts the
-volumes back (and plays the paused players again). A volume someone changed meanwhile is left as
-it is. The journal has one line when other sound is turned down and one when it is put back, with
-the programs' names only.
+again once the answer has been spoken, if it is still paused. A player you start again, stop or
+close meanwhile is left as you left it, and so is one that reports a pause as stopped (Sendspin
+under Music Assistant does), unless the bridge paused it. With
+[bigscreen-bridge](https://github.com/Plasma-Bigscreen-Suite/bigscreen-bridge) on the session bus
+the assistant asks it first: the bridge pauses the players it knows, has those that can (Stremio)
+close the sound output, which a paused film otherwise may keep, and plays them again when the
+exchange is over; the assistant pauses only the players that still play then. The answer is spoken
+once the bridge has answered, or after 4.5 seconds without it, and is shown either way; the
+microphone never waits. `sound` in `get_state` says what came of it while the output is held:
+`free`, `busy` (a player did not close it) or `unknown`, else `null`. A question asked back keeps
+them paused, and other sound turned down, while "Tap to answer · Back to dismiss" shows and while
+you answer: they come back once, when the exchange is over (answered without a further question,
+cancelled, dismissed, or the prompt's time ran out). Sound that does not come from such a player is
+turned down instead (`ducking`, to `ducking_level`), and the assistant's own voice never is.
+PipeWire (WirePlumber) remembers a program's volume for its next stream, so a turned-down volume
+must not outlive its turn: the stream of a player the assistant paused itself is not turned down,
+every stream of a turned-down program that still has the lowered volume is put back (also one it
+opened during the turn), and a program that closed its turned-down stream meanwhile gets its volume
+back on the next one it opens, however much later (the assistant looks for it every few seconds, for
+up to 30 days). What was turned down is written to `~/.local/state/plasma-assist/ducked.json` before
+it is, so a crash, a stop or a restart of the computer mid-turn is no reason to stay turned down
+either: the next start of the assistant puts the volumes back (and plays the paused players again).
+A volume someone changed meanwhile is left as it is. The journal has one line when other sound is
+turned down and one when it is put back, with the programs' names only.
 
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
@@ -312,7 +319,7 @@ microphone, speakers or display):
   event, against a fake Home Assistant written from Home Assistant's source
   (`tests/fake_ha.py`), with stand-ins for the PipeWire tools that play WAV fixtures.
 - Whole turns with the real service and command line as programs (`tests/integration`), with
-  stand-in MPRIS media players on the private session bus.
+  stand-in MPRIS media players and a fake bridge on the private session bus.
 - The suite's contract checks (`bigscreen-contract check assist`), against the real service.
 - The local wake word detector on recorded fixtures, and live captions with the real model once
   on the television.
@@ -354,6 +361,8 @@ Not yet checked on the television itself:
   with the real remote and its USB microphone (that a reopened microphone hears sound again).
 - Ducking of a playing video, and pausing and playing again the real players (Sendspin,
   Stremio, Chromium, mpv) through MPRIS.
+- That the voice is heard over HDMI after the real bridge had Stremio close the sound output of a
+  film with Dolby Atmos.
 - The installer, the nightly update and a rollback, run for real.
 
 ### Shared Qt settings controls

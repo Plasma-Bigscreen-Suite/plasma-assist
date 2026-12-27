@@ -146,7 +146,7 @@ class Pause:
 
 @dataclass(frozen=True)
 class Resume:
-    """Play again the players paused by `Pause` that are still there and do not play."""
+    """Play again the players paused by `Pause` that are still there and still paused."""
 
 
 @dataclass(frozen=True)

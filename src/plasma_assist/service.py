@@ -27,6 +27,9 @@ in the unit tests. The rules, from the plan's decisions:
 - Other programs give way to a turn (session.py): pausing the media players, ducking, and putting
   both back run one after another in the order the session asked, so a turn that ends while its
   players are still being paused plays them again only after they were paused.
+- With the bridge, the sound output is asked for before the players are paused, and held until the
+  exchange is over, follow-ups included. Only the voice waits for it, SOUND_WAIT at most, never
+  the microphone; it is given back once the voice has stopped and the players paused here play.
 - Updates that could not be switched to at night are tried again (by starting the update unit)
   when the computer wakes and when the assistant is idle again, unless automatic updates are off.
 - What is on screen (`Presented`): a turn, an answer still shown, a question waiting for a press,
@@ -72,7 +75,9 @@ from .ports import (
     Ducker,
     Glance,
     GlanceError,
+    Hold,
     HomeAssistant,
+    Interruptions,
     Lock,
     MediaPlayers,
     Overlay,
@@ -112,6 +117,10 @@ UPDATE_RETRY = 600.0
 # `prepare` keeps the microphone open this long for the turn that the button is about to start; the
 # sound heard meanwhile stays in memory only, and goes to Home Assistant only if a turn starts.
 PREPARE_HOLD = 3.0
+# Why the sound output is asked for, as the bridge lists it.
+SOUND_REASON = "assist_speech"
+# A spoken answer waits this long for the sound output, and is then tried without it.
+SOUND_WAIT = 4.5
 # Bus connections that went away lately: a held turn asked for by one of them finishes at once.
 REMEMBERED_GONE = 64
 
@@ -187,6 +196,7 @@ class Service:
         partials: Callable[[], Partials | None],
         microphone_present: Callable[[str | None], Awaitable[bool]],
         version: str,
+        sound: Interruptions | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         executor: Callable[[Callable[[], Any]], Awaitable[Any]] | None = None,
@@ -197,6 +207,7 @@ class Service:
         self.player = player
         self.ducker = ducker
         self.media = media
+        self.sound = sound
         self.lock = lock
         self.overlay = overlay
         self.publisher = publisher
@@ -226,6 +237,13 @@ class Service:
         self._tasks: set[asyncio.Task[Any]] = set()
         # Pausing, ducking and putting them back: one at a time, in order.
         self._giving_way = asyncio.Lock()
+        # The sound output held for the exchange, and whether the bridge has answered (or was not
+        # asked).
+        self._hold: Hold | None = None
+        self._sound_answered = asyncio.Event()
+        self._sound_answered.set()
+        # Stopping the voice, which has to be over before the sound output is given back.
+        self._silencing: asyncio.Future[Any] | None = None
         self._timer: asyncio.Task[None] | None = None
         self._capturing: asyncio.Task[None] | None = None
         # The microphone has to be closed before the turn that just started may use it.
@@ -291,6 +309,9 @@ class Service:
     async def start(self) -> None:
         for problem in self.settings.problems:
             log.warning("settings: %s", problem)
+        if self.sound is not None:
+            # What an earlier run held. First of all, so it can never end what a turn takes.
+            self._spawn(self.sound.reconcile(set()))
         await self.ducker.recover()
         # A program an earlier run turned down may open its stream only later (at boot, after
         # the assistant): looked for from now on, not from the next turn.
@@ -327,7 +348,7 @@ class Service:
         await self.capture.stop()
         await self.player.stop()
         await self.ducker.restore()
-        await self.media.resume()
+        await self._resume()
         await self.overlay.stop()
         await self.window.close()
         self._threads.shutdown(wait=False, cancel_futures=True)
@@ -853,6 +874,7 @@ class Service:
             presented=self.presented,
             expanded=self._expanded.experience if self._expanded else None,
             expandable=self._expandable(),
+            sound=self._hold.output if self._hold else None,
         )
         return protocol.state_result(status)
 
@@ -913,15 +935,17 @@ class Service:
             elif isinstance(effect, session.Play):
                 self._spawn(self._play(effect.url, self.session.turn))
             elif isinstance(effect, session.StopPlayback):
-                self._spawn(self.player.stop())
+                self._silencing = self._spawn(self.player.stop())
             elif isinstance(effect, session.Pause):
-                self._spawn(self._in_order(self.media.pause))
+                if self.sound is not None:
+                    self._sound_answered = asyncio.Event()
+                self._spawn(self._in_order(partial(self._pause, self._sound_answered)))
             elif isinstance(effect, session.Duck):
                 self._spawn(self._in_order(partial(self._duck, self.settings.ducking_level)))
             elif isinstance(effect, session.Unduck):
                 self._spawn(self._unduck())
             elif isinstance(effect, session.Resume):
-                self._spawn(self._in_order(self.media.resume))
+                self._spawn(self._in_order(self._resume))
             elif isinstance(effect, session.Caption):
                 if effect.final:
                     self._question = effect.text
@@ -937,6 +961,54 @@ class Service:
                 await work()
             except Exception:  # a bug: the next step (playing the players again) still happens
                 log.exception("giving way to the assistant, or back")
+
+    async def _pause(self, answered: asyncio.Event) -> None:
+        # The bridge first: the players it pauses are its own to play again, so only those it does
+        # not know are paused, and remembered, here.
+        if self.sound is not None:
+            try:
+                self._hold = await self.sound.take(SOUND_REASON)
+            finally:
+                answered.set()
+            if self._hold is not None:
+                self.publisher.changed()
+        await self.media.pause()
+
+    async def _resume(self) -> None:
+        try:
+            await self.media.resume()
+        finally:
+            await self._release_sound()
+
+    async def _release_sound(self) -> None:
+        if self._hold is None:
+            return
+        assert self.sound is not None  # it gave the hold
+        if self._silencing is not None:
+            await asyncio.wait([self._silencing])
+        hold, self._hold = self._hold, None
+        await self.sound.release(hold)
+        self.publisher.changed()
+
+    async def _sound_ready(self) -> None:
+        """Wait until the sound output is there for the voice, SOUND_WAIT at most. Without the
+        bridge there is nothing to wait for."""
+        if self._sound_answered.is_set() and (self._hold is None or not self._giving_way.locked()):
+            return
+        ready = asyncio.ensure_future(self._gave_way())
+        limit = asyncio.ensure_future(self.sleep(SOUND_WAIT))
+        try:
+            await asyncio.wait([ready, limit], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+            limit.cancel()
+
+    async def _gave_way(self) -> None:
+        await self._sound_answered.wait()
+        if self._hold is not None:
+            # The players the bridge does not know are paused after it, and other sound ducked.
+            async with self._giving_way:
+                pass
 
     async def _duck(self, level: float) -> None:
         # After the pause, which came first: the streams of the players paused are left alone.
@@ -1005,8 +1077,10 @@ class Service:
         ok = False
         try:
             audio = await self.ha.fetch(url)
+            await self._sound_ready()
             if self.session.turn != turn:
-                # Interrupted or cancelled while the answer was downloading: it is never heard.
+                # Interrupted or cancelled while the answer was downloading, or waited for the
+                # sound output: it is never heard.
                 return
             await self.player.play(audio)
             ok = True
@@ -1125,10 +1199,11 @@ class Service:
         self._timer = None
         self._apply(self.session.tick(self.clock()))
 
-    def _spawn(self, work: Awaitable[Any]) -> None:
+    def _spawn(self, work: Awaitable[Any]) -> asyncio.Future[Any]:
         task = asyncio.ensure_future(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     # The microphone's single consumer.
 

@@ -9,16 +9,19 @@ options (`UnknownMethod`) is asked with the plain form, one that does not know `
 (`InvalidArgs`) once more without it. After anything else, a timeout above all, nothing is asked a
 second time: the bridge may have begun without its answer arriving. An answer that comes late is
 given to who asked (`late`), who holds it or gives it back; `reconcile` asks `List` what is held in
-this component's name and ends what nobody here knows about. No interruption is ended twice.
+this component's name and ends what nobody here knows about, never what is held here. No
+interruption is ended twice.
 
 `present` follows whether the bridge is on the bus (`watch`), so that nothing is asked, or waited
-for, without one. Nothing here raises or starts the bridge."""
+for, without one. While that is not known (the bus was slow to say) the bridge is asked: without
+one the call fails at once, and what comes of it says whether there is one. Nothing here raises or
+starts the bridge."""
 
 import asyncio
 import json
 import logging
 from collections import deque
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Collection, Coroutine
 from typing import Any
 
 from dbus_next import Message, MessageFlag, MessageType
@@ -81,6 +84,8 @@ class Interruptions:
         self.plain_timeout = plain_timeout
         self.end_timeout = end_timeout
         self._present: bool | None = None  # None: not known yet
+        # Whether the bus tells when the bridge comes and goes.
+        self._followed = False
         self._held: set[str] = set()
         self._ended: deque[str] = deque(maxlen=REMEMBERED_ENDED)
         # One at a time, so that `List` never shows an interruption whose id is still on its way.
@@ -91,12 +96,13 @@ class Interruptions:
 
     @property
     def present(self) -> bool:
-        return self._present is True
+        return self._present is not False
 
     async def watch(self) -> None:
         self.bus.add_message_handler(self._name_changed)
         try:
             await self._ask_bus("AddMatch", RULE)
+            self._followed = True
             owned = await self._ask_bus("NameHasOwner", NAME)
         except Exception as error:  # refused, not answered, or the connection broke
             log.warning("whether there is a bridge is not known: %s", type(error).__name__)
@@ -109,7 +115,10 @@ class Interruptions:
             destination=BUS, path=BUS_PATH, interface=BUS, member=member, signature="s", body=[argument]
         )
         reply = await asyncio.wait_for(self.bus.call(message), self.plain_timeout)
-        return reply is not None and reply.body == [True]
+        assert reply is not None  # a method call expects a reply
+        if reply.message_type == MessageType.ERROR:
+            raise Failed(member, reply.error_name or "")
+        return reply.body == [True]
 
     def _name_changed(self, message: Message) -> None:
         if (
@@ -120,6 +129,13 @@ class Interruptions:
             and message.body[0] == NAME
         ):
             self._present = bool(message.body[2])
+            self._followed = True
+
+    def _learn(self, present: bool) -> None:
+        """What a call to the bridge showed, if it is not known. An absence counts only while the
+        bus would tell that the bridge started: else it would never be asked again."""
+        if self._present is None and (present or self._followed):
+            self._present = present
 
     # The bus.
 
@@ -146,7 +162,10 @@ class Interruptions:
             raise Failed(member, type(error).__name__) from None
         assert reply is not None  # a method call expects a reply
         if reply.message_type == MessageType.ERROR:
+            if reply.error_name in ABSENT:
+                self._learn(False)
             raise Failed(member, reply.error_name or "")
+        self._learn(True)
         return reply.body[0] if reply.body else None
 
     async def _within(self, seconds: float, member: str, *arguments: str) -> Any:
@@ -176,7 +195,7 @@ class Interruptions:
         except Failed as error:
             log.debug("a late answer of the bridge: %s", error)
             async with self._lock:
-                await self._end_all_but(self._held)
+                await self._end_all_but()
             return
         if hold.interruption_id in self._ended:
             return  # by `reconcile`, meanwhile
@@ -214,7 +233,7 @@ class Interruptions:
                     return None
                 log.warning("the bridge did not give the sound output: %s", error)
                 if not isinstance(error, Unanswered):  # else it may still begin
-                    await self._end_all_but(self._held)
+                    await self._end_all_but()
                 return None
             self._held.add(hold.interruption_id)
             return hold
@@ -241,7 +260,9 @@ class Interruptions:
             level = logging.DEBUG if error.name in ABSENT else logging.WARNING
             log.log(level, "the sound output was not given back to the bridge: %s", error)
 
-    async def _end_all_but(self, held: set[str]) -> None:
+    async def _end_all_but(self, held: Collection[str] = ()) -> None:
+        """End what `List` shows in this component's name, but for `held` and what is held here by
+        then: an answer may come, late, while it is asked."""
         try:
             entries = json.loads(await self._within(self.plain_timeout, "List"))
         except (Failed, ValueError, TypeError) as error:
@@ -251,7 +272,11 @@ class Interruptions:
             if not isinstance(entry, dict) or entry.get("owner") != OWNER:
                 continue
             interruption_id = entry.get("id")
-            if isinstance(interruption_id, str) and interruption_id not in held:
+            if (
+                isinstance(interruption_id, str)
+                and interruption_id not in held
+                and interruption_id not in self._held
+            ):
                 await self._end(interruption_id)
 
 

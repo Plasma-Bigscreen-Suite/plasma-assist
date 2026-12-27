@@ -136,7 +136,7 @@ class Interruptions(Protocol):
 
     @property
     def present(self) -> bool:
-        """Whether the bridge is on the bus now, as far as `watch` knows."""
+        """Whether the bridge is worth asking: it is on the bus now, or `watch` could not tell."""
 
     async def watch(self) -> None:
         """Start following whether the bridge is there."""
@@ -150,7 +150,8 @@ class Interruptions(Protocol):
         """Give it back: the bridge plays its players again. A second time does nothing."""
 
     async def reconcile(self, held: set[str]) -> None:
-        """End what the bridge holds in the assistant's name and is not in `held`."""
+        """End what the bridge holds in the assistant's name and is neither in `held` nor a hold
+        given out here and not released."""
 
 
 class WakeWord(Protocol):

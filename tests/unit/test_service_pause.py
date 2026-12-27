@@ -493,6 +493,66 @@ async def test_a_late_answer_after_the_exchange_is_given_back_at_once(again):
     assert await sound(w) == ("free" if again else None)
 
 
+@pytest.fixture
+async def late_while_stopping():
+    """Cancelled while the answer is spoken and `Begin` has not been answered; the bridge answers
+    while pw-play is still being stopped (until `voice`) and the volumes come back (`volumes`)."""
+    w = await with_bridge()
+    voice, volumes = asyncio.Event(), asyncio.Event()
+    w.sound.unanswered = True
+    await answered(w)
+    assert w.player.played
+    w.sound.active.clear()  # the bridge does not list what it is still beginning
+    stop, restore = w.player.stop, w.ducker.restore
+
+    async def slow_stop() -> None:
+        await voice.wait()
+        await stop()
+        w.order.append("silence")
+
+    async def slow_restore() -> None:
+        await volumes.wait()
+        await restore()
+
+    w.player.stop, w.ducker.restore = slow_stop, slow_restore  # type: ignore[method-assign]
+    await w.execute("cancel")
+    w.sound.active.append("i1")
+    w.sound.answer()
+    await settle(60)
+    yield w, voice, volumes
+    voice.set()
+    volumes.set()
+
+
+@pytest.mark.parametrize("voice_first", [False, True])
+async def test_a_late_answer_is_given_back_after_the_voice_stopped_and_the_volumes_are_back(
+    late_while_stopping, voice_first
+):
+    w, voice, volumes = late_while_stopping
+    assert "release" not in w.order and w.sound.released == []
+    first, second = (voice, volumes) if voice_first else (volumes, voice)
+    first.set()
+    await settle(60)
+    assert "release" not in w.order and w.sound.released == []
+    second.set()
+    await settle(60)
+    assert w.order.index("silence") < w.order.index("release")
+    assert w.order.index("unduck") < w.order.index("release")
+    assert w.sound.released == ["i1"]
+
+
+async def test_a_late_answer_that_is_not_given_back_yet_is_at_a_stop(late_while_stopping):
+    w, voice, volumes = late_while_stopping
+    stopping = asyncio.create_task(w.service.stop())
+    await settle(60)
+    assert w.sound.released == []
+    voice.set()
+    volumes.set()
+    await asyncio.wait_for(stopping, 1)
+    assert w.order[-4:] == ["silence", "unduck", "resume", "release"]
+    assert w.sound.released == ["i1"]
+
+
 async def test_a_begin_that_is_never_answered_is_reconciled_when_the_exchange_is_over():
     w = await with_bridge()
     w.sound.unanswered = True

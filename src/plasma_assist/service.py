@@ -245,6 +245,8 @@ class Service:
         self._unanswered = False
         self._sound_answered = asyncio.Event()
         self._sound_answered.set()
+        # Holds that came late, for exchanges that were over: to be given back.
+        self._overdue: list[Hold] = []
         # Stopping the voice, which has to be over before the sound output is given back.
         self._silencing: asyncio.Future[Any] | None = None
         self._timer: asyncio.Task[None] | None = None
@@ -314,8 +316,7 @@ class Service:
             log.warning("settings: %s", problem)
         if self.sound is not None:
             await self.sound.watch()
-            # What an earlier run held. Before any turn can ask: until `watch` is done there is no
-            # bridge to ask.
+            # What an earlier run held. A turn that asked already keeps its hold.
             self._spawn(self.sound.reconcile(set()))
         await self.ducker.recover()
         # A program an earlier run turned down may open its stream only later (at boot, after
@@ -357,6 +358,7 @@ class Service:
             await self.ducker.restore()
         finally:
             await self._resume()
+            await self._in_order(self._release_overdue)
         await self.overlay.stop()
         await self.window.close()
         self._threads.shutdown(wait=False, cancel_futures=True)
@@ -992,13 +994,13 @@ class Service:
     def _late_hold(self, exchange: object, hold: Hold) -> None:
         """The bridge answered after it was given up on: the exchange that asked holds the sound
         output from now on, so nothing plays again while the assistant listens or speaks; one that
-        is over gives it back at once."""
+        is over gives it back, once its voice is silent and the volumes are back."""
         if exchange is self._holding:
             self._hold = hold
             self.publisher.changed()
         else:
-            assert self.sound is not None  # it gave the hold
-            self._spawn(self.sound.release(hold))
+            self._overdue.append(hold)
+            self._spawn(self._in_order(self._release_overdue))
 
     async def _resume(self) -> None:
         try:
@@ -1010,8 +1012,7 @@ class Service:
     async def _release_sound(self) -> None:
         if self.sound is None or not (self._hold or self._unanswered):
             return
-        if self._silencing is not None:
-            await asyncio.wait([self._silencing])
+        await self._silenced()
         # Forgotten only once it is done, so one that is interrupted by a stop is done again there.
         if self._hold is not None:
             await self.sound.release(self._hold)
@@ -1020,6 +1021,17 @@ class Service:
         else:
             await self.sound.reconcile(set())
         self._unanswered = False
+
+    async def _release_overdue(self) -> None:
+        await self._silenced()
+        while self._overdue:
+            assert self.sound is not None  # it gave the hold
+            await self.sound.release(self._overdue[0])
+            del self._overdue[0]
+
+    async def _silenced(self) -> None:
+        if self._silencing is not None:
+            await asyncio.wait([self._silencing])
 
     async def _sound_ready(self) -> None:
         """Wait until the sound output is there for the voice, SOUND_WAIT at most. Without the

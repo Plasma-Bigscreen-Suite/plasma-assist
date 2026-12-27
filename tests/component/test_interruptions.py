@@ -6,6 +6,7 @@ import logging
 import time
 
 import pytest
+from dbus_next import Message
 from dbus_next.aio import MessageBus
 from dbus_next.constants import ErrorType
 
@@ -180,7 +181,7 @@ async def test_reconcile_waits_for_a_begin_on_its_way(fake, sound):
 
 
 async def test_whether_the_bridge_is_there_is_followed(bus, sound):
-    assert not sound.present
+    assert sound.present  # not known yet: worth asking
     await sound.watch()
     assert not sound.present
     first = await FakeBridge(interruptions=FakeInterruptions()).start()
@@ -202,24 +203,127 @@ async def test_a_bridge_that_starts_while_the_bus_is_asked_is_there(bus):
             reply = await bus.call(message)
             if message.member == "NameHasOwner":
                 await bridge.start()
-                await until(lambda: sound.present)
+                await until(lambda: sound._present is True)
             return reply
 
     sound = Interruptions(Slow())  # type: ignore[arg-type]
-    await sound.watch()
-    assert sound.present
-    bridge.stop()
+    try:
+        await sound.watch()
+        assert sound.present
+    finally:
+        bridge.stop()
 
 
 async def test_what_reconcile_ended_is_not_ended_again_by_release(fake, sound):
-    hold = await sound.take(REASON)
-    assert hold is not None
+    fake.silent_begin = True
+    assert await sound.take(REASON) is None
     await sound.reconcile(set())
-    await sound.release(hold)
+    await sound.release(Hold("i1", options=True, output="free", players=()))
     assert fake.ended == ["i1"]
 
 
-async def test_a_bus_that_does_not_say_has_no_bridge():
+async def test_what_release_ended_is_not_ended_again_by_reconcile(fake, sound):
+    hold = await sound.take(REASON)
+    assert hold is not None
+    fake.refuse_end = True
+    await sound.release(hold)
+    assert set(fake.active) == {"i1"}  # listed still
+    await sound.reconcile(set())
+    assert fake.ended == ["i1"]
+
+
+async def test_reconcile_never_ends_what_is_held_here(fake, sound):
+    """The one at the start knows of no hold, and a turn may have asked before its turn comes."""
+    fake.active["left"] = ("assist", REASON)
+    hold, _ = await asyncio.gather(sound.take(REASON), sound.reconcile(set()))
+    assert hold is not None
+    assert fake.ended == ["left"] and set(fake.active) == {hold.interruption_id}
+    await sound.release(hold)
+    assert fake.ended == ["left", hold.interruption_id]
+
+
+class Partly:
+    """The bus, but the calls to the bus itself in `silent` are not answered, and those in
+    `refused` are answered with an error."""
+
+    def __init__(self, bus, silent=(), refused=()):
+        self.bus, self.silent, self.refused = bus, silent, refused
+        self.add_message_handler = bus.add_message_handler
+
+    async def call(self, message):
+        if message.member in self.silent:
+            await asyncio.Event().wait()
+        if message.member in self.refused:
+            message.serial, message.sender = 1, ":1.1"
+            return Message.new_error(message, ErrorType.LIMITS_EXCEEDED.value, "too many")
+        return await self.bus.call(message)
+
+
+def partly(bus, **kwargs) -> Interruptions:
+    return Interruptions(Partly(bus, **kwargs), timeout=0.3, plain_timeout=0.1, end_timeout=0.3)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("how", ["silent", "refused"])
+@pytest.mark.parametrize("member", ["AddMatch", "NameHasOwner"])
+async def test_presence_that_is_not_known_is_learned_from_a_call(fake, bus, how, member):
+    sound = partly(bus, **{how: (member,)})
+    await sound.watch()
+    assert sound.present and sound._present is None
+    assert await sound.take(REASON) is not None
+    assert sound._present is True
+
+
+async def test_absence_is_learned_from_a_call_and_a_bridge_that_starts_is_seen(bus):
+    sound = partly(bus, silent=("NameHasOwner",))
+    await sound.watch()
+    assert sound.present
+    assert await sound.take(REASON) is None
+    assert not sound.present
+    bridge = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        await until(lambda: sound.present)
+    finally:
+        bridge.stop()
+
+
+async def test_absence_is_not_taken_for_lasting_when_changes_are_not_followed(bus):
+    """Else nothing would say that the bridge started, and it would never be asked."""
+    sound = partly(bus, silent=("AddMatch",))
+    await sound.watch()
+    assert await sound.take(REASON) is None
+    assert sound.present
+    bridge = await FakeBridge(interruptions=FakeInterruptions()).start()
+    try:
+        assert await sound.take(REASON) is not None
+    finally:
+        bridge.stop()
+
+
+@pytest.mark.parametrize("there", [False, True])
+async def test_a_turn_after_a_watch_that_failed_asks_the_bridge(bus, there):
+    from tests.fakes import World
+    from tests.unit.test_service_pause import answered
+
+    interruptions = FakeInterruptions()
+    bridge = await FakeBridge(interruptions=interruptions).start() if there else None
+    w = World(sound=True)
+    w.service.sound = partly(bus, silent=("AddMatch", "NameHasOwner"))
+    await w.start()
+    try:
+        await answered(w)
+        # The clock stands still: the voice did not wait out its limit, with or without a bridge.
+        await until(lambda: "speech" in w.order, limit=2)
+        assert w.service.get_state()["sound"] == ("free" if there else None)
+        assert len(interruptions.begun) == there
+    finally:
+        World.started.remove(w)
+        await w.service.stop()
+        if bridge is not None:
+            bridge.stop()
+    assert interruptions.ended == (["i1"] if there else [])
+
+
+async def test_a_bus_that_does_not_say_leaves_the_bridge_to_be_asked():
     class Broken:
         def add_message_handler(self, handler):
             pass
@@ -229,7 +333,9 @@ async def test_a_bus_that_does_not_say_has_no_bridge():
 
     sound = Interruptions(Broken())  # type: ignore[arg-type]
     await sound.watch()
-    assert not sound.present
+    assert sound.present
+    assert await sound.take(REASON) is None
+    assert sound.present
 
 
 async def test_a_late_reply_in_the_service_is_held_until_the_exchange_is_over(fake, bus, sound):
@@ -298,7 +404,7 @@ async def test_bridge_absent_returns_none_quickly(bus, caplog):
 
 async def test_the_bridge_is_never_started(bus):
     """Every call says so: a bus that could start the bridge must not."""
-    from dbus_next import Message, MessageFlag
+    from dbus_next import MessageFlag
 
     sent: list[Message] = []
 

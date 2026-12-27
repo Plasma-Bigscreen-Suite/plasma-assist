@@ -257,7 +257,8 @@ class FakeSound:
     """The bridge's interruptions. `present` False: no bridge. `gate`, when set, holds `take` until it
     opens (a bridge that waits for a player to close the sound output). `output` None: refused.
     `unanswered`: `take` gives up, and `answer` is the bridge's late answer. `end_gate` holds the
-    answer to `release`. `released` has every id that was ended, by `release` or `reconcile`."""
+    answer to `release`. `held` has the ids given out and not released, which `reconcile` never ends;
+    `released` every id that was ended, by `release` or `reconcile`."""
 
     def __init__(self, order: list[str]) -> None:
         self.order = order
@@ -271,6 +272,7 @@ class FakeSound:
         self.answer: Any = None
         self.reasons: list[str] = []
         self.active: list[str] = []
+        self.held: set[str] = set()
         self.released: list[str] = []
         self.reconciled: list[set[str]] = []
 
@@ -288,12 +290,16 @@ class FakeSound:
         if self.gate is not None:
             await self.gate.wait()
         if self.unanswered:
-            self.answer = lambda: late(hold)
+            self.answer = lambda: (self.held.add(hold.interruption_id), late(hold))
             return None
-        return hold if self.output is not None else None
+        if self.output is None:
+            return None
+        self.held.add(hold.interruption_id)
+        return hold
 
     async def release(self, hold: Hold) -> None:
         self.order.append("release")
+        self.held.discard(hold.interruption_id)
         if hold.interruption_id in self.active:
             self.active.remove(hold.interruption_id)
             self.released.append(hold.interruption_id)
@@ -302,7 +308,7 @@ class FakeSound:
 
     async def reconcile(self, held: set[str]) -> None:
         self.reconciled.append(set(held))
-        for interruption_id in [i for i in self.active if i not in held]:
+        for interruption_id in [i for i in self.active if i not in held | self.held]:
             self.active.remove(interruption_id)
             self.released.append(interruption_id)
 

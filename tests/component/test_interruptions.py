@@ -598,6 +598,35 @@ async def test_a_hold_of_a_bridge_that_went_is_not_ended_at_the_next_one(bus, so
         again.stop()
 
 
+async def test_a_bridge_that_restarts_during_a_turn_leaves_nothing_held(bus, sound):
+    from tests.fakes import World
+
+    first = await FakeBridge(interruptions=FakeInterruptions()).start()
+    w = World(sound=True)
+    w.service.sound = sound
+    await w.start()
+    again = FakeBridge(interruptions=FakeInterruptions())
+    try:
+        try:
+            await w.execute("activate", source="remote")
+            await until(lambda: w.service.get_state()["sound"] == "free")
+        finally:
+            changes = w.publisher.changes
+            first.stop()
+        await until(lambda: w.service.get_state()["sound"] is None)
+        assert w.publisher.changes > changes and w.state == "wake"
+        await again.start()
+        await until(lambda: sound.present)
+        await w.execute("cancel")
+        await until(lambda: "resume" in w.order)
+        assert again.interruptions.ended == []
+    finally:
+        World.started.remove(w)
+        await w.service.stop()
+        if again.bus is not None:
+            again.stop()
+
+
 async def test_an_id_given_out_again_can_be_ended_again(sound):
     """By a bridge that restarted while the bus does not tell (`watch` failed, or was not called)."""
     for _ in range(2):

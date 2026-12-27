@@ -99,6 +99,7 @@ class Interruptions:
         self._present: bool | None = None  # None: not known yet
         # Whether the bus tells when the bridge comes and goes.
         self._followed = False
+        self._changed: Callable[[], None] | None = None
         self._held: set[str] = set()
         # Every id given to `End` since this bridge came: none is ended again.
         self._ended: set[str] = set()
@@ -115,7 +116,8 @@ class Interruptions:
     def present(self) -> bool:
         return self._present is not False
 
-    async def watch(self) -> None:
+    async def watch(self, changed: Callable[[], None] | None = None) -> None:
+        self._changed = changed
         self.bus.add_message_handler(self._name_changed)
         try:
             await self._ask_bus("AddMatch", RULE)
@@ -150,6 +152,8 @@ class Interruptions:
             self._held.clear()
             self._ended.clear()
             self._followed = True
+            if self._changed is not None:
+                self._changed()
 
     @property
     def unclear(self) -> bool:

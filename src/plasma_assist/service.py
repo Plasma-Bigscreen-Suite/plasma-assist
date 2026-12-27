@@ -252,6 +252,8 @@ class Service:
         self._overdue: list[Hold] = []
         # The bridge is to be asked again what it holds, after it could not say.
         self._listing: asyncio.Future[Any] | None = None
+        # The start could not ask it: a turn had begun already.
+        self._list_due = False
         # Stopping the voice, which has to be over before the sound output is given back.
         self._silencing: asyncio.Future[Any] | None = None
         self._timer: asyncio.Task[None] | None = None
@@ -320,7 +322,7 @@ class Service:
         for problem in self.settings.problems:
             log.warning("settings: %s", problem)
         if self.sound is not None:
-            await self.sound.watch()
+            await self.sound.watch(self._bridge_changed)
             # What an earlier run held. A turn that asked already keeps its hold.
             self._spawn(self._in_order(self._reconcile_sound))
         await self.ducker.recover()
@@ -1031,6 +1033,8 @@ class Service:
     async def _adopt(self, hold: Hold) -> None:
         """In order, so no `take` and no give-back is under way: an exchange that asked, got nothing
         and has not given back yet holds `hold` from now on, and gives it back as its own."""
+        if hold not in self._overdue:
+            return  # the bridge that gave it is gone
         if self._unanswered and self._hold is None:
             self._overdue.remove(hold)
             self._hold = hold
@@ -1046,17 +1050,32 @@ class Service:
         await self._release_sound()
 
     async def _reconcile_sound(self) -> None:
-        """At the start. A turn that has asked already, without a clear answer, does it when it is
-        over."""
+        """At the start, or once the turn that has begun already is over: at its end if it asked for
+        the sound output (`_release_sound`), else later (`_list_again`)."""
         assert self.sound is not None
-        if not self.sound.unclear:
+        if self._exchanging or self.sound.unclear:
+            self._list_due = True
+            self._listing = self._spawn(self._list_again())
+        else:
             await self._list()
+
+    @property
+    def _exchanging(self) -> bool:
+        return self.session.state != session.IDLE or self.session.awaiting_reply
+
+    def _bridge_changed(self) -> None:
+        """The bridge went, or another one came: what the last one held is gone."""
+        self._overdue.clear()
+        if self._hold is not None:
+            self._hold = None
+            self.publisher.changed()
 
     async def _list(self) -> None:
         """End what the bridge holds for the assistant and nobody here knows of. If it could not say
         (`List` failed), it is asked again later."""
         assert self.sound is not None
         await self.sound.reconcile(set())
+        self._list_due = False
         if self.sound.unclear:
             if self._listing is not None:
                 self._listing.cancel()
@@ -1070,14 +1089,15 @@ class Service:
         while True:
             await self.sleep(LIST_RETRY)
             async with self._giving_way:
-                if not self.sound.unclear:
+                if not (self.sound.unclear or self._list_due):
                     return  # done meanwhile
-                if self.session.state == session.IDLE and not self.session.awaiting_reply:
+                if not self._exchanging:
                     await self.sound.reconcile(set())
+                    self._list_due = False
                     return
 
     async def _release_sound(self) -> None:
-        if self.sound is None or not (self._hold or self.sound.unclear):
+        if self.sound is None or not (self._hold or self.sound.unclear or self._list_due):
             self._unanswered = False
             return
         await self._silenced()
@@ -1086,7 +1106,7 @@ class Service:
             await self.sound.release(self._hold)
             self._hold = None
             self.publisher.changed()
-        if self.sound.unclear:  # also with a hold taken over from an earlier exchange
+        if self.sound.unclear or self._list_due:  # also with a hold taken over from an earlier exchange
             await self._list()
         self._unanswered = False
 

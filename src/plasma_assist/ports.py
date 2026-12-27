@@ -144,8 +144,9 @@ class Interruptions(Protocol):
         or `reconcile` could not ask. To be reconciled once the exchange that asked is over, never
         before: what it holds may be what keeps the players paused."""
 
-    async def watch(self) -> None:
-        """Start following whether the bridge is there."""
+    async def watch(self, changed: Callable[[], None] | None = None) -> None:
+        """Start following whether the bridge is there. `changed` is called when it came, went or was
+        replaced: every hold given out before is gone."""
 
     async def take(
         self,

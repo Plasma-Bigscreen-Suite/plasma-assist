@@ -748,8 +748,8 @@ async def test_the_reconcile_at_the_start_leaves_a_turn_without_an_answer_alone(
     w.sound.unanswered = True
     watch = w.sound.watch
 
-    async def slow_watch() -> None:
-        await watch()
+    async def slow_watch(changed) -> None:
+        await watch(changed)
         assert (await w.execute("activate"))["ok"]
         await settle()
         assert w.sound.active == ["i1"]
@@ -763,23 +763,80 @@ async def test_the_reconcile_at_the_start_leaves_a_turn_without_an_answer_alone(
     assert w.sound.ended() == ["i1"]
 
 
-async def test_a_refused_turn_does_not_keep_the_reconcile_at_the_start_from_being_done():
-    """A turn that began before it and got a definite answer has nothing to reconcile itself."""
-    w = World(sound=True)
-    w.sound.output = None
+@pytest.mark.parametrize("turn", ["refused", "held", "not asked"])
+async def test_the_reconcile_at_the_start_waits_for_a_turn_that_began_before_it(turn):
+    """However the bridge answered it, or if it was not asked: what an earlier run left may be what
+    keeps the film paused under the turn."""
+    w = World(Settings(pause_playback=turn != "not asked"), sound=True)
+    if turn == "refused":
+        w.sound.output = None
     w.sound.active.append("left")
     watch = w.sound.watch
 
-    async def slow_watch() -> None:
-        await watch()
+    async def slow_watch(changed) -> None:
+        await watch(changed)
         assert (await w.execute("activate"))["ok"]
         await settle()
-        assert w.sound.reasons == ["assist_speech"]
+        assert w.sound.reasons == ([] if turn == "not asked" else ["assist_speech"])
 
     w.sound.watch = slow_watch  # type: ignore[method-assign]
     await w.start()
     await settle(60)
-    assert w.sound.ended() == ["left"]
+    assert w.state == "wake"
+    assert w.sound.reconciled == [] and w.sound.ended() == []
+    await w.execute("cancel")
+    await settle(60)
+    if turn == "not asked":  # it gives nothing back at its end, so it is looked at again later
+        assert w.sound.ended() == []
+        await w.clock.advance(LIST_RETRY)
+    assert w.sound.ended() == (["i1", "left"] if turn == "held" else ["left"])
+    await w.clock.advance(LIST_RETRY * 4)
+    assert len(w.sound.reconciled) == 1
+    assert w.clock.sleeping == []
+
+
+async def test_a_hold_is_forgotten_when_the_bridge_changes():
+    w = await with_bridge()
+    await answered(w)
+    assert await sound(w) == "free"
+    changes = w.publisher.changes
+    w.sound.restart()
+    assert w.publisher.changes == changes + 1
+    assert await sound(w) is None
+    w.player.finish()
+    await w.clock.advance(20)
+    assert w.state == "idle" and w.order[-2:] == ["unduck", "resume"]
+    assert w.sound.releases == []
+    await w.execute("activate")
+    assert await sound(w) == "free"
+    await w.execute("cancel")
+    assert w.sound.ended() == ["i2"]
+
+
+async def test_a_bridge_that_changes_while_nothing_is_held_is_no_change_of_the_state():
+    w = await with_bridge()
+    changes = w.publisher.changes
+    w.sound.restart()
+    assert w.publisher.changes == changes
+
+
+@pytest.mark.parametrize("waits_for", ["voice", "volumes"])
+async def test_a_late_hold_of_a_bridge_that_went_is_not_taken_over(late_while_stopping, waits_for):
+    w, voice, volumes = late_while_stopping
+    if waits_for == "voice":
+        volumes.set()
+    w.sound.output, w.sound.unanswered = None, False
+    await w.execute("activate")
+    await settle(60)
+    w.sound.restart()
+    voice.set()
+    volumes.set()
+    await settle(60)
+    assert w.sound.reasons == ["assist_speech"] * 2
+    assert await sound(w) is None
+    await w.execute("cancel")
+    await settle(60)
+    assert w.sound.releases == [] and w.sound.ended() == []
 
 
 async def unlisted(w: World) -> None:

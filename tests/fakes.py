@@ -285,8 +285,15 @@ class FakeSound:
     def unclear(self) -> bool:
         return bool(self.unanswered_ids)
 
-    async def watch(self) -> None:
+    async def watch(self, changed=None) -> None:
         self.watched += 1
+        self.changed = changed
+
+    def restart(self) -> None:
+        """Another bridge has the name now, and knows of nothing."""
+        self.active.clear()
+        self.held.clear()
+        self.changed()
 
     async def take(self, reason: str, late=None, wanted=lambda: True) -> Hold | None:
         self.wanted = wanted

@@ -200,7 +200,7 @@ async def test_without_the_bridge_behaviour_is_unchanged(bridge):
         "unduck",
         "resume",
     ]
-    assert w.sound.released == []
+    assert w.sound.ended() == []
     assert await sound(w) is None
 
 
@@ -235,7 +235,7 @@ async def asked(w: World) -> None:
 async def test_one_hold_spans_follow_ups():
     w = await with_bridge(Settings(follow_up="auto"))
     await asked(w)
-    assert len(w.ha.runs) == 2 and w.sound.released == []
+    assert len(w.ha.runs) == 2 and w.sound.ended() == []
     run = w.ha.runs[-1]
     run.emit("run-start", STARTED)
     run.emit("stt-end", {"stt_output": {"text": "the kitchen"}})
@@ -243,12 +243,12 @@ async def test_one_hold_spans_follow_ups():
     run.emit("tts-end", {"tts_output": {"url": "/api/tts_proxy/answer.mp3"}})
     run.emit("run-end")
     await settle()
-    assert len(w.player.played) == 2 and w.sound.released == []
+    assert len(w.player.played) == 2 and w.sound.ended() == []
     w.player.finish()
     await w.clock.advance(20)
     assert w.state == "idle"
     assert w.sound.reasons == ["assist_speech"]
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 async def cancelled(w: World) -> None:
@@ -287,7 +287,7 @@ async def connection_lost(w: World) -> None:
 async def dismissed(w: World) -> None:
     await asked(w)
     await w.clock.advance(20)
-    assert w.sound.released == []  # held while the question waits for a press
+    assert w.sound.ended() == []  # held while the question waits for a press
     assert (await w.execute("cancel"))["result"] == {"action": "dismissed"}
 
 
@@ -306,7 +306,7 @@ async def restarted(w: World) -> None:
     await answered(w)
     assert (await w.execute("toggle"))["result"] == {"action": "restart"}
     await settle(60)
-    assert w.service.session.turn == 2 and w.sound.released == []
+    assert w.service.session.turn == 2 and w.sound.ended() == []
     await w.execute("cancel")
 
 
@@ -322,8 +322,10 @@ async def stopped_while_it_ends(w: World) -> None:
     await answered(w)
     await w.execute("cancel")
     await settle(60)
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
     await asyncio.wait_for(w.service.stop(), 1)
+    # Interrupted by the stop, so done again there: the port ends nothing twice.
+    assert w.sound.ended("i1") == ["i1"]
 
 
 async def stopped(w: World) -> None:
@@ -359,7 +361,8 @@ async def test_every_end_releases_once(end, silenced):
     await end(w)
     await settle(60)
     assert w.sound.reasons == ["assist_speech"]
-    assert w.sound.released == ["i1"]
+    again = ["i1"] if end is stopped_while_it_ends else []
+    assert w.sound.ended(*again) == ["i1"]
     assert w.sound.active == []
     if end is not stopped_while_it_begins:  # else it is ended by asking what the bridge holds
         assert w.order.index("resume") < w.order.index("release")
@@ -367,7 +370,7 @@ async def test_every_end_releases_once(end, silenced):
         assert w.order.index("silence") < w.order.index("release")
     if "stopped" not in end.__name__:
         await w.service.stop()
-        assert w.sound.released == ["i1"]
+        assert w.sound.ended() == ["i1"]
 
 
 async def test_unconfirmed_release_keeps_text_and_reports_it():
@@ -396,7 +399,7 @@ async def test_players_that_cannot_be_played_again_do_not_keep_the_hold():
     working, w.media.resume = w.media.resume, broken  # type: ignore[method-assign]
     await w.execute("cancel")
     w.media.resume = working  # type: ignore[method-assign]
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 @pytest.mark.parametrize("stop", [False, True])
@@ -413,12 +416,12 @@ async def test_volume_is_restored_before_the_hold_ends(stop):
     w.ducker.restore = slow_restore  # type: ignore[method-assign]
     ending = asyncio.create_task(w.service.stop() if stop else w.execute("cancel"))
     await settle(60)
-    assert w.sound.released == [] and "unduck" not in w.order
+    assert w.sound.ended() == [] and "unduck" not in w.order
     gate.set()
     await ending
     await settle()
     assert w.order[-3:] == ["unduck", "resume", "release"]
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 async def test_a_slow_give_back_does_not_delay_the_next_answer_without_a_bridge():
@@ -446,7 +449,7 @@ async def test_the_next_exchange_asks_only_once_the_last_hold_is_given_back():
     w.sound.end_gate = asyncio.Event()
     await w.execute("cancel")
     await w.execute("activate")
-    assert w.sound.reasons == ["assist_speech"] and w.sound.released == ["i1"]
+    assert w.sound.reasons == ["assist_speech"] and w.sound.ended() == ["i1"]
     w.sound.end_gate.set()
     await settle()
     w.sound.end_gate = None
@@ -454,7 +457,7 @@ async def test_the_next_exchange_asks_only_once_the_last_hold_is_given_back():
     assert w.order[2:] == ["take", "pause", "duck", "unduck", "resume", "release", "take", "pause", "duck"]
     assert await sound(w) == "free"
     await w.execute("cancel")
-    assert w.sound.released == ["i1", "i2"]
+    assert w.sound.ended() == ["i1", "i2"]
 
 
 async def test_a_late_answer_is_held_by_the_exchange_that_asked():
@@ -467,10 +470,10 @@ async def test_a_late_answer_is_held_by_the_exchange_that_asked():
     w.sound.answer()
     await settle()
     assert await sound(w) == "busy" and w.publisher.changes > changes
-    assert w.sound.released == []  # the film stays paused while the assistant speaks
+    assert w.sound.ended() == []  # the film stays paused while the assistant speaks
     w.player.finish()
     await w.clock.advance(20)
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
     assert w.order[-2:] == ["resume", "release"]
 
 
@@ -481,7 +484,7 @@ async def test_a_late_answer_after_the_exchange_is_given_back_at_once(again):
     await w.execute("activate")
     w.sound.active.clear()  # the bridge does not list what it is still beginning
     await w.execute("cancel")
-    assert w.sound.released == []
+    assert w.sound.ended() == []
     w.sound.active.append("i1")
     answer = w.sound.answer
     w.sound.unanswered = False
@@ -489,7 +492,7 @@ async def test_a_late_answer_after_the_exchange_is_given_back_at_once(again):
         await w.execute("activate")
     answer()
     await settle()
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
     assert await sound(w) == ("free" if again else None)
 
 
@@ -529,28 +532,28 @@ async def test_a_late_answer_is_given_back_after_the_voice_stopped_and_the_volum
     late_while_stopping, voice_first
 ):
     w, voice, volumes = late_while_stopping
-    assert "release" not in w.order and w.sound.released == []
+    assert "release" not in w.order and w.sound.ended() == []
     first, second = (voice, volumes) if voice_first else (volumes, voice)
     first.set()
     await settle(60)
-    assert "release" not in w.order and w.sound.released == []
+    assert "release" not in w.order and w.sound.ended() == []
     second.set()
     await settle(60)
     assert w.order.index("silence") < w.order.index("release")
     assert w.order.index("unduck") < w.order.index("release")
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 async def test_a_late_answer_that_is_not_given_back_yet_is_at_a_stop(late_while_stopping):
     w, voice, volumes = late_while_stopping
     stopping = asyncio.create_task(w.service.stop())
     await settle(60)
-    assert w.sound.released == []
+    assert w.sound.ended() == []
     voice.set()
     volumes.set()
     await asyncio.wait_for(stopping, 1)
     assert w.order[-4:] == ["silence", "unduck", "resume", "release"]
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 async def over_unanswered(w: World):
@@ -575,16 +578,16 @@ async def test_a_slow_end_of_a_late_hold_does_not_delay_the_next_exchange():
     w.sound.end_gate = asyncio.Event()
     late()
     await settle()
-    assert w.sound.released == ["i1"]  # asked for, and not answered yet
+    assert w.sound.ended() == ["i1"]  # asked for, and not answered yet
     await answered(w)
     assert len(w.sound.reasons) == 2 and w.sound.active == ["i2"]
     assert w.order[-4:] == ["take", "pause", "duck", "speech"]
     w.sound.end_gate.set()
     await settle()
-    assert w.sound.released == ["i1"] and await sound(w) == "free"
+    assert w.sound.ended() == ["i1"] and await sound(w) == "free"
     await w.execute("cancel")
     await settle(60)
-    assert w.sound.released == ["i1", "i2"]
+    assert w.sound.ended() == ["i1", "i2"]
 
 
 @pytest.mark.parametrize("arrives", ["while it asks", "after it asked"])
@@ -601,7 +604,7 @@ async def test_a_late_hold_is_adopted_by_an_exchange_without_one(own, arrives):
     if arrives == "while it asks":
         late()
         await settle()
-    assert w.sound.released == [] and await sound(w) is None
+    assert w.sound.ended() == [] and await sound(w) is None
     w.sound.gate.set()
     await settle()
     changes = w.publisher.changes
@@ -609,17 +612,17 @@ async def test_a_late_hold_is_adopted_by_an_exchange_without_one(own, arrives):
         late()
         await settle()
         assert w.publisher.changes > changes
-    assert w.sound.released == [] and await sound(w) is not None
+    assert w.sound.ended() == [] and await sound(w) is not None
     await w.clock.advance(5)
-    assert w.sound.released == []  # nothing plays again while the assistant listens
+    assert w.sound.ended() == []  # nothing plays again while the assistant listens
     await w.execute("cancel")
     await settle(60)
     assert w.order[-3:] == ["unduck", "resume", "release"]
     # What the bridge may have begun for the exchange itself is ended as well.
-    assert w.sound.released == (["i1"] if own == "refused" else ["i1", "i2"])
+    assert w.sound.ended() == (["i1"] if own == "refused" else ["i1", "i2"])
     assert await sound(w) is None
     await w.service.stop()
-    assert w.sound.released == (["i1"] if own == "refused" else ["i1", "i2"])
+    assert w.sound.ended() == (["i1"] if own == "refused" else ["i1", "i2"])
 
 
 async def test_an_own_late_hold_after_an_adopted_one_is_ended():
@@ -629,13 +632,13 @@ async def test_an_own_late_hold_after_an_adopted_one_is_ended():
     await w.execute("activate")
     late()
     await settle()
-    assert w.sound.released == [] and await sound(w) == "free"
+    assert w.sound.ended() == [] and await sound(w) == "free"
     w.sound.answer()
     await settle()
-    assert w.sound.released == ["i2"] and await sound(w) == "free"
+    assert w.sound.ended() == ["i2"] and await sound(w) == "free"
     await w.execute("cancel")
     await settle(60)
-    assert w.sound.released == ["i2", "i1"]
+    assert w.sound.ended() == ["i2", "i1"]
 
 
 async def test_a_late_hold_is_ended_when_the_exchange_has_its_own():
@@ -645,13 +648,13 @@ async def test_a_late_hold_is_ended_when_the_exchange_has_its_own():
     await w.execute("activate")
     late()
     await settle()
-    assert w.sound.released == []  # it is not known yet whether it is needed
+    assert w.sound.ended() == []  # it is not known yet whether it is needed
     w.sound.gate.set()
     await settle()
-    assert w.sound.released == ["i1"] and w.sound.active == ["i2"]
+    assert w.sound.ended() == ["i1"] and w.sound.active == ["i2"]
     await w.execute("cancel")
     await settle(60)
-    assert w.sound.released == ["i1", "i2"]
+    assert w.sound.ended() == ["i1", "i2"]
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -666,15 +669,15 @@ async def test_a_late_hold_that_waits_for_the_voice_waits_for_the_next_exchange_
     if refused:
         w.sound.output = None
     await w.execute("activate")
-    assert w.sound.released == [] and len(w.sound.reasons) == 1
+    assert w.sound.ended() == [] and len(w.sound.reasons) == 1
     voice.set()
     await settle(60)
     assert len(w.sound.reasons) == 2
-    assert w.sound.released == ([] if refused else ["i1"])
+    assert w.sound.ended() == ([] if refused else ["i1"])
     assert await sound(w) == "free"
     await w.execute("cancel")
     await settle(60)
-    assert w.sound.released == (["i1"] if refused else ["i1", "i2"])
+    assert w.sound.ended() == (["i1"] if refused else ["i1", "i2"])
     assert w.order[-3:] == ["unduck", "resume", "release"]
 
 
@@ -685,10 +688,10 @@ async def test_a_late_hold_adopted_is_given_back_at_a_stop():
     await w.execute("activate")
     late()
     await settle()
-    assert w.sound.released == []
+    assert w.sound.ended() == []
     await asyncio.wait_for(w.service.stop(), 1)
     assert w.order[-3:] == ["unduck", "resume", "release"]
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 async def test_a_hold_that_comes_while_the_service_stops_is_given_back():
@@ -707,18 +710,18 @@ async def test_a_hold_that_comes_while_the_service_stops_is_given_back():
 
     w.sound.reconcile = answered_meanwhile  # type: ignore[method-assign]
     await asyncio.wait_for(w.service.stop(), 1)
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
 
 
 async def test_a_begin_that_is_never_answered_is_reconciled_when_the_exchange_is_over():
     w = await with_bridge()
     w.sound.unanswered = True
     await answered(w)
-    assert w.sound.reconciled == [set()] and w.sound.released == []
+    assert w.sound.reconciled == [set()] and w.sound.ended() == []
     w.player.finish()
     await w.clock.advance(20)
     assert w.sound.reconciled == [set(), set()]
-    assert w.sound.released == ["i1"]
+    assert w.sound.ended() == ["i1"]
     w.sound.unanswered = False
     await w.execute("activate")
     await w.execute("cancel")
@@ -744,7 +747,7 @@ async def test_volumes_that_cannot_be_put_back_do_not_keep_the_hold_at_a_stop():
     with pytest.raises(RuntimeError):
         await w.service.stop()
     w.ducker.restore = working  # type: ignore[method-assign]
-    assert w.order[-2:] == ["resume", "release"] and w.sound.released == ["i1"]
+    assert w.order[-2:] == ["resume", "release"] and w.sound.ended() == ["i1"]
 
 
 async def test_a_stop_while_the_players_are_played_again_gives_the_hold_back_after_them():
@@ -758,9 +761,9 @@ async def test_a_stop_while_the_players_are_played_again_gives_the_hold_back_aft
 
     w.media.resume = hanging  # type: ignore[method-assign]
     await w.execute("cancel")
-    assert w.sound.released == []
+    assert w.sound.ended() == []
     await w.service.stop()
-    assert w.order[-2:] == ["resume", "release"] and w.sound.released == ["i1"]
+    assert w.order[-2:] == ["resume", "release"] and w.sound.ended() == ["i1"]
 
 
 @pytest.mark.parametrize("command", ["cancel", "back", "finish", "toggle"])
@@ -774,7 +777,7 @@ async def test_commands_are_carried_out_while_the_bridge_has_not_answered(comman
         assert w.state == "idle"
     else:
         await w.execute("cancel")
-    assert w.sound.released == []
+    assert w.sound.ended() == []
     w.sound.gate.set()
     await settle(60)
-    assert w.sound.released == ["i1"] and w.player.played == []
+    assert w.sound.ended() == ["i1"] and w.player.played == []

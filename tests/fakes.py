@@ -258,7 +258,8 @@ class FakeSound:
     opens (a bridge that waits for a player to close the sound output). `output` None: refused.
     `unanswered`: `take` gives up, and `answer` is the bridge's late answer. `end_gate` holds the
     answer to `release`. `held` has the ids given out and not released, which `reconcile` never ends;
-    `released` every id that was ended, by `release` or `reconcile`."""
+    `released` every id that was ended, by `release` or `reconcile`, and `releases` the id of every
+    call of `release`, whether or not it ended anything."""
 
     def __init__(self, order: list[str]) -> None:
         self.order = order
@@ -274,6 +275,7 @@ class FakeSound:
         self.active: list[str] = []
         self.held: set[str] = set()
         self.released: list[str] = []
+        self.releases: list[str] = []
         self.reconciled: list[set[str]] = []
 
     async def watch(self) -> None:
@@ -299,6 +301,7 @@ class FakeSound:
 
     async def release(self, hold: Hold) -> None:
         self.order.append("release")
+        self.releases.append(hold.interruption_id)
         self.held.discard(hold.interruption_id)
         if hold.interruption_id in self.active:
             self.active.remove(hold.interruption_id)
@@ -311,6 +314,12 @@ class FakeSound:
         for interruption_id in [i for i in self.active if i not in held | self.held]:
             self.active.remove(interruption_id)
             self.released.append(interruption_id)
+
+    def ended(self, *again: str) -> list[str]:
+        """The ids that were ended, in order. None may have been released twice, but for `again`."""
+        twice = [i for n, i in enumerate(self.releases) if i in self.releases[:n]]
+        assert twice == list(again), f"released again: {twice}"
+        return self.released
 
 
 class FakeLock:

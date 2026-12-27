@@ -282,6 +282,20 @@ def test_question_whose_speech_failed_is_read_and_not_listened_for(follow_up):
     assert runs(talk.activate("remote", 20)) == [StartRun(2, "c1")]
 
 
+def test_question_already_being_spoken_when_its_speech_fails_is_listened_for():
+    """The voice plays on to its end, so the person heard the question."""
+    talk = Session(Settings())
+    talk.activate("remote", 0)
+    talk.update(events.RunStarted(1, "c1"), 0.1)
+    talk.update(events.Transcript("Turn on the lamp"), 0.9)
+    talk.update(events.IntentDone("Which one?", False, "c1", True), 1)
+    assert talk.update(events.SpeechReady("/answer.mp3"), 1) == [Play("/answer.mp3")]
+    assert talk.update(events.Failed("tts-failed", ""), 2) == []
+    assert (talk.state, talk.turn) == (RESPONDING, 1)
+    assert talk.playback_finished(5) == [StartRun(2, "c1")]
+    assert (talk.state, talk.turn, talk.hearing) == (WAKE, 2, True)
+
+
 def test_speech_that_fails_before_the_answer_is_whole_is_an_error():
     talk = Session(Settings())
     talk.activate("remote", 0)

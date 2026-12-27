@@ -251,7 +251,7 @@ async def test_cancel_during_spawn_stops_the_voice_before_end(stubs, monkeypatch
         await w.execute("cancel")
         await until(lambda: "release" in w.order)
         assert w.order.index("stop confirmed") < w.order.index("release")
-        assert w.sound.released == ["i1"]
+        assert w.sound.ended() == ["i1"]
     finally:
         World.started.remove(w)
         await w.service.stop()

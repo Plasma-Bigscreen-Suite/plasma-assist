@@ -9,6 +9,7 @@ import pytest
 
 from plasma_assist.core import events, session
 from plasma_assist.core.session import (
+    ERROR,
     IDLE,
     RESPONDING,
     WAKE,
@@ -264,6 +265,31 @@ def test_streamed_answer_is_cut_to_4000_characters_at_every_piece():
     assert talk.update(events.ResponseDelta("c"), 3) == [Say(whole)]
     # An end without the text keeps what was streamed.
     assert talk.update(events.IntentDone("", False, "c1", False), 4) == [Say(whole)]
+
+
+@pytest.mark.parametrize("follow_up", ["auto", "press"])
+def test_question_whose_speech_failed_is_read_and_not_listened_for(follow_up):
+    """As one that could not be played: the person may not know there was a question."""
+    talk = Session(Settings(follow_up=follow_up))
+    talk.activate("remote", 0)
+    talk.update(events.RunStarted(1, "c1"), 0.1)
+    talk.update(events.Transcript("Turn on the lamp"), 0.9)
+    talk.update(events.IntentDone("Which one?", False, "c1", True), 1)
+    assert talk.update(events.Failed("tts-failed", ""), 2) == []  # the run is over: nothing to cancel
+    assert (talk.state, talk.deadline) == (RESPONDING, 2 + reading_time("Which one?"))
+    assert talk.tick(talk.deadline) == [Unduck(), Resume()]
+    assert (talk.state, talk.last_outcome, talk.awaiting_reply) == (IDLE, "done", False)
+    assert runs(talk.activate("remote", 20)) == [StartRun(2, "c1")]
+
+
+def test_speech_that_fails_before_the_answer_is_whole_is_an_error():
+    talk = Session(Settings())
+    talk.activate("remote", 0)
+    talk.update(events.RunStarted(1, "c1"), 0.1)
+    talk.update(events.Transcript("Who directed Dune?"), 0.9)
+    talk.update(events.ResponseDelta("Denis"), 1)
+    assert talk.update(events.Failed("tts-failed", ""), 2) == [CancelRun(1), Say(events.DEFAULT_MESSAGE)]
+    assert talk.state == ERROR
 
 
 def test_long_answer_is_cut_to_4000_characters_and_still_spoken():

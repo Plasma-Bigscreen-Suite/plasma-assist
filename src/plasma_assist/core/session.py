@@ -79,6 +79,8 @@ SPEECH_QUIET = 0.75
 PLAYBACK_MAX = 120.0
 # Home Assistant's answer when another device already took this wake-up: not an error to show.
 DUPLICATE = "duplicate_wake_up_detected"
+# How the codes of a failed text to speech start.
+SPEECH_FAILURE = "tts-"
 # A held turn let go sooner than this after it began was a brush of the button: nothing is sent.
 MIN_HOLD = 0.3
 HOLD = "hold"
@@ -179,6 +181,8 @@ class _Turn:
     run_ended: bool = False
     playing: bool = False
     answer: str = ""
+    # The answer is whole (what came before was a part of it) and has words.
+    answered: bool = False
     follow_up: bool = False
     held: bool = False
     since: float = 0.0
@@ -354,6 +358,12 @@ class Session:
             if update.code == DUPLICATE:
                 # Another satellite heard the same wake word first and has the command.
                 return self._finish(now, follow_up=False, outcome="cancelled")
+            if update.code.startswith(SPEECH_FAILURE) and turn.answered:
+                # Only the voice is missing: the answer stays, to be read. As after speech that could
+                # not be played, a question is not listened for (one still being spoken is).
+                turn.run_ended = True
+                turn.follow_up = turn.follow_up and turn.playing
+                return self._settle(now)
             return self._fail(update.code, now)
         if isinstance(update, events.RunStarted):
             if self.state != WAKE or turn.run_started:
@@ -390,6 +400,7 @@ class Session:
         if isinstance(update, events.IntentDone):
             effects = self._end_audio(now) if self.state == LISTENING else []
             turn.answer = update.text or turn.answer
+            turn.answered = bool(turn.answer)
             # Home Assistant's own decision, and only about words the person said in this turn.
             turn.follow_up = update.continue_conversation and turn.heard
             if update.conversation_id:

@@ -10,7 +10,7 @@ import pytest
 from plasma_assist.adapters.cards import HomeAssistantCards
 from plasma_assist.adapters.homeassistant import Client
 from plasma_assist.core import credentials, events
-from plasma_assist.core.session import ERROR_HOLD
+from plasma_assist.core.session import ERROR_HOLD, reading_time
 from plasma_assist.core.settings import Settings
 from tests.fake_ha import TTS_BODY, Behaviour, FakeHomeAssistant
 from tests.fakes import World
@@ -117,6 +117,42 @@ async def test_tts_disabled_requests_intent_end_stage():
         await w.clock.advance(20)
         assert w.state == "idle" and w.publisher.responses == ["Turned on the lights"]
         assert fake.received.tts_fetches == 0 and w.player.played == []
+
+
+async def test_answer_whose_speech_failed_stays_as_text():
+    async with television(late_error="tts-failed") as (fake, w):
+        await ask(w)
+        assert w.publisher.responses == ["Turned on the lights"]
+        assert fake.received.tts_fetches == 0 and w.player.played == []
+        reading = reading_time("Turned on the lights")
+        await w.clock.advance(reading - 0.1)
+        assert w.state in ANSWERED
+        await w.clock.advance(0.2)
+        assert w.state == "idle" and w.service.session.last_outcome == "done"
+        # The conversation goes on as after any other answer.
+        await ask(w)
+        assert fake.received.runs[1]["conversation_id"] == f"01conversation{fake.received.run_ids[0]}"
+
+
+@pytest.mark.parametrize(
+    ("failure", "responses"),
+    [
+        ({"error": "tts-not-supported"}, []),
+        ({"late_error": "tts-failed", "answer": ""}, [""]),
+        ({"late_error": "intent-failed"}, ["Turned on the lights"]),
+    ],
+    ids=["speech, before the answer", "speech, without an answer", "something else, after the answer"],
+)
+async def test_any_other_failure_is_an_error_turn(failure, responses):
+    async with television(**failure) as (_, w):
+        assert (await w.execute("activate", source="remote"))["ok"]
+        await until(lambda: w.state in ("listening", "error"))
+        if w.state == "listening":
+            await w.audio(b"\x01\x00" * 320)
+        await until(lambda: w.state == "error")
+        assert w.publisher.responses == [*responses, events.DEFAULT_MESSAGE]
+        await w.clock.advance(ERROR_HOLD)
+        assert w.state == "idle" and w.service.session.last_outcome == "error"
 
 
 async def test_tool_results_in_events_are_ignored():

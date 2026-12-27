@@ -93,6 +93,8 @@ class Behaviour:
     # Failures.
     refuse: str | None = None  # error code of the result
     error: str | None = None  # error event code after run-start
+    # Error event code once the answer is there (after intent-end), in place of its speech.
+    late_error: str | None = None
     drop_after_bytes: int | None = None  # close the connection after this much audio
     hold: bool = False  # never answer after the audio: for cancellation
     # Home Assistant's own pipeline timeout: the cancelled run sends run-end, then the WebSocket
@@ -572,6 +574,12 @@ class _Connection:
                 "intent-end",
                 {**behaviour.intent_extra, "processed_locally": True, "intent_output": output},
             )
+            if behaviour.late_error:
+                await self.event(
+                    run_id, "error", {"code": behaviour.late_error, "message": "scripted failure"}
+                )
+                await self.event(run_id, "run-end", None)
+                return
             if behaviour.tts and message["end_stage"] == "tts":
                 await self.event(run_id, "tts-start", {"engine": "tts.fake", "tts_input": behaviour.answer})
                 tts_output = {

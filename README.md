@@ -111,6 +111,14 @@ the programs' names only.
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
 speak. Home Assistant's own transcript replaces them when you stop.
 
+**A phone as the microphone.** With Couchloom Cast on the television, a paired phone that you allowed
+there can speak or type to the assistant, also on a television without a microphone. It is the same
+assistant: the turn shows on the television with the phone's name and is answered there, or runs
+silently with the answer only on the phone. The person at the television wins: `cancel` and Back end a
+phone's turn, and the assistant button takes over with a turn of its own. While any turn runs a phone is
+told that the assistant is busy. See
+[privacy.md](docs/privacy.md#a-phone-as-the-microphone).
+
 ### A Bigscreen Remote button
 
 [Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as

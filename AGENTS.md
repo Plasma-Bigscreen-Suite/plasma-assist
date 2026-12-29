@@ -1,10 +1,12 @@
 # Plasma Assist: notes for agents
 
 A system-wide voice assistant for KDE Plasma Bigscreen. `plasma-assist-voice` (Python, package
-`plasma_assist`) owns `org.bigscreen.Assist` on the session bus and streams one microphone turn at
-a time to Home Assistant's `assist_pipeline/run`; `plasma-assist-overlay` (C++/QML, `overlay/`)
+`plasma_assist`) owns `org.bigscreen.Assist` on the session bus and streams one turn at a time to Home
+Assistant's `assist_pipeline/run`, from the television's microphone or from a stream Couchloom Cast
+hands over on the session bus (`org.bigscreen.Assist.Input`, `remote_input.py`: a phone's microphone,
+or typed text); `plasma-assist-overlay` (C++/QML, `overlay/`)
 shows it on a layer-shell surface that never takes focus. Contracts: `docs/contracts.md` in
-`Plasma-Bigscreen-Suite/plasma-bigscreen-suite`, sections 1, 4, 5, 8 and 9.
+`Plasma-Bigscreen-Suite/plasma-bigscreen-suite`, sections 1, 4, 5, 8, 9 and 14.
 
 ## Rules
 
@@ -18,6 +20,8 @@ shows it on a layer-shell surface that never takes focus. Contracts: `docs/contr
   (`pymicro-wakeword`) and `partials` (`sherpa-onnx`). Add nothing else.
 - `core/` does no I/O. `service.py` imports no adapter. QML holds no decisions: bindings to model
   properties and animations only.
+- `tests/fixtures/input` is shared with couchloom-cast, which holds a stamped copy: change it only with
+  the contract.
 - No sudo anywhere, no network listener, no command executed on behalf of a request. Tokens are
   never logged, never in argv, never in `get_state`. TLS verification is never disabled.
 - 100% combined line coverage over `src/plasma_assist` and `overlay/src`, gated in CI. No

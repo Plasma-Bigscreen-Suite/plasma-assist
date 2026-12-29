@@ -76,6 +76,17 @@ check on the television itself:
    and the answer that was cut off is not heard again.
 5. Your own mute and volume are not touched: mute the output, ask again, and it stays muted.
 
+## Speaking or typing from a phone
+
+Nothing more to set up in Home Assistant: a phone paired with Couchloom Cast uses the same
+connection, pipeline and television device as the remote's button. A spoken request is an ordinary
+pipeline run; a typed one is a run that starts at the conversation agent (`start_stage: intent`), so it
+works without speech to text. **Settings → Voice assistants → Assist → debug** shows both.
+
+What the assistant can do is decided by Home Assistant: the entities you expose, and the agent of the
+pipeline. "Pause" usually does not match with the built-in agent, because the assistant has already
+paused the players for the turn; a silent request does not pause them.
+
 ## Voice timers
 
 Home Assistant sets a timer by voice only for a device that can take one: "set a timer for five

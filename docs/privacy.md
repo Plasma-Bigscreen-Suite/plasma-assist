@@ -1,7 +1,7 @@
 # What leaves the television
 
-Plasma Assist sends microphone audio to one place only: the Home Assistant server you entered
-with `plasma-assist setup`. It does not record to disk, and it has no cloud service of its own.
+Plasma Assist sends audio, from the television's microphone or from a phone you allowed, and typed
+requests to one place only: the Home Assistant server you entered with `plasma-assist setup`. It does not record to disk, and it has no cloud service of its own.
 What Home Assistant does with the audio (its speech-to-text and conversation agent, local or in
 a cloud) is set up in Home Assistant, not here.
 
@@ -38,8 +38,32 @@ In every mode:
 - The overlay shows whenever a turn is in progress. In Home Assistant mode the dot shows the
   rest of the time.
 
+## A phone as the microphone
+
+With Couchloom Cast on the television, a paired phone can speak or type to the assistant. That is
+off for every phone until you allow it, for that phone, on the television (Couchloom Cast → Phones).
+
+- **The way of the audio.** The phone sends it to Couchloom Cast on the television, which checks the
+  phone and passes it to the assistant over a private socket. The assistant keeps at most 3 seconds
+  of it in memory while Home Assistant starts, and sends it to Home Assistant over the connection it
+  has anyway. Typed text goes the same way. Nothing of it is written to disk.
+- **What comes back** (what was heard, and the answer as text) goes only to Couchloom Cast, for the
+  phone that asked.
+- **Who may ask.** The assistant takes such a turn only from the program that owns
+  `org.bigscreen.Cast` on your session bus at that moment, which it asks the bus each time. It still
+  opens no network port.
+- **On the screen** a turn shows as any other, with the phone's name. A phone can also ask silently: the
+  assistant then shows and says nothing on the television, and what was asked still happens.
+- **The television's microphone** is not used for a phone's turn, and is not listened to while one runs.
+  `plasma-assist mute` is about the television's microphone only: it does not stop a phone. Locking
+  the screen does, and so do Back, `cancel` and the assistant button.
+- **The log** has one line per turn: its id, whether it was audio or text, where the answer went, how
+  long it took, how many bytes, and how it ended. Never what was said, typed or answered.
+- **Conversations** stay apart: a phone never continues the television's, nor the other way round.
+
 Live captions (`plasma-assist setup --captions`) run a speech recogniser on the television; the
-audio they read is the same audio that goes to Home Assistant, sent once.
+audio they read is the same audio that goes to Home Assistant, sent once. For a phone's turn the
+phone sees them too.
 
 ## Security model
 
@@ -61,6 +85,9 @@ audio they read is the same audio that goes to Home Assistant, sent once.
 - **No root, no listener.** Nothing is installed or run as root. The assistant opens no network
   port; it only connects out to Home Assistant. Other programs talk to it over your session bus
   (`org.bigscreen.Assist`).
+- **The input interface.** `org.bigscreen.Assist.Input` takes a turn from Couchloom Cast with a socket
+  passed over the session bus. The request is checked strictly, the caller must own
+  `org.bigscreen.Cast`, one turn runs at a time, and what waits in memory is bounded.
 - **The settings interface.** `org.bigscreen.Assist.Local`, on the same session bus, is what the
   settings window uses: it reads and changes the settings with the same checks as the file, and
   saves the address and token only after Home Assistant accepted them. Any program of yours can

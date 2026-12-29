@@ -138,6 +138,8 @@ class Run:
             return
         self.finished = True
         self._connection.runs.pop(self.id, None)
+        # Home Assistant sends nothing more for it: whoever follows `events` is let go here.
+        self._queue.put_nowait(("run-end", None))
         try:
             await self._connection.command({"type": "unsubscribe_events", "subscription": self.id})
         except HomeAssistantError as error:

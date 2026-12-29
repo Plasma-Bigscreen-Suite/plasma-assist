@@ -184,6 +184,15 @@ async def test_cancel_mid_run(fake, connected):
     assert len(fake.received.audio[run.id]) == 2
 
 
+async def test_who_follows_a_cancelled_run_is_let_go(fake, connected):
+    fake.behaviour.hold = True
+    run = await connected.run("intent", "intent", text="turn off the light")
+    following = asyncio.create_task(collect(run))
+    await until(lambda: fake.received.runs)
+    await run.cancel()
+    assert (await asyncio.wait_for(following, 5))[-1] == ("run-end", None)
+
+
 async def test_cancel_after_home_assistant_ended_the_run(fake, connected, caplog):
     fake.behaviour.vad_bytes = 2
     run = await connected.run("stt", "tts")

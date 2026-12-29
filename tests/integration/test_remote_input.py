@@ -3,17 +3,26 @@ tests/fixtures/input/flows with the fake Home Assistant (as a program) and a fak
 The television has no microphone in any of them."""
 
 import asyncio
+import json
 import os
 import re
+import socket
 from pathlib import Path
 
 import pytest
 from dbus_next.aio import MessageBus
 
+from plasma_assist.adapters.homeassistant import Client
+from plasma_assist.adapters.input_stream import StreamInput
+from plasma_assist.core import credentials
 from tests.component.test_lock import NAME as SCREENSAVER
 from tests.component.test_lock import PATH as SCREENSAVER_PATH
 from tests.component.test_lock import FakeScreenSaver
 from tests.fake_cast import FakeCast
+from tests.fake_ha import Behaviour, FakeHomeAssistant
+from tests.fake_mpris import PREFIX, serve
+from tests.fakes import World
+from tests.helpers import until
 from tests.input_fixtures import FLOWS, load
 
 
@@ -179,18 +188,91 @@ async def test_a_stop_tells_the_caller(harness, cast):
 
 
 async def test_a_full_start_buffer_and_live_audio_do_not_end_the_turn(harness, cast):
-    """Two seconds at once, then live frames while Home Assistant starts the run."""
-    await begin(harness, {})
+    """Two seconds at once, then live frames while Home Assistant takes 2.7 s to start the run."""
+    await begin(harness, {"start_delay": 2.7})
     _, stream = await cast.open(load("open-audio-hold"))
     sent = await stream.audio(64000)
-    for _ in range(25):
+    began = asyncio.get_running_loop().time()
+    for number in range(150):  # three seconds, in step with the clock
         sent += await stream.audio(640)
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(max(0.0, began + 0.02 * (number + 1) - asyncio.get_running_loop().time()))
     await stream.message({"type": "end"})
     assert (await stream.rest())[-1]["type"] == "result"
     (run,) = harness.fake()["runs"]
     assert harness.run_audio(run["id"]) == sent
     await harness.stop()
+
+
+@pytest.mark.parametrize("name", ["open-audio-hold", "open-text"])
+@pytest.mark.parametrize("call", ["Pause", "Next"])
+async def test_a_request_about_what_plays_finds_it_playing(harness, cast, name, call):
+    """The agent acts only on a player that plays, as Home Assistant's own does. What it did stays:
+    a film paused by the request is not played again when the turn ends."""
+    bus, film = await serve("Sendspin.integration")
+    try:
+        await begin(harness, {"media_player": f"{PREFIX}Sendspin.integration", "media_call": call})
+        _, stream = await cast.open(load(name))
+        if name == "open-audio-hold":
+            await stream.audio(6400)
+            await stream.message({"type": "end"})
+        assert (await stream.rest())[-1]["response"] == "Turned on the lights"
+        await cast.until(lambda s: s["state"] == "idle", what="the end of the turn", limit=25)
+        assert await harness.stop() == 0
+        assert film.called == [call]
+        assert film.status == ("Paused" if call == "Pause" else "Playing")
+        assert len(harness.stubs("pw-play")) == 1
+    finally:
+        bus.disconnect()
+
+
+async def test_cancelled_turns_leave_no_task_behind():
+    """The service with the real client, in this process: phones and the television, over and over."""
+    fake = FakeHomeAssistant(Behaviour(token="t" * 40, hold=True))
+    await fake.start()
+    target = credentials.target(fake.url)
+    client = Client(lambda: (target, "t" * 40))
+    serving = asyncio.create_task(client.serve())
+    await until(lambda: client.connected)
+    w = World()
+    w.service.ha = client
+    await w.service.start()
+
+    async def turn(begin) -> None:
+        runs = len(fake.received.runs)
+        await begin()
+        await until(lambda: len(fake.received.runs) > runs)
+        await w.execute("cancel")
+
+    def phone(name):
+        async def begin() -> None:
+            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            with ours:
+                reply = await w.service.remote.open(json.dumps(load(name)), StreamInput(theirs.detach()), yes)
+            assert json.loads(reply)["ok"], reply
+
+        return begin
+
+    async def yes() -> bool:
+        return True
+
+    async def button() -> None:
+        assert (await w.execute("activate"))["ok"]
+
+    try:
+        kinds = (phone("open-text"), phone("open-silent"), button)
+        for begin in kinds:
+            await turn(begin)
+        await asyncio.sleep(0.2)
+        before = len(asyncio.all_tasks())
+        for _ in range(20):
+            for begin in kinds:
+                await turn(begin)
+        await until(lambda: len(asyncio.all_tasks()) <= before)
+    finally:
+        await w.service.stop()
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+        await fake.stop()
 
 
 @pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="counts descriptors in /proc")

@@ -44,7 +44,7 @@ With Couchloom Cast on the television, a paired phone can speak or type to the a
 off for every phone until you allow it, for that phone, on the television (Couchloom Cast → Phones).
 
 - **The way of the audio.** The phone sends it to Couchloom Cast on the television, which checks the
-  phone and passes it to the assistant over a private socket. The assistant keeps at most 3 seconds
+  phone and passes it to the assistant over a private socket. The assistant keeps at most 5 seconds
   of it in memory while Home Assistant starts, and sends it to Home Assistant over the connection it
   has anyway. Typed text goes the same way. Nothing of it is written to disk.
 - **What comes back** (what was heard, and the answer as text) goes only to Couchloom Cast, for the

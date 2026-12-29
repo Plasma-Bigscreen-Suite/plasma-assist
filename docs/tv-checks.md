@@ -72,8 +72,9 @@ Needs a Couchloom Cast with voice on the television and a paired phone that is a
 assistant, to speak and to type.
 
 18. Start a video. On the phone press the microphone button and say "turn on the lights".
-    - The panel shows on the television with the phone's name; the video pauses; the answer is spoken on
-      the television and shown on the phone; then the video plays again.
+    - The panel shows on the television with the phone's name; the video goes on, turned down; the
+      answer is spoken on the television and shown on the phone; then the video is as loud as before.
+    - Say "pause", then "next song" with music playing: each is done, and the video stays paused.
 19. The same with the answer set to silent: nothing shows or sounds on the television and the video goes
     on; the light changes; the phone shows the answer.
 20. Type a request on the phone: the panel shows it as the question.

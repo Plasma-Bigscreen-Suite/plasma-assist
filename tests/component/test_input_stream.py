@@ -1,6 +1,7 @@
 """The stream of a turn from Couchloom Cast on a real socket pair, and its D-Bus object."""
 
 import asyncio
+import errno
 import json
 import os
 import socket
@@ -67,6 +68,29 @@ async def test_the_last_event_arrives_although_audio_is_still_coming():
     cast.close()
     await asyncio.sleep(0.05)
     assert heard.audio == [] and heard.stops == []
+
+
+async def test_a_caller_that_closed_its_end_already():
+    stream, cast, heard = await pair()
+    cast.close()  # not noticed here yet
+    stream.send({"type": "cancelled", "reason": "caller"})
+    stream.finish()
+    await until(lambda: stream._socket.fileno() == -1)
+    assert heard.stops == []
+
+
+async def test_a_socket_that_cannot_be_shut_down_any_more_is_closed(monkeypatch):
+    """As macOS answers for a caller that is gone (ENOTCONN), whenever that is noticed."""
+    stream, cast, heard = await pair()
+
+    def gone() -> None:
+        raise OSError(errno.ENOTCONN, "Socket is not connected")
+
+    monkeypatch.setattr(stream._transport, "write_eof", gone)
+    stream.finish()
+    assert await cast.rest() == []
+    cast.close()
+    assert heard.stops == []
 
 
 async def test_a_caller_that_does_not_close_is_closed_after_a_while(monkeypatch):

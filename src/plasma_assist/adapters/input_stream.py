@@ -106,7 +106,11 @@ class StreamInput(asyncio.Protocol):
 
     def _end(self, transport: asyncio.Transport) -> None:
         if not transport.is_closing():
-            transport.write_eof()
+            try:
+                transport.write_eof()
+            except OSError:  # the caller closed its end already: nobody reads the last event
+                transport.close()
+                return
             self._linger = asyncio.get_running_loop().call_later(LINGER, transport.close)
 
     # asyncio.Protocol.

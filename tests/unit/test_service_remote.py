@@ -151,7 +151,8 @@ async def test_the_answer_is_spoken_and_other_programs_give_way():
     w.player.finish()
     await settle()
     assert w.publisher.changes == changes + 1  # said as soon as it may
-    assert w.order == ["recover volumes", "recover players", "pause", "duck", "speech", "speech done"]
+    # What plays goes on, turned down.
+    assert w.order == ["recover volumes", "recover players", "duck", "speech", "speech done"]
     # Only shown now: the next request may take its place, and nothing plays in between.
     assert not busy(w)
     reply, _ = await hand_over(w)
@@ -159,7 +160,8 @@ async def test_the_answer_is_spoken_and_other_programs_give_way():
     assert w.service.session.last_outcome == "done"
     assert w.order[-1] == "speech done"
     await w.execute("cancel")
-    assert w.order[-2:] == ["unduck", "resume"]
+    await settle()
+    assert w.order[-2:] == ["speech done", "unduck"]
 
 
 async def test_a_silent_turn_changes_nothing_but_busy():
@@ -270,8 +272,8 @@ async def test_a_full_start_buffer_and_live_audio_fit_and_more_than_that_ends_th
     _, stream = await hand_over(w)
     for _ in range(20):
         stream.audio(b"\x01\x00" * 1600)  # two seconds at once
-    for _ in range(50):
-        stream.audio(PCM)  # and a second of speech while Home Assistant starts the run
+    for _ in range(150):
+        stream.audio(PCM)  # and three seconds of speech while Home Assistant starts the run
     await settle()
     assert w.state == "wake"
     assert not stream.finished
@@ -280,7 +282,7 @@ async def test_a_full_start_buffer_and_live_audio_fit_and_more_than_that_ends_th
     assert stream.last["reason"] == "overflow"
     assert (stream.last["code"], stream.last["sent"]) == ("invalid_request", False)
     assert w.state == "error"
-    assert remote_input.MAX_WAITING == 96000
+    assert remote_input.MAX_WAITING == 160000
 
 
 @pytest.mark.parametrize("destination", ["tv", "silent"])
@@ -321,7 +323,11 @@ async def test_the_button_takes_over(destination):
     assert w.state == "wake" and w.capture.running
     assert w.publisher.origins == (["Pixel 8", ""] if destination == "tv" else [])
     # Paused and ducked once, and not put back in between.
-    assert w.order == ["recover volumes", "recover players", "pause", "duck"]
+    way = ["duck", "pause"] if destination == "tv" else ["pause", "duck"]
+    assert w.order == ["recover volumes", "recover players", *way]
+    await w.execute("cancel")
+    await settle()
+    assert w.order[4:] == ["unduck", "resume"]
 
 
 async def test_the_button_only_stops_a_phone_when_no_turn_can_start():
@@ -330,7 +336,7 @@ async def test_the_button_only_stops_a_phone_when_no_turn_can_start():
     assert (await w.execute("toggle"))["error"]["code"] == "unavailable"
     assert stream.last["reason"] == "tv"
     assert w.state == "idle"
-    assert w.order[-2:] == ["unduck", "resume"]
+    assert w.order[-2:] == ["duck", "unduck"]
 
 
 @pytest.mark.parametrize("destination", ["tv", "silent"])
@@ -439,6 +445,26 @@ async def test_a_stream_that_breaks_at_once_or_speaks_nonsense():
     assert stream.last == {"type": "cancelled", "reason": "caller"}
     stream.gone("closed")  # and then it closes: nothing more
     assert len(stream.events) == 1
+
+
+@pytest.mark.parametrize("method", ["send", "finish"])
+@pytest.mark.parametrize("destination", ["tv", "silent"])
+async def test_a_stream_that_fails_keeps_nobody_waiting(destination, method, caplog):
+    w = await world()
+    stream = FakeStream()
+
+    def fails(*_):
+        raise RuntimeError("private words")
+
+    setattr(stream, method, fails)
+    await hand_over(w, stream=stream, destination=destination)
+    assert busy(w)
+    stream.on_control("cancel")
+    await settle()
+    assert not busy(w) and not w.service.remote.active
+    assert "RuntimeError" in caplog.text and "private words" not in caplog.text
+    reply, _ = await hand_over(w)
+    assert reply["ok"]
 
 
 @pytest.mark.parametrize(

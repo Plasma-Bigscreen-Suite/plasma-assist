@@ -84,8 +84,9 @@ pipeline run; a typed one is a run that starts at the conversation agent (`start
 works without speech to text. **Settings → Voice assistants → Assist → debug** shows both.
 
 What the assistant can do is decided by Home Assistant: the entities you expose, and the agent of the
-pipeline. "Pause" usually does not match with the built-in agent, because the assistant has already
-paused the players for the turn; a silent request does not pause them.
+pipeline. The built-in agent pauses or skips only a player that plays. So a phone's turn does not pause
+the players, it only turns them down; a turn at the television does pause them, and there "pause" and
+"next" usually do not match with the built-in agent.
 
 ## Voice timers
 

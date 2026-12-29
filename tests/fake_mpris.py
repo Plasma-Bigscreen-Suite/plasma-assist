@@ -57,6 +57,10 @@ class StandInPlayer(ServiceInterface):
         if self.on_play is not None:
             self.on_play()
 
+    @method()
+    async def Next(self):
+        await self._answer("Next")
+
     @dbus_property(access=PropertyAccess.READ)
     def PlaybackStatus(self) -> "s":
         return self.status

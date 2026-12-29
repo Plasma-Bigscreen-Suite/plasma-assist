@@ -119,6 +119,12 @@ phone's turn, and the assistant button takes over with a turn of its own. While 
 told that the assistant is busy. See
 [privacy.md](docs/privacy.md#a-phone-as-the-microphone).
 
+What plays is not paused for a phone's turn, so "pause" and "next" find it playing, and a film you
+pause that way stays paused. It is turned down instead (`ducking`): while the phone listens and until
+the answer has been spoken, or for a typed request only while the answer is spoken. With `ducking` off
+it is paused for the spoken answer alone (`pause_playback`). Players still paused for a turn at the
+television whose answer is on screen play again when a phone takes over.
+
 ### A Bigscreen Remote button
 
 [Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as

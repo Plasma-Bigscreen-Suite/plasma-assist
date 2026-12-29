@@ -54,6 +54,14 @@ A turn handed over by Couchloom Cast (`open`, remote.py) has an `Origin`: a phon
 typed request. It continues the conversation its caller names and leaves the television's own alone,
 never opens a follow-up turn, and a held one asks for its run at once (the phone knows already that
 its button is held). What its caller is told is read from `progress`.
+
+Media players are not paused for such a turn. Its request is often about what plays ("pause", "next"),
+and Home Assistant does that only to a player that plays; and a player that the request paused must
+stay paused, which a pause and a resume of our own around it could undo. Other sound, the players'
+too, is turned down instead: from the start while a phone listens, so that its microphone hears the
+person and not the television, and for a typed request only when the answer is spoken. With `ducking`
+off, the players that play then are paused for the spoken answer (`pause_playback`). What an earlier
+exchange at the television had paused plays again before the turn starts.
 """
 
 from dataclasses import dataclass, field
@@ -332,9 +340,10 @@ class Session:
 
     def open(self, request: remote.OpenRequest, now: float) -> list[Effect]:
         """Couchloom Cast hands a turn over, when idle or while the last answer is only shown
-        (`showing`), which it replaces: other programs then stay paused and ducked."""
+        (`showing`), which it replaces: what is ducked then stays so, what is paused plays again."""
         if self._turn is not None:
             self.hand_over(now)
+        effects = self.give_back() if self._paused else []
         self.turns += 1
         self.reply_until = None
         self._origin = remote.SOURCE
@@ -347,7 +356,9 @@ class Session:
             text=request.text,
             conversation_id=request.conversation_id,
         )
-        return [*self._give_way(), *self._request_run(now)]
+        if request.text is None:
+            effects += self._duck()
+        return [*effects, *self._request_run(now)]
 
     def end_audio(self, now: float) -> list[Effect]:
         """The caller of a turn that listens has no more audio."""
@@ -496,7 +507,10 @@ class Session:
             if self.state not in (RESPONDING, EXECUTING) or not self.settings.tts or turn.playing:
                 return []
             turn.playing = True
-            return [Play(update.url)]
+            effects = []
+            if turn.origin.remote:
+                effects = self._duck() if self.settings.ducking or self._ducked else self._pause()
+            return [*effects, Play(update.url)]
         if isinstance(update, events.RunEnded):
             turn.run_ended = True
             if self.state in (RESPONDING, EXECUTING):
@@ -580,14 +594,19 @@ class Session:
     def _give_way(self) -> list[Effect]:
         """Other programs give way to a new turn: players pause first, then the rest is ducked. A
         reply to a question asked back finds them so already, and does not do it again."""
-        effects: list[Effect] = []
-        if self.settings.pause_playback and not self._paused:
-            self._paused = True
-            effects.append(Pause())
-        if self.settings.ducking and not self._ducked:
-            self._ducked = True
-            effects.append(Duck())
-        return effects
+        return [*self._pause(), *self._duck()]
+
+    def _pause(self) -> list[Effect]:
+        if self._paused or not self.settings.pause_playback:
+            return []
+        self._paused = True
+        return [Pause()]
+
+    def _duck(self) -> list[Effect]:
+        if self._ducked or not self.settings.ducking:
+            return []
+        self._ducked = True
+        return [Duck()]
 
     def give_back(self) -> list[Effect]:
         """The exchange is over: the volumes come back up first, so a player plays again at its

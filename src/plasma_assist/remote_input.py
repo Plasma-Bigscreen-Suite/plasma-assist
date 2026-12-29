@@ -4,8 +4,8 @@
 
 - It answers `Open`, starts the turn, moves the caller's audio to the turn's run, and tells the caller
   how the turn goes (core/remote.py `Relay`), up to exactly one last event.
-- Destination `tv`: the turn is one of the service's own session, so the overlay, the voice, ducking,
-  pausing and cards work as for any turn.
+- Destination `tv`: the turn is one of the service's own session, so the overlay, the voice and cards
+  work as for any turn. Other programs are turned down, but what plays goes on (session.py).
 - Destination `silent`: the turn has a session of its own that nothing publishes. The service's session
   is not touched, so no property changes and no signal is emitted but `StateChanged` for
   `remote_input.busy`.
@@ -36,8 +36,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# The phone's start buffer (2 s, sent at once) and what is said while Home Assistant starts the run.
-MAX_WAITING = 3 * BYTES_PER_SECOND
+# The phone's start buffer (2 s, sent at once), and 3 s of speech while Home Assistant starts the run.
+MAX_WAITING = 5 * BYTES_PER_SECOND
 
 
 class RemoteTurn:
@@ -250,11 +250,11 @@ class RemoteInput:
         progress = None if turn.over else turn.session.progress
         news = turn.relay.cancelled(turn.reason) if progress is None else turn.relay.progress(progress)
         for event in news:
-            turn.stream.send(event)
+            self._quietly(turn.stream.send, event)
         turn.moved.set()
         if turn.relay.outcome is not None and not turn.told:
             turn.told = True
-            turn.stream.finish()
+            self._quietly(turn.stream.finish)
             if turn.pump is not None:
                 turn.pump.cancel()
             origin = turn.request.origin
@@ -270,6 +270,14 @@ class RemoteInput:
             )
         if progress is None:
             self._turn = None
+
+    @staticmethod
+    def _quietly(work: Callable[..., None], *arguments: Any) -> None:
+        """A stream that fails takes nothing with it: the turn goes on, and it ends when it ends."""
+        try:
+            work(*arguments)
+        except Exception as error:  # which kind, never what it carried
+            log.error("the stream of a turn failed: %s", type(error).__name__)
 
     def _apply(self, turn: RemoteTurn, effects: list[session.Effect]) -> None:
         service = self._service

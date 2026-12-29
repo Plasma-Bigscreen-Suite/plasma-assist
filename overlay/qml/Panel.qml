@@ -54,10 +54,23 @@ Rectangle {
             objectName: "question"
             width: parent.width
             text: panel.assist.question
+            textFormat: Text.PlainText
             color: "#b4bec9"
             font.pixelSize: panel.appearance.questionPixelSize
             wrapMode: Text.WordWrap
             maximumLineCount: 2
+            elide: Text.ElideRight
+            visible: text !== ""
+        }
+
+        // The phone the turn came from, by the name its owner gave it.
+        Text {
+            objectName: "from"
+            width: parent.width
+            text: panel.assist.from
+            textFormat: Text.PlainText
+            color: "#b4bec9"
+            font.pixelSize: panel.appearance.questionPixelSize
             elide: Text.ElideRight
             visible: text !== ""
         }
@@ -73,6 +86,7 @@ Rectangle {
                 objectName: "responseText"
                 width: parent.width
                 text: panel.assist.response
+                textFormat: Text.PlainText
                 color: "white"
                 font.pixelSize: panel.appearance.responsePixelSize
                 wrapMode: Text.WordWrap

@@ -232,6 +232,63 @@ private Q_SLOTS:
         QTRY_VERIFY(!f.views.main().isVisible());
     }
 
+    void aPhonesTurnSaysWhereItCameFrom()
+    {
+        Appearance still;
+        still.motion = QStringLiteral("none");
+        Fixture f(still);
+        f.views.follow(QSize(1920, 1080));
+        QQuickItem *from = f.item("from");
+        answered(f.model);
+        f.layOut();
+        const qreal without = f.item("panel")->height();
+        QVERIFY(!from->isVisible());
+        f.model.setState(QStringLiteral("idle"));
+
+        // From the first frame, before anything is heard.
+        f.model.setState(QStringLiteral("listening"));
+        f.model.setOrigin(QStringLiteral("Pixel 8"));
+        QVERIFY(from->isVisible());
+        QCOMPARE(from->property("text").toString(), QStringLiteral("from Pixel 8"));
+        answered(f.model);
+        f.layOut();
+        QVERIFY(f.item("panel")->height() > without);
+        // The same words as the question in size and colour, between it and the answer.
+        QQuickItem *question = f.item("question");
+        QCOMPARE(from->property("font").value<QFont>().pixelSize(), question->property("font").value<QFont>().pixelSize());
+        QCOMPARE(from->property("color").value<QColor>(), question->property("color").value<QColor>());
+        QVERIFY(question->y() < from->y());
+        QVERIFY(from->y() < f.item("response")->y());
+        // The longest name stays on one line.
+        f.model.setOrigin(QString(40, QLatin1Char('W')));
+        QCOMPARE(from->property("lineCount").toInt(), 1);
+        QVERIFY(from->property("truncated").toBool());
+
+        // A turn at the television looks as it always did.
+        f.model.setState(QStringLiteral("idle"));
+        f.model.setOrigin(QString());
+        answered(f.model);
+        f.layOut();
+        QVERIFY(!from->isVisible());
+        QCOMPARE(f.item("panel")->height(), without);
+    }
+
+    void whatAPhoneSendsIsShownAsItIs()
+    {
+        Fixture f;
+        f.views.follow(QSize(1920, 1080));
+        const QString markup = QStringLiteral("<b>x</b><img src=\"http://127.0.0.1:9/x.png\">");
+        f.model.setState(QStringLiteral("processing"));
+        f.model.setOrigin(markup);
+        f.model.setTranscript(markup, false);
+        f.model.setTranscript(markup, true);
+        f.model.setResponse(markup);
+        // Text.PlainText: nothing is laid out as rich text and no picture is fetched.
+        for (const char *name : {"captions", "from", "question", "responseText"}) {
+            QCOMPARE(f.item(name)->property("textFormat").toInt(), int(Qt::PlainText));
+        }
+    }
+
     void aHeldTurnSaysSoUntilWordsCome()
     {
         Appearance still;

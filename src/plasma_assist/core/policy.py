@@ -30,9 +30,18 @@ def microphone_refusal(conditions: Conditions) -> Refusal | None:
 
 def activation_refusal(conditions: Conditions) -> Refusal | None:
     """Why a turn cannot start now, or None. The order is what the person can fix first."""
-    refusal = microphone_refusal(conditions)
-    if refusal is not None:
-        return refusal
+    return microphone_refusal(conditions) or home_assistant_refusal(conditions)
+
+
+def remote_refusal(conditions: Conditions) -> Refusal | None:
+    """Why a turn from Couchloom Cast cannot start now, or None. It brings its own microphone or
+    text: the television's, and whether that is muted, do not matter."""
+    if conditions.locked:
+        return Refusal("locked", "the session is locked")
+    return home_assistant_refusal(conditions)
+
+
+def home_assistant_refusal(conditions: Conditions) -> Refusal | None:
     if not conditions.configured:
         return Refusal("unavailable", "Home Assistant is not set up: run plasma-assist setup")
     if not conditions.connected:

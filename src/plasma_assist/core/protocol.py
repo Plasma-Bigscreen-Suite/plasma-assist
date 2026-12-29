@@ -196,6 +196,8 @@ class Status:
     expanded: str | None = None
     # The Glance experience `expand` would open now, or None.
     expandable: str | None = None
+    # What Couchloom Cast may hand over now (remote.py), or None in a build without it.
+    remote_input: dict[str, Any] | None = None
 
 
 def capabilities(status: Status) -> list[str]:
@@ -210,7 +212,7 @@ def capabilities(status: Status) -> list[str]:
 
 def state_result(status: Status) -> dict[str, Any]:
     """The result of `get_state` (contracts.md, sections 1 and 4)."""
-    return {
+    result = {
         "protocol": PROTOCOL,
         "component": COMPONENT,
         "version": status.version,
@@ -230,3 +232,6 @@ def state_result(status: Status) -> dict[str, Any]:
         "expanded": status.expanded,
         "expandable": status.expandable,
     }
+    if status.remote_input is not None:
+        result["remote_input"] = status.remote_input
+    return result

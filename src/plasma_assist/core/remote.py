@@ -108,10 +108,12 @@ def parse(raw: str) -> OpenRequest:
     if unknown:
         raise refuse(f"Open has no key {unknown[0][:64]!r} for {source}")
     mode, text = decoded.get("mode"), decoded.get("text")
+    if isinstance(text, str):
+        text = text.strip()
     if source == AUDIO and mode not in MODES:
         raise refuse(f"mode must be one of: {', '.join(MODES)}")
     if source == TEXT and not _printable(text, MAX_TEXT):
-        raise refuse(f"text must be 1 to {MAX_TEXT} characters without control characters")
+        raise refuse(f"text must be 1 to {MAX_TEXT} code points without control characters")
     if not _printable(decoded.get("label"), MAX_LABEL):
         raise refuse(f"label must be 1 to {MAX_LABEL} characters without control characters")
     conversation = decoded.get("conversation_id")

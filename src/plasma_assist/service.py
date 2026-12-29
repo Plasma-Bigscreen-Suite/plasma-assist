@@ -47,6 +47,8 @@ in the unit tests. The rules, from the plan's decisions:
   compact answer comes back, as after Back), and opens again with the new end when time is added.
   Closing it never touches the timer. Events outside a turn only keep the table; a finished timer
   is announced by the integration, not here.
+- Turns from Couchloom Cast, a phone as the microphone or a typed request, are remote_input.py's.
+  While one runs the television's microphone and its wake word are not listened to.
 """
 
 import asyncio
@@ -60,6 +62,7 @@ from functools import partial
 from typing import Any
 
 from .core import events, policy, protocol, session, timers
+from .core import remote as cast
 from .core import settings as rules
 from .core.audio import LevelMeter, PreRoll, bytes_for
 from .core.cards import Card
@@ -85,6 +88,7 @@ from .ports import (
     Updates,
     WakeWord,
 )
+from .remote_input import RemoteInput
 
 log = logging.getLogger(__name__)
 
@@ -242,6 +246,10 @@ class Service:
         self._caller: str | None = None
         self._holder: str | None = None
         self._gone: deque[str] = deque(maxlen=REMEMBERED_GONE)
+        self.remote = RemoteInput(self)
+        self._published_busy = False
+        # The phone whose turn the exchange on screen is, "" for one from the television.
+        self._from = self._published_from = ""
 
         # What is on screen besides the turn.
         self._question = ""
@@ -306,6 +314,7 @@ class Service:
 
     async def stop(self) -> None:
         run, self._run = self._run, None
+        await self.remote.close()
         if run is not None:
             await self._quietly(run.cancel())
         self._apply(self.session.cancel(self.clock()))
@@ -398,7 +407,18 @@ class Service:
     async def _command_toggle(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """A press of the button. Idle: the same as activate. The person's own turn listening:
         what was heard is sent. Anywhere else in a turn (thinking, speaking, acting, an error, a
-        follow-up turn listening): it stops, and a new turn listens for a new request at once."""
+        follow-up turn listening): it stops, and a new turn listens for a new request at once. A
+        phone's turn stops, and the press does what it does without one."""
+        if self.remote.active and not self.remote.silent:
+            # Other programs stay paused and ducked for the new turn, if it starts.
+            self._apply(self.session.hand_over(self.clock()))
+            try:
+                await self._command_activate(arguments)
+            except Refusal:
+                self._apply(self.session.give_back())
+                raise
+            return {"action": session.ACTIVATE}
+        self.remote.cancel(cast.TELEVISION)
         if self.session.state == session.IDLE:
             await self._command_activate(arguments)
             return {"action": session.ACTIVATE}
@@ -426,7 +446,7 @@ class Service:
         refusal = policy.activation_refusal(self.conditions())
         if refusal is not None:
             raise refusal
-        if self.session.state != session.IDLE:
+        if self.session.state != session.IDLE or self.remote.active:
             return {"prepared": False}
         self._pressed.clear()
         self._prepared_until = self.clock() + PREPARE_HOLD
@@ -453,7 +473,9 @@ class Service:
         return kept
 
     async def _command_finish(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        """The button of a held turn was let go."""
+        """The button of a held turn was let go. A phone's turn is not the button's."""
+        if self.session.origin.remote:
+            return {"finished": "nothing"}
         result, effects = self.session.finish(self.clock())
         self._apply(effects)
         return {"finished": result}
@@ -468,6 +490,7 @@ class Service:
     async def _command_cancel(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Stop the turn in progress; when idle with a question asked back waiting for a press,
         dismiss it (and its conversation)."""
+        self.remote.cancel(cast.TELEVISION)
         self._drop_exchange()
         dismissed, effects = self.session.dismiss()
         if dismissed:
@@ -485,7 +508,7 @@ class Service:
         if self._expanded is not None:
             await self._collapse(dismiss=True)
             return {"action": "collapsed"}
-        if not self.presented:
+        if not self.remote.cancel(cast.TELEVISION) and not self.presented:
             return {"action": "none"}
         self._drop_exchange()
         _, effects = self.session.end(self.clock())
@@ -688,7 +711,7 @@ class Service:
         muted = arguments["muted"]
         if muted:
             self._end_prepare()
-        if muted and self.session.state != session.IDLE:
+        if muted and self.session.state != session.IDLE and not self.session.origin.remote:
             self._apply(self.session.cancel(self.clock()))
         self._save(replace(self.settings, muted=muted))
         return {"muted": muted}
@@ -778,7 +801,7 @@ class Service:
         while self._capturing is not None:
             await asyncio.gather(self._capturing, return_exceptions=True)
         if self.capture.running:
-            if self.session.state != session.IDLE:
+            if self.session.state != session.IDLE and not self.session.origin.remote:
                 self._apply(self.session.cancel(self.clock()))
             await self.capture.stop()
         self.microphone = await self._microphone_present(target)
@@ -846,13 +869,14 @@ class Service:
             connected=self.ha.connected,
             pipeline=self.settings.pipeline,
             conversation=self.session.conversation(now),
-            partial_transcription=self._partials_engine() is not None,
+            partial_transcription=self.has_partials,
             last_outcome=self.session.last_outcome,
             mode=self.session.mode,
             awaiting_reply=self.session.awaiting_reply,
             presented=self.presented,
             expanded=self._expanded.experience if self._expanded else None,
             expandable=self._expandable(),
+            remote_input=self.remote.status(),
         )
         return protocol.state_result(status)
 
@@ -868,6 +892,7 @@ class Service:
             # Glance takes away what it shows while locked; the card is no longer the assistant's.
             self._expanded = None
             self._countdowns.clear()
+            self.remote.cancel(cast.LOCKED)
             self._drop_exchange()
             self._apply(self.session.cancel(self.clock()))
         self.publisher.changed()
@@ -879,8 +904,18 @@ class Service:
 
     def _begin_turn(self, source: str, mode: str = session.LISTEN) -> bool:
         """Start a turn unless one is in progress; whether one started."""
-        if self.session.state != session.IDLE:
+        if self.session.state != session.IDLE or self.remote.active:
             return False
+        kept = self.make_way()
+        self._phrase = self._detector.phrase if source == "wake_word" and self._detector else None
+        # What the microphone heard since the button went down (prepare) belongs to this turn.
+        self._turn_audio = bytearray(kept)
+        self._apply(self.session.activate(source, self.clock(), mode))
+        return True
+
+    def make_way(self) -> bytes:
+        """A turn is about to start: nothing else takes audio or belongs to it. What the microphone
+        kept for a press of the button (prepare), oldest first."""
         # A button press while Home Assistant listens for the wake word: that run gives way first,
         # so the two never take audio at the same time.
         wake_task, self._wake_task = self._wake_task, None
@@ -890,16 +925,15 @@ class Service:
             wake_task.cancel()
         if wake_run is not None:
             self._spawn(self._quietly(wake_run.cancel()))
-        self._phrase = self._detector.phrase if source == "wake_word" and self._detector else None
-        # What the microphone heard since the button went down (prepare) belongs to this turn.
-        self._turn_audio = bytearray(self._end_prepare())
-        self._apply(self.session.activate(source, self.clock(), mode))
-        return True
+        self._phrase = None
+        self._turn_audio = bytearray()
+        self._holder = None
+        return self._end_prepare()
 
     def _apply(self, effects: list[session.Effect]) -> None:
         for effect in effects:
             if isinstance(effect, session.StartRun):
-                self._spawn(self._start_run(effect.turn, effect.conversation_id, effect.hold))
+                self._spawn(self._start_run(effect.turn, effect.conversation_id, effect.hold, effect.text))
             elif isinstance(effect, session.EndAudio):
                 # Audio ends only after listening, which only the turn's own run can start.
                 assert self._run is not None and self._run_turn == effect.turn
@@ -959,16 +993,19 @@ class Service:
         except Exception as error:  # the run is over anyway; nothing more to do with it
             log.info("ending a run: %s", type(error).__name__)
 
-    async def _start_run(self, turn: int, conversation_id: str | None, hold: bool = False) -> None:
+    async def _start_run(
+        self, turn: int, conversation_id: str | None, hold: bool = False, text: str | None = None
+    ) -> None:
         end_stage = "tts" if self.settings.tts else "intent"
         try:
             run = await self.ha.run(
-                "stt",
+                "stt" if text is None else "intent",
                 end_stage,
                 pipeline=self.settings.pipeline,
                 conversation_id=conversation_id,
                 wake_word_phrase=self._phrase,
                 hold=hold,
+                text=text,
             )
         except Exception as error:
             if self.session.turn == turn:
@@ -1021,19 +1058,22 @@ class Service:
     # Keeping the world in step with the session.
 
     def _reconcile(self) -> None:
+        self.remote.sync()
         state = self.session.state
         if self.session.turns != self._seen_turns:
             # A new turn: nothing of the last exchange is shown or offered. A card it opened stays
             # on Glance, as Glance's own.
             self._seen_turns = self.session.turns
             self._question = self._answer = ""
+            self._from = self.session.origin.label
             self._offer = None
             self._expanded = None
             self._clear_recall()
         conditions = self.conditions()
         # A follow-up turn opens only while a turn could start at all.
-        self.session.can_listen = policy.activation_refusal(conditions) is None
-        active = self.session.hearing or self.testing or self._prepared_until is not None
+        self.session.can_listen = policy.activation_refusal(conditions) is None and not self.remote.silent
+        hearing = self.session.hearing and not self.session.origin.remote
+        active = hearing or self.testing or self._prepared_until is not None
         wanted = policy.capture_wanted(conditions, active=active) and not self._reopen
         if wanted != self.capture.running and self._capturing is None:
             self._capturing = asyncio.create_task(self._set_capture(wanted))
@@ -1048,6 +1088,10 @@ class Service:
         if awaiting != self._published_awaiting:
             self._published_awaiting = awaiting
             self.publisher.awaiting_reply(awaiting)
+        origin = self._from if self.presented else ""
+        if origin != self._published_from:
+            self._published_from = origin
+            self.publisher.origin(origin)
         # Before the state too: a turn that ends with its exchange still on screen stays shown.
         view = (self.presented, self._expanded.experience if self._expanded else "", bool(self._expandable()))
         published_view, self._published_view = self._published_view, view
@@ -1057,7 +1101,8 @@ class Service:
             self.publisher.expanded(view[1])
         if view[2] != published_view[2]:
             self.publisher.expandable(view[2])
-        if view != published_view and state == self._published[0]:
+        busy, self._published_busy = self._published_busy, self.remote.busy
+        if (view != published_view or busy != self._published_busy) and state == self._published[0]:
             self.publisher.changed()
         if (state, streaming) != self._published:
             if state != self._published[0]:
@@ -1107,7 +1152,7 @@ class Service:
         log.warning("the microphone stopped: %s", reason)
         self.microphone = False
         self.publisher.changed()
-        if self.session.state != session.IDLE:
+        if self.session.state != session.IDLE and not self.session.origin.remote:
             self._apply(self.session.update(events.Failed("microphone", reason), self.clock()))
         else:
             self._reconcile()
@@ -1137,7 +1182,12 @@ class Service:
             chunk = await self._queue.get()
             await self._route(chunk)
 
-    async def _route(self, chunk: bytes) -> None:
+    async def _route(self, chunk: bytes, remote: bool = False) -> None:
+        """Where a chunk goes: the microphone's, or with `remote` one from the phone that has the
+        turn. The microphone's is dropped for as long as a phone has it."""
+        if self.remote.active and not remote:
+            self._detector_fed = False
+            return
         state = self.session.state
         now = self.clock()
         if state in (session.WAKE, session.LISTENING) or (state == session.IDLE and self.testing):
@@ -1204,11 +1254,16 @@ class Service:
                 self._turn_audio.extend(lead)
 
     async def _caption(self, chunk: bytes) -> None:
+        text = await self.guess(chunk)
+        if text is not None:
+            self._apply(self.session.caption(text))
+
+    async def guess(self, chunk: bytes) -> str | None:
+        """What the local recogniser makes of the turn so far; None without one."""
         engine = self._partials_engine() if self.settings.captions else None
         if engine is None:
-            return
-        text = await self._executor(lambda: engine.feed(chunk))
-        self._apply(self.session.caption(text))
+            return None
+        return await self._executor(lambda: engine.feed(chunk))
 
     def _captions_reset(self) -> None:
         engine = self._partials_engine() if self.settings.captions else None
@@ -1221,6 +1276,10 @@ class Service:
             self._detector_model = settings.wake_word_model
             self._detector_fed = False
         return self._detector
+
+    @property
+    def has_partials(self) -> bool:
+        return self._partials_engine() is not None
 
     def _partials_engine(self) -> Partials | None:
         if not self._captions_loaded:
@@ -1236,6 +1295,7 @@ class Service:
             and self.capture.running
             and self.session.state == session.IDLE
             and self.session.accepts_wake_word(self.clock())
+            and not self.remote.active
         )
         if wanted and self._wake_task is None:
             self._wake_task = asyncio.create_task(self._wake_loop())

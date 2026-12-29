@@ -40,9 +40,11 @@ class HomeAssistant(Protocol):
         wake_word_phrase: str | None = None,
         buffer_seconds: float = 0,
         hold: bool = False,
+        text: str | None = None,
     ) -> PipelineRun:
         """Start a run; raises `HomeAssistantError` when Home Assistant refuses it or is not there.
-        `hold`: the audio ends only when `end_audio` is called (push-to-talk)."""
+        `hold`: the audio ends only when `end_audio` is called (push-to-talk). `text`: the request
+        of a run that starts at `intent`, which takes no audio."""
 
     async def fetch(self, path: str) -> bytes:
         """GET a path of Home Assistant (the spoken answer)."""
@@ -64,17 +66,36 @@ class HomeAssistant(Protocol):
         """The credentials changed: drop the connection and read them again now."""
 
 
-class Capture(Protocol):
-    """The microphone: raw 16 kHz mono s16 audio while running."""
-
-    target: str | None  # the PipeWire node recorded from at the next start; None: the default
+class AudioInput(Protocol):
+    """Where a turn's audio comes from: raw 16 kHz mono s16 while running."""
 
     @property
     def running(self) -> bool: ...
 
-    async def start(self, on_audio: Callable[[bytes], None], on_stop: Callable[[str], None]) -> None: ...
+    async def start(self, on_audio: Callable[[bytes], None], on_stop: Callable[[str], None]) -> None:
+        """`on_stop` is called, with the reason, when it stops by itself."""
 
     async def stop(self) -> None: ...
+
+
+class Capture(AudioInput, Protocol):
+    """The television's microphone."""
+
+    target: str | None  # the PipeWire node recorded from at the next start; None: the default
+
+
+class CallerStream(AudioInput, Protocol):
+    """The stream of a turn from Couchloom Cast: its audio in, the turn's events out. It stops by
+    itself when the caller's end closes ("closed") or sends what is no frame ("malformed")."""
+
+    # Called with remote.END or remote.CANCEL; set before `start`.
+    on_control: Callable[[str], None]
+
+    def send(self, event: dict[str, Any]) -> None:
+        """An event for the caller. Dropped when its end is closed."""
+
+    def finish(self) -> None:
+        """Nothing more comes: what was sent still arrives, then this end closes."""
 
 
 class Player(Protocol):
@@ -176,6 +197,9 @@ class Publisher(Protocol):
 
     def expandable(self, on: bool) -> None:
         """The answer on screen has a card that `expand` opens (or no longer has)."""
+
+    def origin(self, label: str) -> None:
+        """The name of the phone whose turn is on screen, "" for one from the television."""
 
 
 class GlanceError(Exception):

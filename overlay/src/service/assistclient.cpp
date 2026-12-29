@@ -94,7 +94,7 @@ void AssistClient::apply(const QVariantMap &properties)
     if (state.typeId() == QMetaType::QString) {
         m_model->setState(state.toString());
     }
-    // After State: the name of a turn that ended stays while the panel leaves.
+    // After State: a new turn drops the last one's name, then gets its own.
     const QVariant origin = properties.value(QStringLiteral("Origin"));
     if (origin.typeId() == QMetaType::QString) {
         m_model->setOrigin(origin.toString());

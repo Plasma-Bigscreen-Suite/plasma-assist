@@ -27,8 +27,10 @@ void AssistModel::setState(const QString &state)
     const bool wasDot = dotVisible();
     const bool wasHeld = held();
     const QString wasPrompt = prompt();
-    // A typed request from a phone has nothing to listen to and never passes through "wake".
-    const bool newTurn = next == QLatin1String("wake") || m_state == QLatin1String("idle");
+    // A typed request from a phone has nothing to listen to and never passes through "wake": it
+    // starts with "processing", also over the last answer. Within a turn that follows only hearing().
+    const bool typed = next == QLatin1String("processing") && !hearing();
+    const bool newTurn = next == QLatin1String("wake") || m_state == QLatin1String("idle") || typed;
     m_state = next;
     if (newTurn) {
         // Nothing of the last turn stays on screen.
@@ -208,7 +210,8 @@ void AssistModel::setExpandable(bool expandable)
 void AssistModel::setOrigin(const QString &label)
 {
     m_origin = label;
-    if (visible() || !label.isEmpty()) {
+    // The service empties it just before the panel leaves: only the next turn takes the name away.
+    if (!label.isEmpty()) {
         showOrigin();
     }
 }

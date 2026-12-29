@@ -198,6 +198,18 @@ private Q_SLOTS:
         model.setState(QStringLiteral("processing"));
         QCOMPARE(model.question(), QString());
         QCOMPARE(model.response(), QString());
+        // It may also take the place of an answer that is still shown.
+        model.setTranscript(QStringLiteral("turn on the lights"), true);
+        model.setState(QStringLiteral("executing"));
+        model.setResponse(QStringLiteral("Turned on the lights"));
+        model.setState(QStringLiteral("processing"));
+        QCOMPARE(model.question(), QString());
+        QCOMPARE(model.response(), QString());
+        // What is heard stays when the listening ends.
+        model.setState(QStringLiteral("listening"));
+        model.setTranscript(QStringLiteral("turn off"), true);
+        model.setState(QStringLiteral("processing"));
+        QCOMPARE(model.question(), QStringLiteral("turn off"));
     }
 
     void thePhoneOfATurn()
@@ -211,15 +223,19 @@ private Q_SLOTS:
         model.setOrigin(QStringLiteral("Pixel 8"));
         QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
         QCOMPARE(spy.count(), 1);
-        // The name stays while the panel leaves, and goes with the next turn.
-        model.setState(QStringLiteral("idle"));
+        // The service empties it before the turn's last state. The name stays while the panel leaves,
+        // and goes with the next turn.
         model.setOrigin(QString());
+        QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
+        model.setState(QStringLiteral("idle"));
         QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
         model.setState(QStringLiteral("wake"));
         QCOMPARE(model.from(), QString());
         // A turn at the television takes over while the phone's answer is still shown.
         model.setOrigin(QStringLiteral("Pixel 8"));
+        model.setState(QStringLiteral("responding"));
         model.setOrigin(QString());
+        model.setState(QStringLiteral("wake"));
         QCOMPARE(model.from(), QString());
         model.setOrigin(QStringLiteral("Pixel 8"));
         model.setConnected(false);

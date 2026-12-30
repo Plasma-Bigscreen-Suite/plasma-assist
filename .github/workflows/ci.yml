@@ -59,11 +59,10 @@ jobs:
       container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
       bootstrap: dnf -y -q install git python3 bash
       setup-lint: sh packaging/ci/setup.sh lint
+      # One job, one build: the levels run after each other, each in a session of its own. Also the
+      # service, for the overlay's test against it, on the television's Python.
+      combine-levels: unit component integration
       setup: >-
-        sh packaging/ci/setup.sh test
-        && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-      # Also the service, for the overlay's test against it, on the television's Python.
-      setup-integration: >-
         sh packaging/ci/setup.sh test
         && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
         && python3.12 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"

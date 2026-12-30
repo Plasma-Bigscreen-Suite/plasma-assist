@@ -262,6 +262,11 @@ jobs:
             libgcc_s.so.1
             libm.so.6
             libstdc++.so.6
+      # The very files that are released, at their own version.
+      - name: Install them as a television does, and start them
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: sh packaging/ci/verify-package.sh out "$VERSION"
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

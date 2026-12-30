@@ -1,0 +1,130 @@
+# The overlay and the release on KDE neon's own packages, as the televisions have them.
+# Never make this a required check, and never run it on pull requests or pushes: the neon archive
+# can be down for days. A run then fails and says so; CI and releases go on without it. This is the
+# only file that may use neon's servers, and no other may use this one (`forbid-hosts` in ci.yml).
+name: Live KDE neon
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: neon-live-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # The release files as ci.yml builds them, without neon.
+  release-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    env:
+      IMAGE_DIGEST: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates git >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup-release.sh
+      - name: Build the release files
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: sh packaging/ci/build-release.sh 0.0.0 out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: neon-live-release
+          path: out/*
+          if-no-files-found: error
+          retention-days: 3
+
+  neon:
+    needs: release-files
+    # Also when the release files could not be built: the archive's state is reported either way.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    env:
+      ARCHIVE: http://archive.neon.kde.org/user
+      FINGERPRINT: 444DABCF3667D0283F894EDDE6D4736255751E5D
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install git, curl and gpg from Ubuntu
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git gpg >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The committed key must be the one whose fingerprint is written above.
+      - name: Check the archive's key
+        run: |
+          found=$(gpg --show-keys --with-colons packaging/ci/neon-archive.asc | awk -F: '$1 == "fpr" { print $10; exit }')
+          if [ "$found" != "$FINGERPRINT" ]; then
+              echo "::error title=Wrong KDE neon key::neon-archive.asc has fingerprint $found, expected $FINGERPRINT"
+              exit 1
+          fi
+          install -D -m 0644 packaging/ci/neon-archive.asc /etc/apt/keyrings/neon-archive.asc
+      - name: Reach the KDE neon archive
+        id: archive
+        run: curl -fsSL --retry 3 --retry-delay 10 --max-time 60 -o /dev/null "$ARCHIVE/dists/noble/Release"
+      - name: Install Qt and LayerShellQt from the KDE neon archive
+        id: packages
+        run: |
+          echo "deb [signed-by=/etc/apt/keyrings/neon-archive.asc] $ARCHIVE noble main" > /etc/apt/sources.list.d/neon.list
+          apt-get update -qq
+          packages="build-essential cmake ninja-build python3 python3-venv dbus-daemon gcovr
+          qt6-base-dev qt6-declarative-dev qt6-shadertools qt6-wayland liblayershellqtinterface-dev"
+          if apt-cache show qt6-shadertools-dev >/dev/null 2>&1; then
+              packages="$packages qt6-shadertools-dev"
+          fi
+          apt-get install -y -qq --no-install-recommends $packages >/dev/null
+          echo "Qt $(qtpaths6 --qt-version), LayerShellQt $(dpkg-query -W -f '${Version}' liblayershellqtinterface-dev)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test the overlay on them
+        run: |
+          cmake -S overlay -B build/overlay -G Ninja
+          cmake --build build/overlay
+          python3 -m venv /tmp/assist
+          /tmp/assist/bin/pip install --quiet ".[test]"
+          ASSIST_PYTHON=/tmp/assist/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session -- \
+              ctest --test-dir build/overlay --output-on-failure --no-tests=error
+      - name: Build the release on them, install it and start it
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: |
+          sh packaging/ci/build-release.sh 0.0.0 out-neon
+          sh packaging/ci/verify-package.sh out-neon 0.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: neon-live-release
+          path: out
+      # What a television does: the released programs on neon's own Qt and LayerShellQt.
+      - name: Install the release files of ci.yml on them and start them
+        run: sh packaging/ci/verify-package.sh out 0.0.0
+      - name: Say what failed
+        if: failure()
+        env:
+          REACHED: ${{ steps.archive.outcome }}
+          INSTALLED: ${{ steps.packages.outcome }}
+        run: |
+          if [ "$REACHED" = failure ]; then
+              title="KDE neon archive unreachable"
+              text="$ARCHIVE does not answer with its noble release file. Nothing was tested on neon; CI and releases do not depend on it."
+          elif [ "$INSTALLED" = failure ]; then
+              title="KDE neon archive unusable"
+              text="$ARCHIVE answers, but its packages could not be installed. Nothing was tested on neon; CI and releases do not depend on it."
+          else
+              title="Failed on KDE neon"
+              text="The archive's state is not the cause: a step of this job failed. See its log."
+          fi
+          echo "::error title=$title::$text"
+          printf '### %s\n\n%s\n' "$title" "$text" >> "$GITHUB_STEP_SUMMARY"

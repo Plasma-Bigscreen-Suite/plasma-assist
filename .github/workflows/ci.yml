@@ -18,7 +18,7 @@ concurrency:
 permissions: {}
 
 jobs:
-  # The Python service: checks `ci / lint`, `ci / unit` and so on.
+  # The Python service: check `ci / lint` (also the unit and component tests), `ci / integration`.
   ci:
     permissions:
       contents: read
@@ -52,7 +52,7 @@ jobs:
       workflow-policy: true
 
   # The C++/QML overlay through the shared C++ workflow, in Fedora with its own Qt and LayerShellQt
-  # packages (packaging/ci/setup.sh): checks `overlay / lint`, `overlay / unit` and so on.
+  # packages (packaging/ci/setup.sh): checks `overlay / lint` and `overlay / unit` (all its tests).
   overlay:
     permissions:
       contents: read

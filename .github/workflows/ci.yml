@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 # Pushes to the default branch share one group and never cancel each other, so releases are made
@@ -47,6 +48,8 @@ jobs:
       forbid-hosts-allow: |
         .github/workflows/neon-live.yml
         packaging/ci/neon-archive.asc
+      # No cache and no other job's files in what is released.
+      workflow-policy: true
 
   # The C++/QML overlay through the shared C++ workflow, in Fedora with its own Qt and LayerShellQt
   # packages (packaging/ci/setup.sh): checks `overlay / lint`, `overlay / unit` and so on.

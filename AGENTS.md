@@ -24,6 +24,9 @@ shows it on a layer-shell surface that never takes focus. Contracts: `docs/contr
   exclusion markers except `if __name__ == "__main__":`.
 - Every merged change reaches televisions unattended through the nightly update: settings and
   credentials files an earlier release wrote must keep their meaning. Never rename a setting.
+- CI and releases never depend on KDE neon's servers (`forbid-hosts` in `ci.yml`); only the
+  scheduled `neon-live.yml` does. Release programs are built on Ubuntu 24.04 and need nothing newer
+  than the television has (`elf-floor` in `ci.yml`).
 - The television is live. Tests run on a private session bus (`tests/conftest.py` starts one),
   with `QT_QPA_PLATFORM=offscreen` and the stub audio tools of `tests/fixtures/bin` first in
   `PATH`. Never record from its microphone, never play audio on it, never run the installer there.

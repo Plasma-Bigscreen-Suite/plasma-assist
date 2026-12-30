@@ -34,6 +34,8 @@ jobs:
       component: tests/component
       # The real service and command as programs, with a fake Home Assistant and stub audio tools.
       integration: tests/integration
+      # One job, one setup: these take seconds. The integration level takes minutes, so it runs beside.
+      combine-levels: lint unit component
       lint: |
         ruff check: ruff check .
         ruff format: ruff format --check .

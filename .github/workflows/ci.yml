@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 # Pushes to the default branch share one group and never cancel each other, so releases are made
@@ -17,7 +18,7 @@ concurrency:
 permissions: {}
 
 jobs:
-  # The Python service: checks `ci / lint`, `ci / unit` and so on.
+  # The Python service: check `ci / lint` (also the unit and component tests), `ci / integration`.
   ci:
     permissions:
       contents: read
@@ -34,6 +35,8 @@ jobs:
       component: tests/component
       # The real service and command as programs, with a fake Home Assistant and stub audio tools.
       integration: tests/integration
+      # One job, one setup: these take seconds. The integration level takes minutes, so it runs beside.
+      combine-levels: lint unit component
       lint: |
         ruff check: ruff check .
         ruff format: ruff format --check .
@@ -45,9 +48,11 @@ jobs:
       forbid-hosts-allow: |
         .github/workflows/neon-live.yml
         packaging/ci/neon-archive.asc
+      # No cache and no other job's files in what is released.
+      workflow-policy: true
 
   # The C++/QML overlay through the shared C++ workflow, in Fedora with its own Qt and LayerShellQt
-  # packages (packaging/ci/setup.sh): checks `overlay / lint`, `overlay / unit` and so on.
+  # packages (packaging/ci/setup.sh): checks `overlay / lint` and `overlay / unit` (all its tests).
   overlay:
     permissions:
       contents: read
@@ -57,11 +62,10 @@ jobs:
       container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
       bootstrap: dnf -y -q install git python3 bash
       setup-lint: sh packaging/ci/setup.sh lint
+      # One job, one build: the levels run after each other, each in a session of its own. Also the
+      # service, for the overlay's test against it, on the television's Python.
+      combine-levels: unit component integration
       setup: >-
-        sh packaging/ci/setup.sh test
-        && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-      # Also the service, for the overlay's test against it, on the television's Python.
-      setup-integration: >-
         sh packaging/ci/setup.sh test
         && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
         && python3.12 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
@@ -261,6 +265,11 @@ jobs:
             libgcc_s.so.1
             libm.so.6
             libstdc++.so.6
+      # The very files that are released, at their own version.
+      - name: Install them as a television does, and start them
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: sh packaging/ci/verify-package.sh out "$VERSION"
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

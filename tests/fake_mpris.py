@@ -6,6 +6,7 @@ import asyncio
 import time
 from collections.abc import Callable
 
+from dbus_next import Variant
 from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError
 from dbus_next.service import PropertyAccess, ServiceInterface, dbus_property, method
@@ -20,9 +21,13 @@ class StandInPlayer(ServiceInterface):
     ) -> None:
         super().__init__("org.mpris.MediaPlayer2.Player")
         self.status = status
-        # Sendspin under Music Assistant reports a paused player as Stopped.
+        # Some players (Sendspin under Music Assistant) report a paused player as Stopped.
         self.paused_status = "Stopped" if stopped_when_paused else "Paused"
         self.can_pause = can_pause
+        # What it says of the track; None: refused, by a player that has nothing to say.
+        self.metadata: dict[str, Variant] | None = {"mpris:trackid": Variant("o", "/track/1")}
+        # How long after Pause the status changes: a player that asks a server first.
+        self.pause_delay = 0.0
         # Each call and the wall-clock time it came at, for comparing with other programs' logs.
         self.calls: list[tuple[str, float]] = []
         self.refuse = False
@@ -43,10 +48,16 @@ class StandInPlayer(ServiceInterface):
         if self.refuse:
             raise DBusError("org.mpris.MediaPlayer2.Error.Failed", f"{name} refused")
 
+    def _paused(self) -> None:
+        self.status = self.paused_status
+
     @method()
     async def Pause(self):  # no arguments, so no annotation (it would be read as a D-Bus type)
         await self._answer("Pause")
-        self.status = self.paused_status
+        if self.pause_delay:
+            asyncio.get_running_loop().call_later(self.pause_delay, self._paused)
+        else:
+            self._paused()
         if self.on_pause is not None:
             self.on_pause()
 
@@ -60,6 +71,12 @@ class StandInPlayer(ServiceInterface):
     @dbus_property(access=PropertyAccess.READ)
     def PlaybackStatus(self) -> "s":
         return self.status
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Metadata(self) -> "a{sv}":
+        if self.metadata is None:
+            raise DBusError("org.freedesktop.DBus.Error.InvalidArgs", "no such property")
+        return self.metadata
 
     @dbus_property(access=PropertyAccess.READ)
     def CanPause(self) -> "b":

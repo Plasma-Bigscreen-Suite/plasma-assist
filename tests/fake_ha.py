@@ -93,6 +93,8 @@ class Behaviour:
     # Failures.
     refuse: str | None = None  # error code of the result
     error: str | None = None  # error event code after run-start
+    # Error event code once the answer is there (after intent-end), in place of its speech.
+    late_error: str | None = None
     drop_after_bytes: int | None = None  # close the connection after this much audio
     hold: bool = False  # never answer after the audio: for cancellation
     # Home Assistant's own pipeline timeout: the cancelled run sends run-end, then the WebSocket
@@ -104,6 +106,8 @@ class Behaviour:
     stt_no_vad: bool = True
     # Entity ids the answer is about (intent-end's response.data.success).
     targets: list[str] = field(default_factory=list)
+    # Keys `intent-end` has besides Home Assistant's own, at each of its levels.
+    intent_extra: dict[str, Any] = field(default_factory=dict)
     # One turn per run, in order, each a dict of the fields above that change (transcript, answer,
     # action, continue_conversation, targets); the last one repeats.
     script: list[dict[str, Any]] = field(default_factory=list)
@@ -553,9 +557,11 @@ class _Connection:
                     "targets": [],
                     "success": [{"type": "entity", "name": name, "id": name} for name in behaviour.targets],
                     "failed": [],
+                    **behaviour.intent_extra,
                 },
             }
             output = {
+                **behaviour.intent_extra,
                 "response": response,
                 "conversation_id": conversation,
                 "continue_conversation": behaviour.continue_conversation
@@ -563,7 +569,17 @@ class _Connection:
                     behaviour.ask_back_runs is None or len(self.fake.received.runs) <= behaviour.ask_back_runs
                 ),
             }
-            await self.event(run_id, "intent-end", {"processed_locally": True, "intent_output": output})
+            await self.event(
+                run_id,
+                "intent-end",
+                {**behaviour.intent_extra, "processed_locally": True, "intent_output": output},
+            )
+            if behaviour.late_error:
+                await self.event(
+                    run_id, "error", {"code": behaviour.late_error, "message": "scripted failure"}
+                )
+                await self.event(run_id, "run-end", None)
+                return
             if behaviour.tts and message["end_stage"] == "tts":
                 await self.event(run_id, "tts-start", {"engine": "tts.fake", "tts_input": behaviour.answer})
                 tts_output = {

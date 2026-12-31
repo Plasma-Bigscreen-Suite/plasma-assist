@@ -250,6 +250,7 @@ async def run_service() -> int:
     from .adapters.dbus_api import CALLER, AlreadyRunning, AssistObject, LocalObject, serve
     from .adapters.glance import GlanceClient
     from .adapters.homeassistant import Client
+    from .adapters.interruptions import Interruptions
     from .adapters.lock import ScreenSaverLock
     from .adapters.logind import watch_wake
     from .adapters.mpris import MediaPlayers
@@ -296,6 +297,7 @@ async def run_service() -> int:
         player=pipewire.Player(),
         ducker=pipewire.Ducker(),
         media=MediaPlayers(bus),
+        sound=Interruptions(bus),
         lock=ScreenSaverLock(bus),
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,

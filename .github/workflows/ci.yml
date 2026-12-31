@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 # Pushes to the default branch share one group and never cancel each other, so releases are made
@@ -17,7 +18,7 @@ concurrency:
 permissions: {}
 
 jobs:
-  # The Python service: checks `ci / lint`, `ci / unit` and so on.
+  # The Python service: check `ci / lint` (also the unit and component tests), `ci / integration`.
   ci:
     permissions:
       contents: read
@@ -34,32 +35,43 @@ jobs:
       component: tests/component
       # The real service and command as programs, with a fake Home Assistant and stub audio tools.
       integration: tests/integration
+      # One job, one setup: these take seconds. The integration level takes minutes, so it runs beside.
+      combine-levels: lint unit component
       lint: |
         ruff check: ruff check .
         ruff format: ruff format --check .
+      # CI and releases work while KDE neon's servers are down: only the live check may name
+      # them, and nothing may use the live check.
+      forbid-hosts: |
+        neon.kde.org
+        .github/workflows/neon-live.yml
+      forbid-hosts-allow: |
+        .github/workflows/neon-live.yml
+        packaging/ci/neon-archive.asc
+      # No cache and no other job's files in what is released.
+      workflow-policy: true
 
-  # The C++/QML overlay through the shared C++ workflow, in ubuntu:24.04 with the KDE neon
-  # packages from packaging/ci/setup.sh: checks `overlay / lint`, `overlay / unit` and so on.
-  # The cpp.yml references move to @latest once shreyasajj/ci releases it, before this merges.
+  # The C++/QML overlay through the shared C++ workflow, in Fedora with its own Qt and LayerShellQt
+  # packages (packaging/ci/setup.sh): checks `overlay / lint` and `overlay / unit` (all its tests).
   overlay:
     permissions:
       contents: read
     uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
     with:
       name: overlay
-      container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-      setup-lint: sh packaging/ci/setup.sh
+      container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+      bootstrap: dnf -y -q install git python3 bash
+      setup-lint: sh packaging/ci/setup.sh lint
+      # One job, one build: the levels run after each other, each in a session of its own. Also the
+      # service, for the overlay's test against it, on the television's Python.
+      combine-levels: unit component integration
       setup: >-
-        sh packaging/ci/setup.sh
+        sh packaging/ci/setup.sh test
         && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-      # Also the service, for the overlay's test against it.
-      setup-integration: >-
-        sh packaging/ci/setup.sh
-        && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-        && python3 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
+        && python3.12 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
       lint: |
         clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
-        qmllint: /usr/lib/qt6/bin/qmllint overlay/qml/*.qml
+        qmllint: qmllint overlay/qml/*.qml
       unit: >-
         set +e;
         QT_QPA_PLATFORM=offscreen dbus-run-session --
@@ -87,8 +99,22 @@ jobs:
         gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
         --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
         exit $status
-      # A skip (ASSIST_PYTHON missing) would leave no result: fail instead.
-      expected-integration: tst_with_service
+      # A program that is not built or not run would leave no result: fail instead.
+      expected-unit: |
+        tst_assistmodel
+        tst_appearance
+        tst_demo
+        tst_settingsmodel
+      expected-component: |
+        tst_assistclient
+        tst_layerwindow
+        tst_views
+        tst_settingsviews
+        tst_settingsclient
+      expected-integration: |
+        tst_process
+        tst_with_service
+        tst_settings_process
 
   # The suite's contract checks against the real service, with a fake Home Assistant and the stub
   # audio tools (tests/contract_launch.py), on the kit's private bus: integration level, its own id.
@@ -120,6 +146,7 @@ jobs:
 
   # The release build of every pull request, in the release job's container, then installed from
   # its files as an ordinary user and started: what a television gets, before it is released.
+  # The scheduled live check repeats the installation on KDE neon's own packages.
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -137,11 +164,32 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the build dependencies
-        run: sh packaging/ci/setup.sh
+        run: sh packaging/ci/setup-release.sh
       - name: Build the release files
         env:
           CMAKE_GENERATOR: Ninja
         run: sh packaging/ci/build-release.sh 0.0.0 out
+      # Nothing newer than the television has: Ubuntu 24.04's glibc and libstdc++, the Qt of
+      # packaging/ci/setup-release.sh, and no other library than these.
+      - name: Check what the programs need
+        uses: shreyasajj/ci/actions/elf-floor@c3feab462abd1a868e5fd72dbfcf0f472a03f130 # v1.6.0
+        with:
+          paths: out/*-x86_64.tar.gz
+          glibc: "2.39"
+          glibcxx: "3.4.33"
+          qt: "6.12"
+          forbid-qt-private: "true"
+          allow-needed: |
+            libLayerShellQtInterface.so.6
+            libQt6Core.so.6
+            libQt6DBus.so.6
+            libQt6Gui.so.6
+            libQt6Qml.so.6
+            libQt6Quick.so.6
+            libc.so.6
+            libgcc_s.so.1
+            libm.so.6
+            libstdc++.so.6
       - name: Install them as a television does, and start them
         run: sh packaging/ci/verify-package.sh out 0.0.0
 
@@ -153,6 +201,8 @@ jobs:
       actions: read
     uses: shreyasajj/ci/.github/workflows/report.yml@latest
     with:
+      # A level that leaves no test results, or an expected test that was only skipped, fails.
+      strict-results: true
       needs: ${{ toJSON(needs) }}
       gates: combined=100
 
@@ -173,7 +223,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    # The same image and Qt as the overlay tests; BUILD-INFO names it.
+    # The same image, Qt and scripts as the `package` job; BUILD-INFO names them.
     container:
       image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
     env:
@@ -186,7 +236,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the build dependencies
-        run: sh packaging/ci/setup.sh
+        run: sh packaging/ci/setup-release.sh
       # The wheel, the overlay, the source, get.sh and SHA256SUMS. The version goes into the built
       # files only; it is never committed.
       - name: Build
@@ -194,6 +244,32 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           CMAKE_GENERATOR: Ninja
         run: sh packaging/ci/build-release.sh "$VERSION" out
+      # Nothing newer than the television has: Ubuntu 24.04's glibc and libstdc++, the Qt of
+      # packaging/ci/setup-release.sh, and no other library than these.
+      - name: Check what the programs need
+        uses: shreyasajj/ci/actions/elf-floor@c3feab462abd1a868e5fd72dbfcf0f472a03f130 # v1.6.0
+        with:
+          paths: out/*-x86_64.tar.gz
+          glibc: "2.39"
+          glibcxx: "3.4.33"
+          qt: "6.12"
+          forbid-qt-private: "true"
+          allow-needed: |
+            libLayerShellQtInterface.so.6
+            libQt6Core.so.6
+            libQt6DBus.so.6
+            libQt6Gui.so.6
+            libQt6Qml.so.6
+            libQt6Quick.so.6
+            libc.so.6
+            libgcc_s.so.1
+            libm.so.6
+            libstdc++.so.6
+      # The very files that are released, at their own version.
+      - name: Install them as a television does, and start them
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: sh packaging/ci/verify-package.sh out "$VERSION"
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

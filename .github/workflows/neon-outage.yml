@@ -1,0 +1,30 @@
+# An outage drill, once a month and on demand: every check a pull request waits for (ci.yml's jobs,
+# reused as they are) with KDE neon's servers out of reach. It fails when something they need comes
+# from there again. (neon-live.yml is the other side: the tests on neon's packages.)
+name: KDE neon outage drill
+
+on:
+  schedule:
+    - cron: "40 3 4 * *"
+  workflow_dispatch:
+
+concurrency:
+  group: neon-outage
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  checks:
+    # The most any job of ci.yml declares, which GitHub wants granted even for a job it skips. Each
+    # job there keeps its own narrower permissions; `publish`, the only one that writes, and the
+    # other release jobs run on pushes only.
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      blackhole-hosts: |
+        archive.neon.kde.org
+        origin.archive.neon.kde.org
+        files.kde.org

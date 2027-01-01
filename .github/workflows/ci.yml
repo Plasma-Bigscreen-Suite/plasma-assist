@@ -51,6 +51,24 @@ jobs:
       # No cache and no other job's files in what is released.
       workflow-policy: true
 
+  # The newest Python a television may have (Fedora 45): the same levels as `ci`.
+  py315:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    with:
+      name: py315
+      python-version: "3.15"
+      apt-packages: dbus dbus-daemon
+      install: pip install -e ".[test,wakeword]"
+      source: src/plasma_assist
+      unit: tests/unit
+      component: tests/component
+      integration: tests/integration
+      combine-levels: unit component
+      lint: ""
+      dependency-review: false
+
   # The C++/QML overlay through the shared C++ workflow, in Fedora with its own Qt and LayerShellQt
   # packages (packaging/ci/setup.sh): checks `overlay / lint` and `overlay / unit` (all its tests).
   overlay:
@@ -194,7 +212,7 @@ jobs:
         run: sh packaging/ci/verify-package.sh out 0.0.0
 
   report:
-    needs: [ci, overlay, contract, package]
+    needs: [ci, py315, overlay, contract, package]
     if: always()
     permissions:
       contents: read

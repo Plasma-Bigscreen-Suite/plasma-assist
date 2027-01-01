@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -17,9 +18,12 @@ VERSION = "0.1.0"
 STUBBED = ("python3", "uv", "systemctl", "cmake", "curl", "update-desktop-database", "xdg-mime")
 BASIC = (
     "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir",
-    "mktemp", "tar", "gzip", "chmod", "cat", "sha256sum", "printf", "echo", "env", "true", "touch", "tail",
+    "mktemp", "tar", "gzip", "chmod", "cat", "printf", "echo", "env", "true", "touch", "tail",
     "find",
 )  # fmt: skip
+LOCKS = ROOT / "src" / "plasma_assist" / "requirements"
+LOCKED = "--require-hashes --only-binary :all: -r"
+PACKAGE = "--no-deps --no-index --no-build-isolation"
 UNITS = ("plasma-assist.service", "plasma-assist-update.service", "plasma-assist-update.timer")
 
 
@@ -42,6 +46,7 @@ class Home:
             "HOME": str(self.home),
             "PATH": f"{self.stubs}:{self.basic}",
             "STUB_LOG": str(self.log),
+            "STUB_REAL_PYTHON": sys.executable,
             "TMPDIR": str(tmp_path),
         }
         self.data = self.home / ".local" / "share" / "plasma-assist"
@@ -110,6 +115,7 @@ def test_fresh_install_lays_out_the_tree_and_enables_the_timer(home):
     assert os.readlink(home.data / "current") == str(release)
     assert tree(home.data) == {
         "current",
+        "requirements.json",
         "releases",
         f"releases/{VERSION}",
         f"releases/{VERSION}/BUILD-INFO",
@@ -155,7 +161,12 @@ def test_the_venv_comes_from_uv_when_there_is_one(home):
     venv = home.release() / "venv"
     calls = home.calls()
     assert f"uv venv --quiet --python python3 {home.release()}.new/venv" in calls
-    assert f"uv pip install --quiet --python {home.release()}.new/venv/bin/python {ROOT}[wakeword]" in calls
+    install = f"uv pip install --quiet --python {home.release()}.new/venv/bin/python"
+    assert [call for call in calls if call.startswith("uv pip")] == [
+        f"{install} {LOCKED} {LOCKS}/tv.txt",
+        f"{install} {PACKAGE} {ROOT}",
+        f"{install} {LOCKED} {LOCKS}/wakeword.txt",
+    ]
     assert not any(call.startswith("python3 -m venv") for call in calls)
     assert venv.is_dir()
 
@@ -173,7 +184,11 @@ def test_without_uv_the_venv_comes_from_python(home):
     home.install()
     calls = home.calls()
     assert f"python3 -m venv {home.release()}.new/venv" in calls
-    assert f"pip install --quiet {ROOT}[wakeword]" in calls
+    assert [call for call in calls if call.startswith("pip")] == [
+        f"pip install --quiet {LOCKED} {LOCKS}/tv.txt",
+        f"pip install --quiet {PACKAGE} {ROOT}",
+        f"pip install --quiet {LOCKED} {LOCKS}/wakeword.txt",
+    ]
 
 
 def test_a_wheel_names_the_version_and_is_what_gets_installed(home, tmp_path):
@@ -181,7 +196,7 @@ def test_a_wheel_names_the_version_and_is_what_gets_installed(home, tmp_path):
     wheel.write_text("wheel")
     home.install("--wheel", str(wheel))
     assert os.readlink(home.data / "current") == str(home.release("2.3.4"))
-    assert any(call.endswith(f" {wheel}[wakeword]") for call in home.calls())
+    assert any(call.endswith(f" {PACKAGE} {wheel}") for call in home.calls())
 
 
 def test_no_auto_update_leaves_the_timer_off(home):
@@ -217,21 +232,56 @@ def test_stage_only_changes_neither_current_nor_units(home, tmp_path):
 
 def test_extras_carry_over(home):
     home.config.mkdir(parents=True)
-    (home.config / "extras").write_text("partials\nwakeword\nNot An Extra\n")
+    (home.config / "extras").write_text("partials\nwakeword\nNot An Extra\ntv\nunknown\n")
     home.install()
-    assert any(call.endswith(f" {ROOT}[wakeword,partials]") for call in home.calls())
+    locks = [call.rsplit("/", 1)[1] for call in home.calls() if f" {LOCKED} " in call]
+    assert locks == ["tv.txt", "wakeword.txt", "partials.txt"]
+    assert "python -I -m plasma_assist.loads wakeword partials" in home.calls()
 
 
 def test_when_the_extras_fail_the_package_is_installed_without_them(home):
     result = home.install(STUB_EXTRAS_FAIL="1")
     calls = home.calls()
-    assert any(call.endswith(f" {ROOT}[wakeword]") for call in calls)
+    assert any(call.endswith("/wakeword.txt") for call in calls)
     assert any(call.endswith(f" {ROOT}") for call in calls)
+    assert "the optional part wakeword could not be installed" in result.stderr
     assert "the button still works" in result.stderr
+    assert os.readlink(home.data / "current") == str(home.release())
 
 
-def test_when_the_package_fails_nothing_is_installed(home):
-    result = home.run("packaging/install.sh", STUB_PIP_FAIL="1")
+def test_a_release_this_python_cannot_load_is_not_switched_to(home, tmp_path):
+    home.install()
+    home.log.unlink()
+    wheel = tmp_path / "plasma_assist-0.2.0-py3-none-any.whl"
+    wheel.write_text("wheel")
+    result = home.run("packaging/install.sh", "--wheel", str(wheel), STUB_LOADS_EXIT="1")
+    assert result.returncode == 1
+    assert "0.2.0 does not load on this Python; nothing was switched" in result.stderr
+    assert os.readlink(home.data / "current") == str(home.release())
+    assert [path.name for path in (home.data / "releases").iterdir()] == [VERSION]
+    assert not any(call.startswith("systemctl") for call in home.calls())
+
+
+def test_an_installed_release_that_no_longer_loads_is_installed_again(home):
+    """After a system update that brought another Python. `loads` fails for the installed one only."""
+    home.install()
+    python = home.release() / "venv" / "bin" / "python"
+    python.write_text("#!/bin/sh\nexit 1\n")
+    # As long as the new one cannot be made, the old one stays as it is.
+    assert home.run("packaging/install.sh", STUB_PIP_FAIL="1").returncode == 1
+    assert python.read_text() == "#!/bin/sh\nexit 1\n"
+    result = home.install()
+    assert f"The installed {VERSION} does not load on this Python" in result.stdout
+    assert "already installed" not in result.stdout
+    assert "interpreter" in python.read_text()
+    assert os.readlink(home.data / "current") == str(home.release())
+    assert [path.name for path in (home.data / "releases").iterdir()] == [VERSION]
+    assert "already installed" in home.install().stdout
+
+
+@pytest.mark.parametrize("fails", ["1", "tv.txt", f"/{ROOT.name}"])
+def test_when_the_package_fails_nothing_is_installed(home, fails):
+    result = home.run("packaging/install.sh", STUB_PIP_FAIL=fails)
     assert result.returncode == 1
     assert "could not be installed" in result.stderr
     assert list((home.data / "releases").iterdir()) == []
@@ -366,6 +416,21 @@ def test_activation_keeps_the_previous_release_and_removes_older_ones(home, tmp_
     assert os.readlink(home.data / "current") == str(home.release("0.3.0"))
     assert sorted(path.name for path in (home.data / "releases").iterdir()) == ["0.3.0", "0.4.0", "0.5.0.new"]
     assert not (home.data / "current.new").exists()
+    # Made active again: the one to go back to stays.
+    assert home.run("packaging/activate.sh", str(home.release("0.3.0"))).returncode == 0
+    assert sorted(path.name for path in (home.data / "releases").iterdir()) == ["0.3.0", "0.4.0", "0.5.0.new"]
+
+
+def test_what_a_release_needs_is_told_to_the_suite_and_goes_with_it(home, tmp_path):
+    home.install()
+    told = home.data / "requirements.json"
+    assert told.read_text() == (ROOT / "packaging/requirements.json").read_text()
+    # A release from before it, as one is gone back to: it has none, so there is none.
+    earlier = home.data / "releases" / "0.0.9"
+    shutil.copytree(home.release(), earlier, symlinks=True)
+    (earlier / "share/plasma-assist/packaging/requirements.json").unlink()
+    assert home.run("packaging/activate.sh", str(earlier)).returncode == 0
+    assert not told.exists()
 
 
 def test_activation_refuses_what_is_not_a_release(home, tmp_path):
@@ -637,9 +702,35 @@ def test_get_reports_a_failed_install(home, tmp_path):
 
 def test_get_needs_its_tools(home, tmp_path):
     release = Release(home, tmp_path)
-    (home.basic / "sha256sum").unlink(missing_ok=True)
+    (home.stubs / "python3").unlink()
     result = release.run()
-    assert result.returncode == 1 and "needs sha256sum" in result.stderr
+    assert result.returncode == 1 and "needs python3" in result.stderr
+
+
+def test_get_checks_with_python_alone_and_runs_nothing_of_the_folder_it_is_in(home, tmp_path):
+    """Read from standard input, as `curl ... | sh` does, in a folder (of downloads, say) with files
+    named like the modules it uses."""
+    release = Release(home, tmp_path)
+    assert not (home.basic / "sha256sum").exists()
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    for module in ("hashlib", "os"):
+        (planted / f"{module}.py").write_text(f"open({str(tmp_path / 'ran')!r}, 'w')\n")
+    with (ROOT / "get.sh").open() as script:
+        result = subprocess.run(
+            ["sh"], stdin=script, cwd=planted, env={**home.env, **release.env},
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+    assert result.returncode == 0, result.stderr
+    assert len(release.installs()) == 1
+    assert not (tmp_path / "ran").exists()
+
+
+def test_every_python_step_of_the_installers_is_isolated():
+    for script in ("get.sh", "packaging/install.sh"):
+        for line in (ROOT / script).read_text().splitlines():
+            if "python3 -" in line and "-m venv" not in line:
+                assert "python3 -I " in line, line
 
 
 def test_get_refuses_an_address_that_is_not_the_repository(home, tmp_path):

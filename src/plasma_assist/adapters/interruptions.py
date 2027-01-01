@@ -25,9 +25,9 @@ import logging
 from collections.abc import Callable, Collection, Coroutine
 from typing import Any
 
-from dbus_next import Message, MessageFlag, MessageType
-from dbus_next.aio import MessageBus
-from dbus_next.constants import ErrorType
+from dbus_fast import Message, MessageFlag, MessageType
+from dbus_fast.aio import MessageBus
+from dbus_fast.constants import ErrorType
 
 from ..ports import Hold
 
@@ -186,7 +186,7 @@ class Interruptions:
         )
         try:
             reply = await self.bus.call(message)
-        except Exception as error:  # a closed or broken connection: dbus-next raises several kinds
+        except Exception as error:  # a closed or broken connection: dbus-fast raises several kinds
             raise Failed(member, type(error).__name__) from None
         assert reply is not None  # a method call expects a reply
         if reply.message_type == MessageType.ERROR:

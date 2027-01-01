@@ -409,7 +409,7 @@ class Service:
 
     def conditions(self) -> policy.Conditions:
         mode = self.settings.wake_word_mode if self.settings.wake_word_enabled else "off"
-        if mode == "home_assistant" and self._ha_wake_unsupported:
+        if (mode == "home_assistant" and self._ha_wake_unsupported) or self._no_detector():
             mode = "off"
         return policy.Conditions(
             muted=self.settings.muted,
@@ -874,7 +874,7 @@ class Service:
     def get_state(self) -> dict[str, Any]:
         now = self.clock()
         wake_word = dict(self.settings.wake_word)
-        if wake_word["mode"] == "home_assistant" and self._ha_wake_unsupported:
+        if (wake_word["mode"] == "home_assistant" and self._ha_wake_unsupported) or self._no_detector():
             wake_word = {"enabled": False, "mode": "off", "phrases": []}
         status = protocol.Status(
             version=self.version,
@@ -1393,6 +1393,8 @@ class Service:
             return
         detector = self._wake_detector(self.settings)
         if detector is None:
+            self.publisher.changed()  # the state says off from now on, and the microphone closes
+            self._reconcile()
             return
         self._ring.push(chunk)
         if not self._detector_fed:
@@ -1420,6 +1422,11 @@ class Service:
         engine = self._partials_engine() if self.settings.captions else None
         if engine is not None:
             engine.reset()
+
+    def _no_detector(self) -> bool:
+        """The settings want the local wake word, and it was found not to load here (the log says why)."""
+        tried = self._detector_model == self.settings.wake_word_model and self._detector is None
+        return tried and self.settings.wake_word_enabled and self.settings.wake_word_mode == "local"
 
     def _wake_detector(self, settings: Settings) -> WakeWord | None:
         if self._detector_model != settings.wake_word_model:

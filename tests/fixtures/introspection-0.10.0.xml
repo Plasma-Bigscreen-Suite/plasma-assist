@@ -1,0 +1,123 @@
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node name="/org/bigscreen/Assist">
+  <interface name="org.freedesktop.DBus.Introspectable">
+      <method name="Introspect">
+          <arg name="data" direction="out" type="s" />
+        </method>
+    </interface>
+    <interface name="org.freedesktop.DBus.Peer">
+      <method name="GetMachineId">
+          <arg name="machine_uuid" direction="out" type="s" />
+        </method>
+        <method name="Ping" />
+    </interface>
+    <interface name="org.freedesktop.DBus.Properties">
+      <method name="Get">
+          <arg name="interface_name" direction="in" type="s" />
+            <arg name="property_name" direction="in" type="s" />
+            <arg name="value" direction="out" type="v" />
+        </method>
+        <method name="Set">
+          <arg name="interface_name" direction="in" type="s" />
+            <arg name="property_name" direction="in" type="s" />
+            <arg name="value" direction="in" type="v" />
+        </method>
+        <method name="GetAll">
+          <arg name="interface_name" direction="in" type="s" />
+            <arg name="props" direction="out" type="a{sv}" />
+        </method>
+        <signal name="PropertiesChanged">
+          <arg name="interface_name" direction="out" type="s" />
+            <arg name="changed_properties" direction="out" type="a{sv}" />
+            <arg name="invalidated_properties" direction="out" type="as" />
+        </signal>
+    </interface>
+    <interface name="org.freedesktop.DBus.ObjectManager">
+      <method name="GetManagedObjects">
+          <arg name="objpath_interfaces_and_properties" direction="out" type="a{oa{sa{sv}}}" />
+        </method>
+        <signal name="InterfacesAdded">
+          <arg name="object_path" direction="out" type="o" />
+            <arg name="interfaces_and_properties" direction="out" type="a{sa{sv}}" />
+        </signal>
+        <signal name="InterfacesRemoved">
+          <arg name="object_path" direction="out" type="o" />
+            <arg name="interfaces" direction="out" type="as" />
+        </signal>
+    </interface>
+    <interface name="org.bigscreen.Assist">
+      <method name="Execute">
+          <arg name="request" direction="in" type="s" />
+            <arg direction="out" type="s" />
+        </method>
+        <signal name="Level">
+          <arg direction="out" type="d" />
+        </signal>
+        <signal name="Playback">
+          <arg direction="out" type="s" />
+        </signal>
+        <signal name="Response">
+          <arg direction="out" type="s" />
+        </signal>
+        <signal name="StateChanged" />
+        <signal name="Transcript">
+          <arg direction="out" type="s" />
+            <arg direction="out" type="b" />
+        </signal>
+        <property name="AwaitingReply" type="b" access="read" />
+        <property name="Expandable" type="b" access="read" />
+        <property name="Expanded" type="s" access="read" />
+        <property name="Mode" type="s" access="read" />
+        <property name="Presented" type="b" access="read" />
+        <property name="Protocol" type="u" access="read" />
+        <property name="State" type="s" access="read" />
+        <property name="Streaming" type="b" access="read" />
+        <property name="Version" type="s" access="read" />
+    </interface>
+    <interface name="org.bigscreen.Assist.Local">
+      <method name="Configure">
+          <arg name="values" direction="in" type="s" />
+            <arg direction="out" type="s" />
+        </method>
+        <method name="ForgetHomeAssistant">
+          <arg direction="out" type="s" />
+        </method>
+        <method name="GetSettings">
+          <arg direction="out" type="s" />
+        </method>
+        <method name="Microphones">
+          <arg direction="out" type="s" />
+        </method>
+        <method name="OpenSettings" />
+        <method name="Pipelines">
+          <arg direction="out" type="s" />
+        </method>
+        <method name="Reset">
+          <arg name="names" direction="in" type="s" />
+            <arg direction="out" type="s" />
+        </method>
+        <method name="SaveCredentials">
+          <arg name="url" direction="in" type="s" />
+            <arg name="token" direction="in" type="s" />
+            <arg direction="out" type="s" />
+        </method>
+        <method name="SetAutomaticUpdates">
+          <arg name="on" direction="in" type="b" />
+            <arg direction="out" type="s" />
+        </method>
+        <method name="TestConnection">
+          <arg name="url" direction="in" type="s" />
+            <arg name="token" direction="in" type="s" />
+            <arg direction="out" type="s" />
+        </method>
+        <method name="TestMicrophone">
+          <arg name="on" direction="in" type="b" />
+            <arg direction="out" type="s" />
+        </method>
+        <method name="UpdateNow">
+          <arg direction="out" type="s" />
+        </method>
+        <signal name="Raise" />
+    </interface>
+</node>

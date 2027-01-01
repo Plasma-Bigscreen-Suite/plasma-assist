@@ -1,0 +1,2 @@
+# pyproject.toml's extra `partials`.
+sherpa-onnx>=2.0,<3

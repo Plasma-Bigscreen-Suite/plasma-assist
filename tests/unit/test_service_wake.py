@@ -245,6 +245,12 @@ async def test_local_mode_without_the_extra_does_nothing():
     w = await world(LOCAL, detector=False)
     await w.audio(chunk(0, wake=True))
     assert w.ha.runs == []
+    # And it says so: nothing listens for the wake word, whatever the settings (which are kept) want.
+    assert w.service.get_state()["wake_word"] == {"enabled": False, "mode": "off", "phrases": []}
+    await settle()
+    assert not w.capture.running
+    assert w.store.settings.wake_word_enabled and w.store.settings.wake_word_mode == "local"
+    assert (await w.execute("activate"))["ok"]
 
 
 async def test_a_detection_that_cannot_start_a_turn():

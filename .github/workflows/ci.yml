@@ -29,7 +29,11 @@ jobs:
       python-version: "3.12"
       # tests/conftest.py starts a private session bus with dbus-daemon.
       apt-packages: dbus dbus-daemon
-      install: pip install -e ".[test,wakeword]"
+      # What a television gets, then the tests' tools.
+      install: >-
+        pip install --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt
+        && pip install -e ".[test,wakeword]"
       source: src/plasma_assist
       unit: tests/unit
       component: tests/component
@@ -51,7 +55,7 @@ jobs:
       # No cache and no other job's files in what is released.
       workflow-policy: true
 
-  # The newest Python a television may have (Fedora 45): the same levels as `ci`.
+  # The newest Python a television may have (Fedora 45): the same levels as `ci`, from the same locks.
   py315:
     permissions:
       contents: read
@@ -60,7 +64,10 @@ jobs:
       name: py315
       python-version: "3.15"
       apt-packages: dbus dbus-daemon
-      install: pip install -e ".[test,wakeword]"
+      install: >-
+        pip install --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt
+        && pip install -e ".[test,wakeword]"
       source: src/plasma_assist
       unit: tests/unit
       component: tests/component
@@ -81,12 +88,13 @@ jobs:
       bootstrap: dnf -y -q install git python3 bash
       setup-lint: sh packaging/ci/setup.sh lint
       # One job, one build: the levels run after each other, each in a session of its own. Also the
-      # service, for the overlay's test against it, on the television's Python.
+      # service, for the overlay's test against it, on the television's Python and on Fedora's own, 3.15.
       combine-levels: unit component integration
       setup: >-
         sh packaging/ci/setup.sh test
         && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
         && python3.12 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
+        && python3 -m venv /tmp/assist-new && /tmp/assist-new/bin/pip install --quiet ".[test]"
       lint: |
         clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
         qmllint: qmllint overlay/qml/*.qml
@@ -114,6 +122,9 @@ jobs:
         ctest --test-dir build/overlay -L integration --output-on-failure
         --output-junit "$CI_RESULTS_DIR/junit.xml";
         status=$?;
+        ASSIST_PYTHON=/tmp/assist-new/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -R '^tst_with_service$' --no-tests=error --output-on-failure
+        || status=1;
         gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
         --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
         exit $status

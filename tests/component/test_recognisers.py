@@ -68,8 +68,25 @@ def test_wake_word_missing_extra(monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "pymicro_wakeword", None)
     assert recognisers.wake_word("okay_nabu") is None
     assert len([record for record in caplog.records if "not installed" in record.message]) == 1
+    assert "ModuleNotFoundError" in recognisers.missing("wakeword")
     monkeypatch.undo()
     assert recognisers.wake_word("hey_jarvis").phrase == "Hey Jarvis"
+    assert recognisers.missing("wakeword") is None
+
+
+def test_a_wake_word_library_that_does_not_load_is_reported(monkeypatch, caplog):
+    """Installed, but its own compiled library is for another C library or processor."""
+
+    def does_not_load(*arguments, **options):
+        raise OSError("libc.so.6: version `GLIBC_2.99' not found")
+
+    from pymicro_wakeword import MicroWakeWord as Detector
+
+    monkeypatch.setattr("ctypes.CDLL", does_not_load)
+    monkeypatch.delattr(Detector, "__del__")  # complains about what it never opened
+    assert recognisers.wake_word("okay_nabu") is None
+    assert "GLIBC_2.99" in caplog.text
+    assert recognisers.missing("wakeword") == "OSError: libc.so.6: version `GLIBC_2.99' not found"
 
 
 def make_archive(tmp_path: Path, files: dict[str, bytes], name: str = CAPTIONS.name) -> tuple[Path, str]:
@@ -230,6 +247,9 @@ def test_captions_without_model_or_extra(tmp_path, monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "sherpa_onnx", None)
     assert recognisers.captions(model_folder(tmp_path)) is None
     assert "not installed" in caplog.text
+    assert "ModuleNotFoundError" in recognisers.missing("partials")
+    install_fake(monkeypatch)
+    assert recognisers.missing("partials") is None
 
 
 @pytest.mark.skipif(

@@ -7,7 +7,7 @@ import asyncio
 import json
 
 import pytest
-from dbus_next.aio import MessageBus
+from dbus_fast.aio import MessageBus
 
 from plasma_assist.adapters import logind, systemd
 from tests.component.test_systemd import FakeLogin, FakeManager

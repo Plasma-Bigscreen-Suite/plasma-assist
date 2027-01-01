@@ -9,9 +9,10 @@ description = "System-wide voice assistant for KDE Plasma Bigscreen, with Home A
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.9,<4", "dbus-next==0.2.3"]
+dependencies = ["aiohttp>=3.9,<4", "dbus-fast==5.2.0"]
 
 [project.optional-dependencies]
+# What a television gets of these and of the dependencies is pinned in src/plasma_assist/requirements.
 # Local wake word detection (microWakeWord models, Apache-2.0). install.sh installs it.
 wakeword = ["pymicro-wakeword>=2.5,<3"]
 # Live captions from a local streaming recogniser. The model is downloaded by `plasma-assist setup`.
@@ -25,13 +26,14 @@ plasma-assist-voice = "plasma_assist.cli:voice"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+plasma_assist = ["requirements/*.txt"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]
-# dbus-next 0.2.3 on Python 3.13+; the TV runs 3.12.
-filterwarnings = ["ignore:.typing.no_type_check_decorator. is deprecated:DeprecationWarning"]
 
 [tool.coverage.run]
 source = ["src/plasma_assist"]

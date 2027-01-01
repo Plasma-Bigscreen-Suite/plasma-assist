@@ -1,6 +1,6 @@
 """Local recognisers: the wake word (microWakeWord through `pymicro-wakeword`) and live captions
-(a streaming Zipformer through `sherpa-onnx`). Both are optional extras; without them the service
-runs with the remote button only, or without captions.
+(a streaming Zipformer through `sherpa-onnx`). Both are optional extras; without them, or where
+they do not load, the service runs with the remote button only, or without captions.
 
 Neither sends anything anywhere. The caption model is not shipped: `plasma-assist setup --captions`
 downloads it from sherpa-onnx's own releases and checks its SHA-256."""
@@ -44,12 +44,29 @@ class MicroWakeWord:
         self._features.reset()
 
 
+def missing(part: str) -> str | None:
+    """Why the optional part `part` (the name of its extra) cannot be used with this Python, processor
+    or C library; None when its library loads."""
+    try:
+        if part == "wakeword":
+            MicroWakeWord("okay_nabu")  # its own library is only loaded for a model
+        else:
+            import sherpa_onnx  # noqa: F401
+    except Exception as error:  # not installed, or a library of its own that does not load here
+        return f"{type(error).__name__}: {error}"
+    return None
+
+
 def wake_word(model: str) -> MicroWakeWord | None:
-    """The detector, or None when the `wakeword` extra is not installed."""
+    """The detector, or None when the `wakeword` extra is not installed or does not load."""
     try:
         return MicroWakeWord(model)
-    except ImportError:
-        log.warning("pymicro-wakeword is not installed: the local wake word is not available")
+    except Exception as error:
+        log.warning(
+            "no local wake word: pymicro-wakeword is not installed or does not load here (%s: %s)",
+            type(error).__name__,
+            error,
+        )
         return None
 
 
@@ -178,11 +195,15 @@ class SherpaCaptions:
 
 
 def captions(folder: Path) -> SherpaCaptions | None:
-    """The caption engine, or None when the extra or the model is missing."""
+    """The caption engine, or None when the extra or the model is missing or does not load."""
     if not all((folder / name).is_file() for name in CAPTIONS.names()):
         return None
     try:
         return SherpaCaptions(folder)
-    except ImportError:
-        log.warning("sherpa-onnx is not installed: live captions are off")
+    except Exception as error:
+        log.warning(
+            "no live captions: sherpa-onnx is not installed or does not load here (%s: %s)",
+            type(error).__name__,
+            error,
+        )
         return None

@@ -1,15 +1,15 @@
 """A stand-in media player: the MPRIS `Player` interface on its own connection to the private
-session bus, as Sendspin, Stremio, Chromium or mpv put it there. dbus-next reads the D-Bus types
+session bus, as Sendspin, Stremio, Chromium or mpv put it there. dbus-fast reads the D-Bus types
 from the annotations, which are strings such as "s": hence the lint exceptions for this file."""
 
 import asyncio
 import time
 from collections.abc import Callable
 
-from dbus_next import Variant
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
-from dbus_next.service import PropertyAccess, ServiceInterface, dbus_property, method
+from dbus_fast import Variant
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import PropertyAccess, ServiceInterface, dbus_property, method
 
 PREFIX = "org.mpris.MediaPlayer2."
 PATH = "/org/mpris/MediaPlayer2"

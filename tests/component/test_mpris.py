@@ -7,8 +7,8 @@ import logging
 import time
 
 import pytest
-from dbus_next import Variant
-from dbus_next.aio import MessageBus
+from dbus_fast import Variant
+from dbus_fast.aio import MessageBus
 
 from plasma_assist.adapters.mpris import MediaPlayers
 from tests.fake_mpris import PREFIX, serve
@@ -230,7 +230,7 @@ class Odd:
         self.unique_name = bus.unique_name
 
     async def call(self, message):
-        from dbus_next import Message, MessageType
+        from dbus_fast import Message, MessageType
 
         reply = await self.bus.call(message)
         if message.body[-1:] != ["Metadata"]:
@@ -484,7 +484,7 @@ async def test_recover_in_the_same_run_resumes_what_it_paused(buses, players):
 
 async def test_a_player_that_closes_between_the_list_and_the_pause_is_skipped(buses, tmp_path, caplog):
     """The bus lists a name whose player closed just after: skipped, without a warning."""
-    from dbus_next import Message, MessageType
+    from dbus_fast import Message, MessageType
 
     bus = await MessageBus().connect()
     buses.append(bus)
@@ -537,7 +537,7 @@ async def test_the_processes_of_the_players_paused_are_known(buses, players):
 
 def _shaped(bus, member: str, body: list, signature: str):
     """A connection on which every `member` call is answered with `body`."""
-    from dbus_next import Message, MessageType
+    from dbus_fast import Message, MessageType
 
     class Shaped:
         unique_name = bus.unique_name

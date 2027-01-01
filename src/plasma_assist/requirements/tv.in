@@ -1,0 +1,5 @@
+# What install.sh installs on every television (pyproject.toml's dependencies), and the build backend
+# that installs a checkout without fetching anything. tests/unit/test_locks.py compares them.
+aiohttp>=3.9,<4
+dbus-fast==5.2.0
+setuptools>=68

@@ -317,10 +317,32 @@ def test_a_failed_update_leaves_an_assistant_that_runs(television):
     assert (tv.data / "requirements.json").exists() is not OLD_RUNS  # what that release had
     assert "failed here before" in tv.update("99.0.2")[1]
 
-    # One whose wake word library cannot be had for this Python is taken, and says what is missing.
-    tv.publish_this("99.0.3", **{f"{locks}/wakeword.txt": other_hashes})
-    code, output = tv.update("99.0.3")
-    assert code == 0, output + tv.log()
-    assert "the optional part wakeword could not be installed" in output
-    assert "The local wake word is not available here (ModuleNotFoundError" in output
-    assert tv.library() == ["dbus_fast"] and tv.runs("99.0.3"), tv.log()
+    # One whose wake word or caption library could not be fetched does not replace one that has them: both
+    # are in use here. It is not marked as bad, so the next night tries again.
+    for version, part in (("99.0.3", "wakeword"), ("99.0.4", "partials")):
+        before = (tv.current(), tv.pid(), tv.library())
+        tv.publish_this(version, **{f"{locks}/{part}.txt": other_hashes})
+        code, output = tv.update(version)
+        assert code == 1 and f"{part}, which is in use, could not be installed" in output, output
+        assert untouched(), tv.log()
+        assert version not in (tv.data / "state" / "bad-versions").read_text()
+        assert sorted(path.name for path in (tv.data / "releases").iterdir()) == [first]
+
+
+def test_the_installer_repairs_a_missing_part(television):
+    tv = television
+    (tv.home / ".config/plasma-assist/extras").unlink()
+    tv.config.pop(tv.home / ".config/plasma-assist/extras")
+    tv.publish_this("99.0.0")
+    code, output = tv.install("99.0.0")
+    assert code == 0 and tv.runs("99.0.0"), output + tv.log()
+    [library] = tv.data.glob("current/venv/lib/python3*/site-packages/pymicro_wakeword")
+    shutil.rmtree(library)
+    code, output = tv.install("99.0.0")
+    assert code == 0 and "lacks an optional part; installing it again" in output, output
+    assert tv.runs("99.0.0") and tv.state()["unavailable"] == {}, tv.log()
+    assert tv.run(
+        str(tv.data / "current/venv/bin/python"), "-I", "-m", "plasma_assist.loads", "wakeword"
+    ) == (0, "")
+    code, output = tv.install("99.0.0")
+    assert code == 0 and "already installed" in output, output

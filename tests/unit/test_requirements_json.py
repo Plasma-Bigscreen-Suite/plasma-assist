@@ -18,6 +18,15 @@ def test_it_is_complete_and_about_this_release():
     assert [feature["id"] for feature in NEEDS["features"]] == ["wake-word", "captions", "visuals"]
 
 
+def test_the_wake_word_alone_needs_the_glibc_its_library_was_built_for():
+    """A limitation: a television with an older one has everything else."""
+    features = {feature["id"]: feature["requires"] for feature in NEEDS["features"]}
+    [floor] = [item for item in features["wake-word"] if item["id"] == "glibc"]
+    assert {"fact": "libc.version", "min": "2.35"} in floor["any"]
+    assert "glibc 2.35" in floor["why"]
+    assert "libc.version" not in json.dumps([NEEDS["requires"], features["captions"]])
+
+
 def test_no_python_is_refused_for_being_new():
     """dbus-next needed a part of Python that 3.15 no longer has; whether the libraries load is found
     out by the installer."""

@@ -1,0 +1,2 @@
+# pyproject.toml's build backend, to install a checkout without fetching anything else. Not in a release's.
+setuptools>=68

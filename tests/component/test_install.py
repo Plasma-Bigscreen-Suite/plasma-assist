@@ -164,6 +164,7 @@ def test_the_venv_comes_from_uv_when_there_is_one(home):
     install = f"uv pip install --quiet --python {home.release()}.new/venv/bin/python"
     assert [call for call in calls if call.startswith("uv pip")] == [
         f"{install} {LOCKED} {LOCKS}/tv.txt",
+        f"{install} {LOCKED} {LOCKS}/build.txt",
         f"{install} {PACKAGE} {ROOT}",
         f"{install} {LOCKED} {LOCKS}/wakeword.txt",
     ]
@@ -186,6 +187,7 @@ def test_without_uv_the_venv_comes_from_python(home):
     assert f"python3 -m venv {home.release()}.new/venv" in calls
     assert [call for call in calls if call.startswith("pip")] == [
         f"pip install --quiet {LOCKED} {LOCKS}/tv.txt",
+        f"pip install --quiet {LOCKED} {LOCKS}/build.txt",
         f"pip install --quiet {PACKAGE} {ROOT}",
         f"pip install --quiet {LOCKED} {LOCKS}/wakeword.txt",
     ]
@@ -197,6 +199,8 @@ def test_a_wheel_names_the_version_and_is_what_gets_installed(home, tmp_path):
     home.install("--wheel", str(wheel))
     assert os.readlink(home.data / "current") == str(home.release("2.3.4"))
     assert any(call.endswith(f" {PACKAGE} {wheel}") for call in home.calls())
+    # A wheel is built already: no build backend on a television.
+    assert not any(call.endswith("/build.txt") for call in home.calls())
 
 
 def test_no_auto_update_leaves_the_timer_off(home):
@@ -232,21 +236,119 @@ def test_stage_only_changes_neither_current_nor_units(home, tmp_path):
 
 def test_extras_carry_over(home):
     home.config.mkdir(parents=True)
-    (home.config / "extras").write_text("partials\nwakeword\nNot An Extra\ntv\nunknown\n")
+    (home.config / "extras").write_text("partials\nwakeword\nNot An Extra\ntv\nbuild\nunknown\n")
     home.install()
     locks = [call.rsplit("/", 1)[1] for call in home.calls() if f" {LOCKED} " in call]
-    assert locks == ["tv.txt", "wakeword.txt", "partials.txt"]
+    assert locks == ["tv.txt", "build.txt", "wakeword.txt", "partials.txt"]
     assert "python -I -m plasma_assist.loads wakeword partials" in home.calls()
 
 
-def test_when_the_extras_fail_the_package_is_installed_without_them(home):
-    result = home.install(STUB_EXTRAS_FAIL="1")
-    calls = home.calls()
-    assert any(call.endswith("/wakeword.txt") for call in calls)
-    assert any(call.endswith(f" {ROOT}") for call in calls)
-    assert "the optional part wakeword could not be installed" in result.stderr
-    assert "the button still works" in result.stderr
+IN_USE = {
+    "nothing": (None, []),
+    "wake word off": ('{"wake_word_enabled": false}', []),
+    "wake word in Home Assistant": ('{"wake_word_enabled": true, "wake_word_mode": "home_assistant"}', []),
+    "unreadable settings": ("{", []),
+    "odd settings": ("[]", []),
+    "wake word": ('{"wake_word_enabled": true}', ["wakeword"]),
+    "wake word here": ('{"wake_word_enabled": true, "wake_word_mode": "local"}', ["wakeword"]),
+}
+
+
+@pytest.mark.parametrize("settings", IN_USE)
+def test_a_part_that_could_not_be_fetched_stops_the_install_only_when_it_is_in_use(home, settings):
+    text, used = IN_USE[settings]
+    home.config.mkdir(parents=True)
+    if text is not None:
+        (home.config / "settings.json").write_text(text)
+    result = home.run("packaging/install.sh", "--overlay", str(home.overlay()), STUB_EXTRAS_FAIL="1")
+    if used:
+        assert result.returncode == 1
+        assert "wakeword, which is in use, could not be installed; nothing was switched" in result.stderr
+        assert list((home.data / "releases").iterdir()) == [] and not (home.data / "current").exists()
+        assert not (home.data / "state").exists()  # the next night it is tried again
+        return
+    assert result.returncode == 0, result.stderr
+    assert "the optional part wakeword could not be installed; the button still works" in result.stderr
+    assert "run the installer again" in result.stderr
     assert os.readlink(home.data / "current") == str(home.release())
+    assert not (home.release() / "unavailable").exists() and not (home.release() / "said").exists()
+
+
+def test_captions_that_were_set_up_stop_the_update_when_they_cannot_be_fetched(home):
+    home.config.mkdir(parents=True)
+    (home.config / "extras").write_text("partials\n")
+    result = home.run("packaging/install.sh", "--stage-only", STUB_PIP_FAIL="partials.txt")
+    assert result.returncode == 1
+    assert "partials, which is in use, could not be installed" in result.stderr
+    assert list((home.data / "releases").iterdir()) == []
+
+
+@pytest.mark.parametrize("tool", ["uv", "pip"])
+def test_a_part_without_a_build_for_this_computer_stops_nothing(home, tool):
+    if tool == "pip":
+        (home.stubs / "uv").unlink()
+    home.config.mkdir(parents=True)
+    (home.config / "settings.json").write_text('{"wake_word_enabled": true}')
+    lacking = {"STUB_NO_BUILD": "wakeword.txt", "STUB_NOT_LOADING": "wakeword"}
+    result = home.install(**lacking)
+    assert "The optional part wakeword has no build for this computer" in result.stderr
+    assert (home.release() / "unavailable").read_text() == "wakeword\n"
+    # Known: installing the same release again would change nothing.
+    home.log.unlink()
+    assert "already installed" in home.install(**lacking).stdout
+    assert not any(" install " in call for call in home.calls())
+
+
+@pytest.mark.parametrize("tool", ["uv", "pip"])
+def test_without_the_network_nothing_is_taken_for_a_missing_build(home, tool):
+    """pip's words are the same for both."""
+    if tool == "pip":
+        (home.stubs / "uv").unlink()
+    home.config.mkdir(parents=True)
+    (home.config / "settings.json").write_text('{"wake_word_enabled": true}')
+    for lock in ("tv.txt", "wakeword.txt"):
+        result = home.run("packaging/install.sh", "--stage-only", STUB_NO_BUILD=lock, STUB_OFFLINE="1")
+        assert result.returncode == 1 and "no build" not in result.stderr
+        assert not (home.data / "state").exists()
+
+
+def test_a_part_that_installs_and_does_not_load_is_left_out_with_the_reason(home):
+    home.config.mkdir(parents=True)
+    (home.config / "settings.json").write_text('{"wake_word_enabled": true}')
+    result = home.install(STUB_NOT_LOADING="wakeword")
+    assert "wakeword is not available here" in result.stdout
+    assert (home.release() / "unavailable").read_text() == "wakeword\n"
+
+
+def test_running_it_again_repairs_a_missing_part(home):
+    home.install(STUB_EXTRAS_FAIL="1")
+    home.log.unlink()
+    result = home.install(STUB_NOT_LOADING="wakeword")
+    assert f"The installed {VERSION} lacks an optional part; installing it again." in result.stdout
+    assert any(call.endswith("/wakeword.txt") for call in home.calls())
+    assert "already installed" in home.install().stdout
+
+
+@pytest.mark.parametrize("tool", ["uv", "pip"])
+def test_a_computer_without_a_build_of_the_libraries_is_told_once(home, tmp_path, tool):
+    if tool == "pip":
+        (home.stubs / "uv").unlink()
+    home.install()
+    wheel = tmp_path / "plasma_assist-0.2.0-py3-none-any.whl"
+    wheel.write_text("wheel")
+    argv = ("packaging/install.sh", "--wheel", str(wheel))
+    result = home.run(*argv, "--stage-only", STUB_NO_BUILD="tv.txt")
+    assert result.returncode == 3
+    assert "0.2.0 has no build for this computer" in result.stderr
+    assert "needs a 64-bit Intel or AMD, ARM or RISC-V system" in result.stderr
+    assert os.readlink(home.data / "current") == str(home.release())
+    assert [path.name for path in (home.data / "releases").iterdir()] == [VERSION]
+    # The nightly update, also an earlier release's, leaves it out from now on.
+    bad = home.data / "state" / "bad-versions"
+    assert bad.read_text() == "v0.2.0 no-build\n"
+    # A person who runs it by hand is told, and nothing is noted.
+    assert home.run(*argv, STUB_NO_BUILD="tv.txt").returncode == 3
+    assert bad.read_text() == "v0.2.0 no-build\n"
 
 
 def test_a_release_this_python_cannot_load_is_not_switched_to(home, tmp_path):

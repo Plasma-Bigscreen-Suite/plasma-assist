@@ -167,6 +167,15 @@ class Interruptions(Protocol):
         given out here and not released."""
 
 
+class Unavailable(Exception):
+    """A local recogniser cannot be used here. `reason` is for get_state: `not_installed`,
+    `does_not_load` (its library, on this computer) or `bad_model` (the library loads, the model does not)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class WakeWord(Protocol):
     """A local wake word detector. `feed` is called from a worker thread."""
 

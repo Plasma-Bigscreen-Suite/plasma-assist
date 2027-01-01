@@ -44,6 +44,7 @@ jobs:
       lint: |
         ruff check: ruff check .
         ruff format: ruff format --check .
+        locks: pip install --quiet -e ".[locks]" && python packaging/ci/locks.py --check
       # CI and releases work while KDE neon's servers are down: only the live check may name
       # them, and nothing may use the live check.
       forbid-hosts: |
@@ -93,8 +94,14 @@ jobs:
       setup: >-
         sh packaging/ci/setup.sh test
         && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
-        && python3.12 -m venv /tmp/assist && /tmp/assist/bin/pip install --quiet ".[test]"
-        && python3 -m venv /tmp/assist-new && /tmp/assist-new/bin/pip install --quiet ".[test]"
+        && python3.12 -m venv /tmp/assist
+        && /tmp/assist/bin/pip install --quiet --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt
+        && /tmp/assist/bin/pip install --quiet ".[test]"
+        && python3 -m venv /tmp/assist-new
+        && /tmp/assist-new/bin/pip install --quiet --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt
+        && /tmp/assist-new/bin/pip install --quiet ".[test]"
       lint: |
         clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
         qmllint: qmllint overlay/qml/*.qml
@@ -159,6 +166,8 @@ jobs:
       setup: >-
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dbus-daemon python3-venv
         && python3 -m venv /opt/contract-venv
+        && /opt/contract-venv/bin/pip install --quiet --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt
         && /opt/contract-venv/bin/pip install --quiet -e ".[test]"
         "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@main"
         && echo /opt/contract-venv/bin >> "$GITHUB_PATH"

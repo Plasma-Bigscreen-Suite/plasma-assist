@@ -36,7 +36,7 @@ class World:
         self.restarts = 0
         self.reports: dict[str, str] = {}  # version -> the version it claims to be
         self.unit = True
-        self.stage_fails = False
+        self.stage_fails: int = 0  # the installer's exit status
         self.make_release(installed)
         (self.data / "current").symlink_to(self.data / "releases" / installed)
         self.publish(latest.removeprefix("v"), latest)
@@ -89,7 +89,10 @@ class World:
             version = Path(argv[1]).parents[1].name.removeprefix("plasma-assist-")
             if self.stage_fails:
                 (self.data / "releases" / f"{version}.new").mkdir(parents=True)
-                code = 1
+                code = int(self.stage_fails)
+                if code == update.NO_BUILD:  # as install.sh does
+                    (self.data / "state").mkdir(exist_ok=True)
+                    (self.data / "state" / "bad-versions").write_text(f"v{version} no-build\n")
             else:
                 self.make_release(version)
         elif argv[0] == "sh" and argv[1].endswith("activate.sh"):
@@ -227,6 +230,28 @@ def test_a_failed_stage_leaves_current_alone(world):
         world.run()
     assert world.current() == "0.1.0" and world.releases() == ["0.1.0"]
     assert len(world.calls) == 1 and not world.leftovers()
+
+
+def test_a_release_without_a_build_for_this_computer_says_so_and_is_not_downloaded_again(world, monkeypatch):
+    monkeypatch.setattr("platform.machine", lambda: "armv7l")
+    monkeypatch.setattr("platform.architecture", lambda: ("32bit", "ELF"))
+    world.stage_fails = update.NO_BUILD
+    with pytest.raises(UpdateError) as error:
+        world.run()
+    message = str(error.value)
+    assert message.startswith("Plasma Assist 0.2.0 has no build for this computer (armv7l 32bit, Python 3.")
+    assert "staying on 0.1.0" in message and "needs a 64-bit Intel or AMD, ARM or RISC-V system" in message
+    assert status(world)["message"] == message
+    assert world.current() == "0.1.0" and world.releases() == ["0.1.0"] and not world.leftovers()
+    # The next nights: no download, no failure, and what it says stays the same.
+    world.calls.clear()
+    assert world.run() == "skipped-bad"
+    assert world.calls == [] and status(world)["message"] == message
+    # The next release is tried.
+    world.stage_fails = 0
+    world.page = PAGE + "v0.3.0"
+    world.publish("0.3.0", "v0.3.0")
+    assert world.run() == "updated"
 
 
 def test_never_idle_defers_and_the_next_run_reuses_the_staged_release(world):

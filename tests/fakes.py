@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 
 from plasma_assist.core.cards import Card
 from plasma_assist.core.settings import Settings
-from plasma_assist.ports import GlanceError, Hold
+from plasma_assist.ports import GlanceError, Hold, Unavailable
 from plasma_assist.service import Service
 
 
@@ -666,6 +666,8 @@ class World:
         self.cards = FakeCards()
         self.publisher = RecordingPublisher(clock=self.clock)
         self.detector = FakeDetector() if detector else None
+        self.detector_fails = "not_installed"
+        self.partials_fail: str | None = None
         self.partials = FakePartials() if partials else None
         self.microphone = microphone
         self.presence_checks = 0
@@ -692,14 +694,24 @@ class World:
             updates=self.updates,
             glance=FakeGlanceAdapter(self.glance),
             cards=self.cards,
-            wake_word=lambda model: self.detector,
-            partials=lambda: self.partials,
+            wake_word=self.make_wake_word,
+            partials=self.make_partials,
             microphone_present=present,
             version="0.1.0",
             clock=self.clock,
             sleep=self.clock.sleep,
             executor=immediate,
         )
+
+    def make_wake_word(self, model: str) -> FakeDetector:
+        if self.detector is None:
+            raise Unavailable(self.detector_fails)
+        return self.detector
+
+    def make_partials(self) -> FakePartials | None:
+        if self.partials_fail is not None:
+            raise Unavailable(self.partials_fail)
+        return self.partials
 
     async def start(self) -> None:
         World.started.append(self)

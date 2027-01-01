@@ -9,7 +9,7 @@ description = "System-wide voice assistant for KDE Plasma Bigscreen, with Home A
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.9,<4", "dbus-fast==5.2.0"]
+dependencies = ["aiohttp>=3.9,<4", "dbus-fast>=5.2,<6"]
 
 [project.optional-dependencies]
 # What a television gets of these and of the dependencies is pinned in src/plasma_assist/requirements.
@@ -18,6 +18,8 @@ wakeword = ["pymicro-wakeword>=2.5,<3"]
 # Live captions from a local streaming recogniser. The model is downloaded by `plasma-assist setup`.
 partials = ["sherpa-onnx>=2.0,<3"]
 test = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-cov>=6", "ruff==0.17.8"]
+# packaging/ci/locks.py.
+locks = ["uv==0.14.0"]
 
 [project.scripts]
 plasma-assist = "plasma_assist.cli:main"

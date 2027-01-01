@@ -24,10 +24,10 @@
     "aarch64",
     "riscv64"
    ],
-   "why": "its libraries are published for these processors only, and nothing is compiled on the television",
+   "why": "its D-Bus library (dbus-fast) is published for 64-bit Intel and AMD, ARM and RISC-V processors only, and nothing is compiled on the television",
    "remedy": {
     "kind": "text",
-    "text": "There is no build for this processor yet."
+    "text": "There is no build for this processor. Use a 64-bit system; an installed earlier release keeps working."
    }
   },
   {
@@ -115,10 +115,30 @@
        ]
       }
      ],
-     "why": "the wake word library (pymicro-wakeword) is published for glibc only and this system has another C library",
+     "why": "the wake word library (pymicro-wakeword) is published for 64-bit Intel, AMD and ARM processors with glibc only",
      "remedy": {
       "kind": "text",
-      "text": "There is no build for this C library yet."
+      "text": "There is no build for this processor or C library yet."
+     }
+    },
+    {
+     "id": "glibc",
+     "code": "python.no-wheel",
+     "any": [
+      {
+       "not": {
+        "fact": "libc.kind",
+        "is": "glibc"
+       }
+      },
+      {
+       "fact": "libc.version",
+       "min": "2.35"
+      }
+     ],
+     "why": "the wake word library (pymicro-wakeword) is published for glibc 2.35 or newer",
+     "remedy": {
+      "kind": "system-update"
      }
     }
    ]
@@ -144,10 +164,10 @@
        ]
       }
      ],
-     "why": "the live caption library (sherpa-onnx) is published for glibc only and this system has another C library",
+     "why": "the live caption library (sherpa-onnx) is published for 64-bit Intel, AMD and ARM processors with glibc only",
      "remedy": {
       "kind": "text",
-      "text": "There is no build for this C library yet."
+      "text": "There is no build for this processor or C library yet."
      }
     }
    ]

@@ -34,8 +34,11 @@ installer says so and the assistant works by voice without visuals.
 Each release brings a Python environment of its own with the exact libraries it was tested with, on
 Python 3.12 and 3.15, checked by hash and never compiled on the television.
 The installer switches to a release only if this Python loads it. Where the library of the wake word
-or of live captions does not load (there is none for musl), it says so, the state shows the feature as
-off, and the rest works. After a system update that replaces Python, run the line above again: it makes
+or of live captions has no build (there is none for musl) or does not load, it says so and the rest
+works; `plasma-assist state` shows the feature as off, with the reason in `unavailable`. When the library
+of one you use could not be fetched, nothing is switched and the next update tries again. Running the
+line above again fetches what is missing. On a system without a build of the libraries (they exist for
+64-bit Intel, AMD, ARM and RISC-V) the installed release stays, and the updater says so. After a system update that replaces Python, run the line above again: it makes
 the environment anew and keeps your settings.
 
 Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again with

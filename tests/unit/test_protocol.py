@@ -154,6 +154,7 @@ def test_state_result():
         "expanded": None,
         "expandable": None,
         "sound": None,
+        "unavailable": {},
     }
     assert "token" not in json.dumps(result)
     unconfigured = state_result(replace(status, configured=False))

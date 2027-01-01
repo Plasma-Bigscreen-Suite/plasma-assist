@@ -13,6 +13,7 @@ import types
 import wave
 from array import array
 from dataclasses import replace
+from importlib.metadata import files
 from pathlib import Path
 from typing import ClassVar
 
@@ -20,6 +21,7 @@ import pytest
 
 from plasma_assist.adapters import recognisers
 from plasma_assist.adapters.recognisers import CAPTIONS, DownloadError, MicroWakeWord, download
+from plasma_assist.ports import Unavailable
 
 AUDIO = Path(__file__).parent.parent / "fixtures" / "audio"
 
@@ -66,8 +68,10 @@ def test_wake_word_reset():
 
 def test_wake_word_missing_extra(monkeypatch, caplog):
     monkeypatch.setitem(sys.modules, "pymicro_wakeword", None)
-    assert recognisers.wake_word("okay_nabu") is None
-    assert len([record for record in caplog.records if "not installed" in record.message]) == 1
+    with pytest.raises(Unavailable) as error:
+        recognisers.wake_word("okay_nabu")
+    assert error.value.reason == "not_installed"
+    assert len([record for record in caplog.records if "not_installed" in record.message]) == 1
     assert "ModuleNotFoundError" in recognisers.missing("wakeword")
     monkeypatch.undo()
     assert recognisers.wake_word("hey_jarvis").phrase == "Hey Jarvis"
@@ -84,9 +88,25 @@ def test_a_wake_word_library_that_does_not_load_is_reported(monkeypatch, caplog)
 
     monkeypatch.setattr("ctypes.CDLL", does_not_load)
     monkeypatch.delattr(Detector, "__del__")  # complains about what it never opened
-    assert recognisers.wake_word("okay_nabu") is None
+    with pytest.raises(Unavailable) as error:
+        recognisers.wake_word("okay_nabu")
+    assert error.value.reason == "does_not_load"
     assert "GLIBC_2.99" in caplog.text
     assert recognisers.missing("wakeword") == "OSError: libc.so.6: version `GLIBC_2.99' not found"
+
+
+@pytest.mark.parametrize("damage", ["garbage", "gone"])
+def test_a_damaged_wake_word_model_is_told_from_a_missing_library(monkeypatch, tmp_path, caplog, damage):
+    """The library itself would crash the process, so the file is compared with the package's record."""
+    [model] = [file for file in files("pymicro-wakeword") if file.name == "okay_nabu.tflite"]
+    copy = tmp_path / model.name
+    if damage == "garbage":
+        copy.write_bytes(model.locate().read_bytes()[:1000])
+    monkeypatch.setattr(type(model), "locate", lambda file: copy)
+    with pytest.raises(Unavailable) as error:
+        recognisers.wake_word("okay_nabu")
+    assert error.value.reason == "bad_model"
+    assert "not the one that was installed" in caplog.text and "Traceback" in caplog.text
 
 
 def make_archive(tmp_path: Path, files: dict[str, bytes], name: str = CAPTIONS.name) -> tuple[Path, str]:
@@ -245,11 +265,23 @@ def test_captions_feed_and_reset(tmp_path, monkeypatch):
 def test_captions_without_model_or_extra(tmp_path, monkeypatch, caplog):
     assert recognisers.captions(tmp_path) is None
     monkeypatch.setitem(sys.modules, "sherpa_onnx", None)
-    assert recognisers.captions(model_folder(tmp_path)) is None
-    assert "not installed" in caplog.text
+    with pytest.raises(Unavailable) as error:
+        recognisers.captions(model_folder(tmp_path))
+    assert error.value.reason == "not_installed" and "ModuleNotFoundError" in caplog.text
     assert "ModuleNotFoundError" in recognisers.missing("partials")
     install_fake(monkeypatch)
     assert recognisers.missing("partials") is None
+
+
+def test_a_damaged_caption_model(tmp_path, monkeypatch, caplog):
+    def refuses(**kwargs):
+        raise RuntimeError("Protobuf parsing failed")
+
+    install_fake(monkeypatch)
+    monkeypatch.setattr(FakeRecogniser, "from_transducer", refuses)
+    with pytest.raises(Unavailable) as error:
+        recognisers.captions(model_folder(tmp_path))
+    assert error.value.reason == "bad_model" and "Protobuf parsing failed" in caplog.text
 
 
 @pytest.mark.skipif(

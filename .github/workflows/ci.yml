@@ -8,23 +8,12 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
-  # The outage drill (neon-outage.yml) runs these jobs with hosts cut off. Release jobs run on
-  # pushes only.
-  workflow_call:
-    inputs:
-      blackhole-hosts:
-        description: Hosts the checks cannot reach, for the outage drill. Manual and scheduled runs only.
-        type: string
-        default: ""
 
 # Pushes to the default branch share one group and never cancel each other, so releases are made
-# in order; pull requests get a group per ref and cancel older runs. An outage drill has its own
-# group, and neither cancels nor is cancelled.
+# in order; pull requests get a group per ref and cancel older runs.
 concurrency:
-  group: >-
-    ${{ inputs.blackhole-hosts && format('drill-{0}', github.ref)
-    || github.event_name == 'push' && 'release' || format('ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.event_name != 'push' && !inputs.blackhole-hosts }}
+  group: ${{ github.event_name == 'push' && 'release' || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions: {}
 
@@ -36,7 +25,6 @@ jobs:
     uses: shreyasajj/ci/.github/workflows/python.yml@latest
     with:
       name: python
-      blackhole-hosts: ${{ inputs.blackhole-hosts }}
       # The television runs Python 3.12.
       python-version: "3.12"
       # tests/conftest.py starts a private session bus with dbus-daemon.
@@ -76,7 +64,6 @@ jobs:
     uses: shreyasajj/ci/.github/workflows/python.yml@latest
     with:
       name: py315
-      blackhole-hosts: ${{ inputs.blackhole-hosts }}
       python-version: "3.15"
       apt-packages: dbus dbus-daemon
       install: >-
@@ -99,7 +86,6 @@ jobs:
     uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
     with:
       name: overlay
-      blackhole-hosts: ${{ inputs.blackhole-hosts }}
       container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
       bootstrap: dnf -y -q install git python3 bash
       setup-lint: sh packaging/ci/setup.sh lint
@@ -177,7 +163,6 @@ jobs:
     uses: shreyasajj/ci/.github/workflows/cpp.yml@latest
     with:
       name: contract
-      blackhole-hosts: ${{ inputs.blackhole-hosts }}
       container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
       setup: >-
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dbus-daemon python3-venv
@@ -211,11 +196,6 @@ jobs:
     env:
       IMAGE_DIGEST: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
     steps:
-      - name: Blackhole hosts
-        if: inputs.blackhole-hosts != ''
-        uses: shreyasajj/ci/actions/blackhole-hosts@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
-        with:
-          hosts: ${{ inputs.blackhole-hosts }}
       # git before the checkout, so it is a repository: the build exports the committed tree.
       - name: Install git
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates git >/dev/null

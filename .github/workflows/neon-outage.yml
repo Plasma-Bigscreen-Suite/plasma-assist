@@ -1,6 +1,11 @@
-# An outage drill, once a month and on demand: every check a pull request waits for (ci.yml's jobs,
-# reused as they are) with KDE neon's servers out of reach. It fails when something they need comes
-# from there again. (neon-live.yml is the other side: the tests on neon's packages.)
+# An outage drill, once a month and on demand: the jobs every pull request waits for (ci.yml), with
+# KDE neon's servers out of reach. It fails when something they need comes from there again.
+# (neon-live.yml is the other side: the tests on neon's packages.) Reports only.
+#
+# The jobs are ci.yml's (tests/unit/test_outage_drill.py keeps them the same; ci.yml explains
+# them). They are not a call of ci.yml, which would need this run to grant its release job
+# `contents: write`. The report has another job id, so that a drill on a branch cannot answer for
+# the required check of its pull request.
 name: KDE neon outage drill
 
 on:
@@ -15,16 +20,214 @@ concurrency:
 permissions: {}
 
 jobs:
-  checks:
-    # The most any job of ci.yml declares, which GitHub wants granted even for a job it skips. Each
-    # job there keeps its own narrower permissions; `publish`, the only one that writes, and the
-    # other release jobs run on pushes only.
+  ci:
     permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/ci.yml
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
     with:
-      blackhole-hosts: |
+      blackhole-hosts: &neon |
         archive.neon.kde.org
         origin.archive.neon.kde.org
         files.kde.org
+      name: python
+      python-version: "3.12"
+      apt-packages: dbus dbus-daemon
+      install: >-
+        pip install --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt
+        && pip install -e ".[test,wakeword]"
+      source: src/plasma_assist
+      unit: tests/unit
+      component: tests/component
+      integration: tests/integration
+      combine-levels: lint unit component
+      lint: |
+        ruff check: ruff check .
+        ruff format: ruff format --check .
+        locks: pip install --quiet -e ".[locks]" && python packaging/ci/locks.py --check
+      forbid-hosts: |
+        neon.kde.org
+        .github/workflows/neon-live.yml
+      forbid-hosts-allow: |
+        .github/workflows/neon-live.yml
+        .github/workflows/neon-outage.yml
+        packaging/ci/neon-archive.asc
+      workflow-policy: true
+
+  py315:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/python.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    with:
+      blackhole-hosts: *neon
+      name: py315
+      python-version: "3.15"
+      apt-packages: dbus dbus-daemon
+      install: >-
+        pip install --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt
+        && pip install -e ".[test,wakeword]"
+      source: src/plasma_assist
+      unit: tests/unit
+      component: tests/component
+      integration: tests/integration
+      combine-levels: unit component
+      lint: ""
+      dependency-review: false
+
+  overlay:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    with:
+      blackhole-hosts: *neon
+      name: overlay
+      container: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+      bootstrap: dnf -y -q install git python3 bash
+      setup-lint: sh packaging/ci/setup.sh lint
+      combine-levels: unit component integration
+      setup: >-
+        sh packaging/ci/setup.sh test
+        && cmake -S overlay -B build/overlay -G Ninja -DCOVERAGE=ON && cmake --build build/overlay
+        && python3.12 -m venv /tmp/assist
+        && /tmp/assist/bin/pip install --quiet --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt
+        && /tmp/assist/bin/pip install --quiet ".[test]"
+        && python3 -m venv /tmp/assist-new
+        && /tmp/assist-new/bin/pip install --quiet --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt
+        && /tmp/assist-new/bin/pip install --quiet ".[test]"
+      lint: |
+        clang-format: clang-format --dry-run -Werror $(find overlay -name '*.cpp' -o -name '*.h')
+        qmllint: qmllint overlay/qml/*.qml
+      unit: >-
+        set +e;
+        QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -L unit --output-on-failure
+        --output-junit "$CI_RESULTS_DIR/junit.xml";
+        status=$?;
+        gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+        --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+        exit $status
+      component: >-
+        set +e;
+        QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -L component --output-on-failure
+        --output-junit "$CI_RESULTS_DIR/junit.xml";
+        status=$?;
+        gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+        --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+        exit $status
+      integration: >-
+        set +e;
+        ASSIST_PYTHON=/tmp/assist/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -L integration --output-on-failure
+        --output-junit "$CI_RESULTS_DIR/junit.xml";
+        status=$?;
+        ASSIST_PYTHON=/tmp/assist-new/bin/python QT_QPA_PLATFORM=offscreen dbus-run-session --
+        ctest --test-dir build/overlay -R '^tst_with_service$' --no-tests=error --output-on-failure
+        || status=1;
+        gcovr --root . --filter 'overlay/src/' --object-directory build/overlay
+        --cobertura "$CI_COVERAGE_DIR/coverage.xml" || exit 1;
+        exit $status
+      expected-unit: |
+        tst_assistmodel
+        tst_appearance
+        tst_demo
+        tst_settingsmodel
+      expected-component: |
+        tst_assistclient
+        tst_layerwindow
+        tst_views
+        tst_settingsviews
+        tst_settingsclient
+      expected-integration: |
+        tst_process
+        tst_with_service
+        tst_settings_process
+
+  contract:
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    with:
+      blackhole-hosts: *neon
+      name: contract
+      container: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+      setup: >-
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dbus-daemon python3-venv
+        && python3 -m venv /opt/contract-venv
+        && /opt/contract-venv/bin/pip install --quiet --require-hashes --only-binary :all:
+        -r src/plasma_assist/requirements/tv.txt
+        && /opt/contract-venv/bin/pip install --quiet -e ".[test]"
+        "plasma-bigscreen-suite[kit] @ git+https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite@main"
+        && echo /opt/contract-venv/bin >> "$GITHUB_PATH"
+      integration: >-
+        set +e;
+        bigscreen-contract check assist
+        --launch "python -m coverage run --rcfile=$PWD/pyproject.toml -m tests.contract_launch"
+        --env "PYTHONPATH=$PWD" --env "COVERAGE_FILE=$PWD/.coverage"
+        --junitxml "$CI_RESULTS_DIR/contract.xml";
+        status=$?;
+        coverage combine && coverage xml -o "$CI_COVERAGE_DIR/contract.xml" || exit 1;
+        exit $status
+      timeout-minutes: 15
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    env:
+      IMAGE_DIGEST: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+    steps:
+      - name: Blackhole hosts
+        uses: shreyasajj/ci/actions/blackhole-hosts@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+        with:
+          hosts: *neon
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates git >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the build dependencies
+        run: sh packaging/ci/setup-release.sh
+      - name: Build the release files
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: sh packaging/ci/build-release.sh 0.0.0 out
+      - name: Check what the programs need
+        uses: shreyasajj/ci/actions/elf-floor@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+        with:
+          paths: out/*-x86_64.tar.gz
+          glibc: "2.39"
+          glibcxx: "3.4.33"
+          qt: "6.12"
+          forbid-qt-private: "true"
+          allow-needed: |
+            libLayerShellQtInterface.so.6
+            libQt6Core.so.6
+            libQt6DBus.so.6
+            libQt6Gui.so.6
+            libQt6Qml.so.6
+            libQt6Quick.so.6
+            libc.so.6
+            libgcc_s.so.1
+            libm.so.6
+            libstdc++.so.6
+      - name: Install them as a television does, and start them
+        run: sh packaging/ci/verify-package.sh out 0.0.0
+
+  drill-report:
+    needs: [ci, py315, overlay, contract, package]
+    if: always()
+    permissions:
+      contents: read
+      actions: read
+    uses: shreyasajj/ci/.github/workflows/report.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    with:
+      strict-results: true
+      needs: ${{ toJSON(needs) }}
+      gates: combined=100

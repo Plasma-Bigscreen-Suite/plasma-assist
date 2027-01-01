@@ -52,6 +52,7 @@ jobs:
         .github/workflows/neon-live.yml
       forbid-hosts-allow: |
         .github/workflows/neon-live.yml
+        .github/workflows/neon-outage.yml
         packaging/ci/neon-archive.asc
       # No cache and no other job's files in what is released.
       workflow-policy: true

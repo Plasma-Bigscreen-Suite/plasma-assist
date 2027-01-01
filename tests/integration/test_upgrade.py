@@ -243,6 +243,9 @@ def test_this_release_replaces_the_last_one_with_dbus_next(television):
     installed = str(tv.data / "current/venv/bin/python")
     assert tv.run(installed, "-I", "-m", "plasma_assist.loads", "wakeword", "partials") == (0, "")
     assert tv.state()["wake_word"]["mode"] == "local"
+    # What `plasma-assist setup --captions` installs from is in the package.
+    packages = tv.data.glob("current/venv/lib/python3*/site-packages/plasma_assist")
+    assert [(package / "requirements/partials.txt").is_file() for package in packages] == [True]
     assert json.loads((tv.data / "requirements.json").read_text())["component"] == "plasma-assist"
 
     # The environment of a Python that a system update replaced is made again, by the same release.

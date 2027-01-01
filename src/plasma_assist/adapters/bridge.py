@@ -10,8 +10,8 @@ import asyncio
 import json
 import logging
 
-from dbus_next import Message, MessageType
-from dbus_next.aio import MessageBus
+from dbus_fast import Message, MessageType
+from dbus_fast.aio import MessageBus
 
 log = logging.getLogger(__name__)
 

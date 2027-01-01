@@ -31,6 +31,16 @@ links. Needs Python 3.12 or newer, PipeWire and, for the overlay, Qt 6 with Laye
 Plasma 6). When the overlay cannot run on the television and cannot be built there, the
 installer says so and the assistant works by voice without visuals.
 
+Each release brings a Python environment of its own with the exact libraries it was tested with, on
+Python 3.12 and 3.15, checked by hash and never compiled on the television.
+The installer switches to a release only if this Python loads it. Where the library of the wake word
+or of live captions has no build (there is none for musl) or does not load, it says so and the rest
+works; `plasma-assist state` shows the feature as off, with the reason in `unavailable`. When the library
+of one you use could not be fetched, nothing is switched and the next update tries again. Running the
+line above again fetches what is missing. On a system without a build of the libraries (they exist for
+64-bit Intel, AMD, ARM and RISC-V) the installed release stays, and the updater says so. After a system update that replaces Python, run the line above again: it makes
+the environment anew and keeps your settings.
+
 Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again with
 `sh ~/.local/share/plasma-assist/current/share/plasma-assist/packaging/uninstall.sh`; your
 settings and credentials in `~/.config/plasma-assist` are kept. If stopping an installed service
@@ -40,7 +50,17 @@ the user-service error and run the same uninstall command again.
 **Updates.** The updater looks for a newer release, downloads it, checks it against the release's
 checksums and stages it beside the running one. It switches to it only while the assistant is
 idle, then checks that the new version answers; when it does not, it switches back and never tries
-that version again. It never installs an older version. It runs:
+that version again. It never installs an older version. The release before stays in `releases/`; to
+go back to it by hand and keep the newer one from being installed again (here from 2.0.1 to 2.0.0):
+
+```sh
+cd ~/.local/share/plasma-assist
+mkdir -p state && echo v2.0.1 >> state/bad-versions
+sh releases/2.0.0/share/plasma-assist/packaging/activate.sh "$PWD/releases/2.0.0"
+systemctl --user restart plasma-assist.service
+```
+
+The updater runs:
 
 - every night between 04:40 and 05:10 (a night missed while the television was off or asleep is
   made up when it is next on);

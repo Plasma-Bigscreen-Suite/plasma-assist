@@ -6,9 +6,9 @@ import logging
 import time
 
 import pytest
-from dbus_next import Message
-from dbus_next.aio import MessageBus
-from dbus_next.constants import ErrorType
+from dbus_fast import Message
+from dbus_fast.aio import MessageBus
+from dbus_fast.constants import ErrorType
 
 from plasma_assist.adapters import interruptions as adapter
 from plasma_assist.adapters.interruptions import Hold, Interruptions
@@ -521,7 +521,7 @@ async def test_bridge_absent_returns_none_quickly(bus, caplog):
 
 async def test_the_bridge_is_never_started(bus):
     """Every call says so: a bus that could start the bridge must not."""
-    from dbus_next import MessageFlag
+    from dbus_fast import MessageFlag
 
     sent: list[Message] = []
 

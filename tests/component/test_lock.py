@@ -3,8 +3,8 @@
 import asyncio
 
 import pytest
-from dbus_next.aio import MessageBus
-from dbus_next.service import ServiceInterface, method, signal
+from dbus_fast.aio import MessageBus
+from dbus_fast.service import ServiceInterface, method, signal
 
 from plasma_assist.adapters.lock import NAME, PATH, ScreenSaverLock
 from tests.helpers import until

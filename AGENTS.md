@@ -13,9 +13,17 @@ shows it on a layer-shell surface that never takes focus. Contracts: `docs/contr
   `Co-Authored-By` lines or "Generated with" lines.
 - Third-party actions are pinned to a full commit SHA and run on node24.
 - Reporting stays read-only: report jobs read and comment, they never change the repository.
-- Python `>=3.12`: the television runs 3.12.3. No syntax or standard library newer than 3.12.
-- Runtime dependencies are `aiohttp` and `dbus-next==0.2.3`; extras `wakeword`
-  (`pymicro-wakeword`) and `partials` (`sherpa-onnx`). Add nothing else.
+- Python `>=3.12`: the television runs 3.12.3, Fedora 45 has 3.15 (CI: `ci` and `py315`). No syntax or
+  standard library newer than 3.12, and none that 3.15 no longer has; one code path for all.
+- Runtime dependencies are `aiohttp` and `dbus-fast`; extras `wakeword`
+  (`pymicro-wakeword`) and `partials` (`sherpa-onnx`). Add nothing else. A television gets the versions
+  and hashes of `src/plasma_assist/requirements/*.txt`, wheels only. After a change to `pyproject.toml`
+  or a `.in` file run `python packaging/ci/locks.py` (`--upgrade`: the newest versions that are a week
+  old); CI fails when a lock is not what its `.in` file asks for. Keep ranges in both, so that an
+  update of one does not wait for the other. Dependabot updates the locks every week.
+- dbus-fast finds an exported method by its name alone: no two `@method` with one name in one interface.
+- Passing a file descriptor over D-Bus needs `MessageBus(negotiate_unix_fd=True)` on both connections.
+- What the suite must know of a requirement is in `packaging/requirements.json`; it is judged alone.
 - `core/` does no I/O. `service.py` imports no adapter. QML holds no decisions: bindings to model
   properties and animations only.
 - No sudo anywhere, no network listener, no command executed on behalf of a request. Tokens are
@@ -34,6 +42,7 @@ shows it on a layer-shell surface that never takes focus. Contracts: `docs/contr
 ## Commands
 
 ```
+pip install -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt
 pip install -e ".[test,wakeword]"
 python -m pytest                                  # everything
 python -m pytest --cov --cov-report=term-missing  # must report 100%

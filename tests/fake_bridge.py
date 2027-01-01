@@ -1,7 +1,7 @@
 """A fake bridge on the private session bus: `org.bigscreen.Bridge` with the read-only
 `org.bigscreen.Bridge.Status.Status()` (bigscreen-bridge `status.py`), whose JSON has the bridge's
 device id in `snapshot.device_id`, and `org.bigscreen.Bridge.Interruptions` (`local.py`), which
-pauses the players and frees the sound output for a component until it says it is done. dbus-next
+pauses the players and frees the sound output for a component until it says it is done. dbus-fast
 reads the D-Bus types from the annotations: hence the lint exceptions for this file."""
 
 import asyncio
@@ -9,10 +9,11 @@ import json
 import time
 from typing import Any
 
-from dbus_next.aio import MessageBus
-from dbus_next.constants import ErrorType
-from dbus_next.errors import DBusError
-from dbus_next.service import ServiceInterface, method
+from dbus_fast import Message, MessageType
+from dbus_fast.aio import MessageBus
+from dbus_fast.constants import ErrorType
+from dbus_fast.errors import DBusError
+from dbus_fast.service import ServiceInterface, method
 
 NAME = "org.bigscreen.Bridge"
 PATH = "/org/bigscreen/Bridge"
@@ -52,6 +53,7 @@ class Interruptions(ServiceInterface):
         self.active: dict[str, tuple[str, str]] = {}
         self.lists = 0  # calls of `List`
         self.refuse_list = False
+        self._answers: set[asyncio.Task[None]] = set()
 
     async def _begin(self, owner: str, reason: str, options: str | None) -> str:
         self.begun.append((owner, reason, options))
@@ -66,8 +68,33 @@ class Interruptions(ServiceInterface):
             raise DBusError(self.fail_begun, "no clear answer")
         return interruption_id
 
+    # dbus-fast finds an exported method by its name alone, so of two named `Begin` it answers one:
+    # `export` answers the form with options itself, as the bridge's does.
+    def export(self, bus: MessageBus) -> None:
+        async def answer(message: Message) -> None:
+            try:
+                reply = Message.new_method_return(message, "s", [await self._begin_options(*message.body)])
+            except DBusError as error:
+                reply = Message.new_error(message, error.type, error.text)
+            bus.send(reply)
+
+        def with_options(message: Message) -> bool:
+            call = (message.message_type, message.path, message.interface, message.member, message.signature)
+            if call != (MessageType.METHOD_CALL, PATH, INTERRUPTIONS, "Begin", "sss"):
+                return False
+            task = asyncio.create_task(answer(message))
+            self._answers.add(task)
+            task.add_done_callback(self._answers.discard)
+            return True
+
+        bus.export(PATH, self)
+        bus.add_message_handler(with_options)
+
     @method(name="Begin")
     async def BeginOptions(self, owner: "s", reason: "s", options: "s") -> "s":
+        """For introspection; `export` answers it."""
+
+    async def _begin_options(self, owner: str, reason: str, options: str) -> str:
         if self.no_options:
             raise DBusError(ErrorType.UNKNOWN_METHOD, "no such method")
         if self.refuse is not None:
@@ -128,7 +155,7 @@ class FakeBridge(ServiceInterface):
         self.bus = await MessageBus().connect()
         self.bus.export(PATH, self)
         if self.interruptions is not None:
-            self.bus.export(PATH, self.interruptions)
+            self.interruptions.export(self.bus)
         await self.bus.request_name(NAME)
         return self
 

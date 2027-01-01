@@ -87,6 +87,7 @@ from .ports import (
     Publisher,
     SettingsStore,
     SettingsWindow,
+    Unavailable,
     Updates,
     WakeWord,
 )
@@ -194,7 +195,7 @@ class Service:
         updates: Updates,
         glance: Glance,
         cards: Cards,
-        wake_word: Callable[[str], WakeWord | None],
+        wake_word: Callable[[str], WakeWord],
         partials: Callable[[], Partials | None],
         microphone_present: Callable[[str | None], Awaitable[bool]],
         version: str,
@@ -303,6 +304,7 @@ class Service:
         self._detector_fed = False
         self._captions: Partials | None = None
         self._captions_loaded = False
+        self._unavailable: dict[str, str] = {}
         self._phrase: str | None = None
 
         # Runs.
@@ -409,7 +411,7 @@ class Service:
 
     def conditions(self) -> policy.Conditions:
         mode = self.settings.wake_word_mode if self.settings.wake_word_enabled else "off"
-        if mode == "home_assistant" and self._ha_wake_unsupported:
+        if (mode == "home_assistant" and self._ha_wake_unsupported) or self._no_detector():
             mode = "off"
         return policy.Conditions(
             muted=self.settings.muted,
@@ -741,7 +743,7 @@ class Service:
         else:
             settings = self.settings.with_wake_word(True, mode)
             if settings.wake_word_mode == "local" and self._wake_detector(settings) is None:
-                raise Refusal("unsupported", "the local wake word needs the wakeword extra")
+                raise Refusal("unsupported", self._why_no_detector())
             if settings.wake_word_mode == "home_assistant":
                 self._ha_wake_unsupported = False
                 self._wake_failures = 0
@@ -790,7 +792,7 @@ class Service:
         if wake_word != (before.wake_word_enabled, before.wake_word_mode, before.wake_word_model):
             local = settings.wake_word_enabled and settings.wake_word_mode == "local"
             if local and self._wake_detector(settings) is None:
-                raise Refusal("unsupported", "the local wake word needs the wakeword extra")
+                raise Refusal("unsupported", self._why_no_detector())
             if settings.wake_word_mode == "home_assistant":
                 self._ha_wake_unsupported = False
                 self._wake_failures = 0
@@ -874,7 +876,7 @@ class Service:
     def get_state(self) -> dict[str, Any]:
         now = self.clock()
         wake_word = dict(self.settings.wake_word)
-        if wake_word["mode"] == "home_assistant" and self._ha_wake_unsupported:
+        if (wake_word["mode"] == "home_assistant" and self._ha_wake_unsupported) or self._no_detector():
             wake_word = {"enabled": False, "mode": "off", "phrases": []}
         status = protocol.Status(
             version=self.version,
@@ -895,6 +897,7 @@ class Service:
             expanded=self._expanded.experience if self._expanded else None,
             expandable=self._expandable(),
             sound=self._hold.output if self._hold else None,
+            unavailable=self._unavailable,
         )
         return protocol.state_result(status)
 
@@ -1393,6 +1396,8 @@ class Service:
             return
         detector = self._wake_detector(self.settings)
         if detector is None:
+            self.publisher.changed()  # the state says off from now on, and the microphone closes
+            self._reconcile()
             return
         self._ring.push(chunk)
         if not self._detector_fed:
@@ -1421,16 +1426,35 @@ class Service:
         if engine is not None:
             engine.reset()
 
+    def _no_detector(self) -> bool:
+        """The settings want the local wake word, and it was found not to load here (the log says why)."""
+        tried = self._detector_model == self.settings.wake_word_model and self._detector is None
+        return tried and self.settings.wake_word_enabled and self.settings.wake_word_mode == "local"
+
+    def _why_no_detector(self) -> str:
+        reason = self._unavailable["wake_word"]
+        if reason == "not_installed":
+            return "the local wake word needs the wakeword extra"
+        return f"the local wake word cannot be used here ({reason})"
+
     def _wake_detector(self, settings: Settings) -> WakeWord | None:
         if self._detector_model != settings.wake_word_model:
-            self._detector = self._make_wake_word(settings.wake_word_model)
+            self._detector = None
+            self._unavailable.pop("wake_word", None)
+            try:
+                self._detector = self._make_wake_word(settings.wake_word_model)
+            except Unavailable as error:
+                self._unavailable["wake_word"] = error.reason
             self._detector_model = settings.wake_word_model
             self._detector_fed = False
         return self._detector
 
     def _partials_engine(self) -> Partials | None:
         if not self._captions_loaded:
-            self._captions = self._make_partials()
+            try:
+                self._captions = self._make_partials()
+            except Unavailable as error:
+                self._unavailable["captions"] = error.reason
             self._captions_loaded = True
         return self._captions
 

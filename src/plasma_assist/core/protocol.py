@@ -202,6 +202,9 @@ class Status:
     # The sound output held through the bridge: "free", "busy" (a player still has it) or
     # "unknown"; None while none is held.
     sound: str | None = None
+    # The local recognisers that were found not to work here, `wake_word` and `captions`, and why
+    # (ports.Unavailable's reasons). Captions that were never set up are not in it.
+    unavailable: dict[str, str] = field(default_factory=dict)
 
 
 def capabilities(status: Status) -> list[str]:
@@ -237,4 +240,5 @@ def state_result(status: Status) -> dict[str, Any]:
         "expanded": status.expanded,
         "expandable": status.expandable,
         "sound": status.sound,
+        "unavailable": dict(status.unavailable),
     }

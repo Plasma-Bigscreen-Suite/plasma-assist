@@ -6,10 +6,10 @@ on screen: the remote sends Back here while it is true) and `Expandable` (the an
 has a card) for the remote's button conditions too; `Streaming`, `Expanded`, `Level`,
 `Transcript` and `Response` for the overlay only. `org.bigscreen.Assist.Local` on the same object is for the
 settings window (contracts.md, section 3 has Ambient's): the bridge does not forward it.
-dbus-next reads the D-Bus types from the annotations, which are
+dbus-fast reads the D-Bus types from the annotations, which are
 strings such as "s": hence the lint exceptions for this file.
 
-Who called: a held turn belongs to the connection that asked for it (service.py). dbus-next does
+Who called: a held turn belongs to the connection that asked for it (service.py). dbus-fast does
 not hand a method the message it came in, so a message handler, which the bus runs for every
 message just before the method's task is created, puts the sender in CALLER; the task copies the
 context when it is created, so each `Execute` reads its own sender. The same handler reports the
@@ -20,10 +20,10 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-from dbus_next import Message, MessageType, NameFlag, RequestNameReply
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
-from dbus_next.service import PropertyAccess, ServiceInterface, dbus_property, method, signal
+from dbus_fast import Message, MessageType, NameFlag, RequestNameReply
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import PropertyAccess, ServiceInterface, dbus_property, method, signal
 
 from ..core import protocol
 from ..core.protocol import Refusal

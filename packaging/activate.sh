@@ -26,6 +26,10 @@ previous=$(readlink "$data/current" 2>/dev/null || true)
 ln -sfn "$release" "$data/current.new"
 mv -T "$data/current.new" "$data/current"
 
+# What this release needs, for the suite (its contracts.md, section 16). A link through `current`: going
+# back to an earlier release brings back what that one had, which may be none.
+ln -sfn current/share/plasma-assist/packaging/requirements.json "$data/requirements.json"
+
 mkdir -p "$(dirname -- "$launcher")" "$units" "$services" "$applications"
 printf '#!/bin/sh\nexec "%s/current/venv/bin/plasma-assist" "$@"\n' "$data" > "$launcher.new"
 chmod 755 "$launcher.new"
@@ -57,7 +61,10 @@ if command -v xdg-mime >/dev/null 2>&1; then
     xdg-mime default plasma-assist.desktop x-scheme-handler/plasma-assist || true
 fi
 
+# The one that ran already was made active again: which to go back to is not known here, so keep all.
+[ "$previous" != "$release" ] || previous=
 for old in "$data"/releases/*; do
+    [ -n "$previous" ] || break
     [ -d "$old" ] || continue
     case "$old" in
         "$release"|"$previous"|*.new) ;;

@@ -6,9 +6,10 @@ import io
 import json
 import stat
 import threading
+from pathlib import Path
 
 import pytest
-from dbus_next.aio import MessageBus
+from dbus_fast.aio import MessageBus
 
 from plasma_assist import __version__, cli, update
 from plasma_assist.adapters import files, github, recognisers
@@ -218,8 +219,10 @@ def test_setup_with_captions(ha, home, monkeypatch, capsys):
     monkeypatch.setattr("subprocess.run", lambda argv, check: calls.append(argv[1:]) or Done())
     monkeypatch.setattr(recognisers, "download", download)
     assert cli.setup(ha.url, True, io.StringIO(TOKEN + "\n")) == 0
+    lock = Path(cli.__file__).parent / "requirements" / "partials.txt"
+    assert lock.read_text().count("\nsherpa-onnx==") == 1
     assert calls == [
-        ["-m", "pip", "install", "--quiet", "sherpa-onnx>=2.0,<3"],
+        ["-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary", ":all:", "-r", str(lock)],
         ("download", recognisers.CAPTIONS.name, home / "data" / "plasma-assist" / "models"),
     ]
     assert files.ExtrasFile().read() == ["partials"]

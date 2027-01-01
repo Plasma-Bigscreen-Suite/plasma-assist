@@ -1,7 +1,7 @@
 """The service and the wake word (local and Home Assistant's), captions, the lock, set_wake_word."""
 
 from plasma_assist.core.settings import Settings
-from tests.fakes import World, settle
+from tests.fakes import FakeDetector, World, settle
 from tests.unit.test_service_turn import INTENT, STARTED
 
 LOCAL = Settings(wake_word_enabled=True)
@@ -238,13 +238,37 @@ async def test_set_wake_word_local_without_the_extra():
     w = await world(Settings(), detector=False)
     reply = await w.execute("set_wake_word", enabled=True)
     assert reply["error"]["code"] == "unsupported"
+    assert reply["error"]["message"] == "the local wake word needs the wakeword extra"
     assert not w.store.settings.wake_word_enabled
+
+
+async def test_why_a_recogniser_cannot_be_used_is_in_the_state():
+    w = World(LOCAL, detector=False)
+    w.detector_fails = w.partials_fail = "bad_model"
+    await w.start()
+    await w.audio(chunk(0))
+    state = w.service.get_state()
+    assert state["unavailable"] == {"wake_word": "bad_model", "captions": "bad_model"}
+    assert state["wake_word"]["mode"] == "off" and state["partial_transcription"] is False
+    reply = await w.execute("set_wake_word", enabled=True)
+    assert reply["error"]["message"] == "the local wake word cannot be used here (bad_model)"
+    # Another phrase has another model: when that works, nothing is missing any more.
+    w.detector = FakeDetector()
+    await w.service.configure({"wake_word_model": "alexa"})
+    state = w.service.get_state()
+    assert state["unavailable"] == {"captions": "bad_model"} and state["wake_word"]["mode"] == "local"
 
 
 async def test_local_mode_without_the_extra_does_nothing():
     w = await world(LOCAL, detector=False)
     await w.audio(chunk(0, wake=True))
     assert w.ha.runs == []
+    # And it says so: nothing listens for the wake word, whatever the settings (which are kept) want.
+    assert w.service.get_state()["wake_word"] == {"enabled": False, "mode": "off", "phrases": []}
+    await settle()
+    assert not w.capture.running
+    assert w.store.settings.wake_word_enabled and w.store.settings.wake_word_mode == "local"
+    assert (await w.execute("activate"))["ok"]
 
 
 async def test_a_detection_that_cannot_start_a_turn():

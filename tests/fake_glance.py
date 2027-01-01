@@ -9,8 +9,8 @@ one thing at a time; `back()` is Glance's own Back."""
 import json
 from typing import Any
 
-from dbus_next.aio import MessageBus
-from dbus_next.service import ServiceInterface, method, signal
+from dbus_fast.aio import MessageBus
+from dbus_fast.service import ServiceInterface, method, signal
 
 NAME = "org.bigscreen.Glance"
 PATH = "/org/bigscreen/Glance"

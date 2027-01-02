@@ -30,6 +30,9 @@ in the unit tests. The rules, from the plan's decisions:
 - With the bridge, the sound output is asked for before the players are paused, and held until the
   exchange is over, follow-ups included. Only the voice waits for it, SOUND_WAIT at most, never
   the microphone; it is given back once the voice has stopped and the players paused here play.
+- While a film has the television to itself (a Dolby Vision film, see overlay/src/service/filmview.h),
+  the sound output is asked for with the film's picture left up. If a film that sends its sound
+  untouched keeps the output all the same, the answer is shown and not spoken.
 - Updates that could not be switched to at night are tried again (by starting the update unit)
   when the computer wakes and when the assistant is idle again, unless automatic updates are off.
 - What is on screen (`Presented`): a turn, an answer still shown, a question waiting for a press,
@@ -72,6 +75,7 @@ from .core.settings import Settings
 from .ports import (
     Capture,
     Cards,
+    Display,
     Ducker,
     Glance,
     GlanceError,
@@ -200,6 +204,7 @@ class Service:
         microphone_present: Callable[[str | None], Awaitable[bool]],
         version: str,
         sound: Interruptions | None = None,
+        display: Display | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         executor: Callable[[Callable[[], Any]], Awaitable[Any]] | None = None,
@@ -211,6 +216,7 @@ class Service:
         self.ducker = ducker
         self.media = media
         self.sound = sound
+        self.display = display
         self.lock = lock
         self.overlay = overlay
         self.publisher = publisher
@@ -992,12 +998,14 @@ class Service:
         # The bridge first: the players it pauses are its own to play again, so only those it does
         # not know are paused, and remembered, here.
         if self.sound is not None and self.sound.present:
+            film = await self._film_sound() is not None
             self._unanswered = True
             try:
                 hold = await self.sound.take(
                     SOUND_REASON,
                     partial(self._late_hold, exchange),
                     lambda: exchange is self._holding,
+                    keep_display=film,
                 )
             except Exception:  # a bug: the players are paused all the same
                 log.exception("asking for the sound output")
@@ -1007,6 +1015,16 @@ class Service:
                 self.publisher.changed()
         answered.set()
         await self.media.pause()
+
+    async def _film_sound(self) -> str | None:
+        return None if self.display is None else await self.display.film_sound()
+
+    async def _unheard(self) -> bool:
+        """Whether a film still has the sound output for its own bitstream, which nothing is mixed
+        into: the bridge did not get it freed, or was not there to ask."""
+        if self._hold is not None and self._hold.output != "busy":
+            return False
+        return await self._film_sound() == "passthrough"
 
     def _late_hold(self, exchange: object, hold: Hold) -> None:
         """The bridge answered after it was given up on: the exchange that asked holds the sound
@@ -1212,9 +1230,14 @@ class Service:
         try:
             audio = await self.ha.fetch(url)
             await self._sound_ready()
+            unheard = await self._unheard()
             if self.session.turn != turn:
                 # Interrupted or cancelled while the answer was downloading, or waited for the
                 # sound output: it is never heard.
+                return
+            if unheard:
+                log.info("a film keeps the sound output: the answer is shown, not spoken")
+                self.publisher.playback("failed")
                 return
             await self.player.play(audio)
             ok = True

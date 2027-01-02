@@ -1,12 +1,13 @@
 """The sound output of the television, asked for from the bridge (`org.bigscreen.Bridge.Interruptions`
 on the session bus): `Begin` pauses what plays and has the players close the sound output, so a
 film that sends its sound to the receiver untouched does not keep the assistant's voice from being
-heard; `End` lets the bridge play them again.
+heard; `End` lets the bridge play them again. While a film has the television to itself, the option
+`"display":"keep"` has it pause with its picture up, for the assistant's panel to be shown in.
 
 `Begin` exists twice and the signature of the call chooses the form, so calls are written out here
 rather than made through a proxy, which binds by name alone. A bridge that does not know the
-options (`UnknownMethod`) is asked with the plain form, one that does not know `resume`
-(`InvalidArgs`) once more without it, both only while the sound output is still `wanted`. `Busy`
+options (`UnknownMethod`) is asked with the plain form, one that does not know `display` or
+`resume` (`InvalidArgs`) once more without it, all only while the sound output is still `wanted`. `Busy`
 began nothing. After anything else, a timeout above all, nothing is asked a second time: the bridge
 may have begun without a clear answer (`unclear`). An answer that comes late is given to who asked
 (`late`), who holds it or gives it back. Nothing is ended for want of an answer until who asked says
@@ -42,6 +43,7 @@ BUS_PATH = "/org/freedesktop/DBus"
 RULE = f"type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',arg0='{NAME}'"
 RELEASE = '{"release_audio":true}'
 RELEASE_AND_RESUME = '{"release_audio":true,"resume":true}'
+KEEP_DISPLAY = '{"release_audio":true,"resume":true,"display":"keep"}'
 UNKNOWN_METHOD = ErrorType.UNKNOWN_METHOD.value
 INVALID_ARGS = ErrorType.INVALID_ARGS.value
 # At its limit, so nothing was begun.
@@ -239,19 +241,22 @@ class Interruptions:
         else:
             await self.release(hold)
 
-    async def _begin_with_options(self, reason: str, late: Late | None, wanted: Wanted) -> Hold:
-        try:
-            return await self._begin(self.timeout, _hold, late, reason, RELEASE_AND_RESUME)
-        except Failed as error:
-            if error.name != INVALID_ARGS:
-                raise
-        if not wanted():
-            raise NotWanted
+    async def _begin_with_options(
+        self, reason: str, late: Late | None, wanted: Wanted, keep_display: bool
+    ) -> Hold:
+        for options in (KEEP_DISPLAY, RELEASE_AND_RESUME) if keep_display else (RELEASE_AND_RESUME,):
+            try:
+                return await self._begin(self.timeout, _hold, late, reason, options)
+            except Failed as error:
+                if error.name != INVALID_ARGS:
+                    raise
+            if not wanted():
+                raise NotWanted
         return await self._begin(self.timeout, _hold, late, reason, RELEASE)
 
-    async def _take(self, reason: str, late: Late | None, wanted: Wanted) -> Hold:
+    async def _take(self, reason: str, late: Late | None, wanted: Wanted, keep_display: bool) -> Hold:
         try:
-            return await self._begin_with_options(reason, late, wanted)
+            return await self._begin_with_options(reason, late, wanted, keep_display)
         except Failed as error:
             if error.name != UNKNOWN_METHOD:
                 raise
@@ -261,10 +266,16 @@ class Interruptions:
 
     # The port.
 
-    async def take(self, reason: str, late: Late | None = None, wanted: Wanted = lambda: True) -> Hold | None:
+    async def take(
+        self,
+        reason: str,
+        late: Late | None = None,
+        wanted: Wanted = lambda: True,
+        keep_display: bool = False,
+    ) -> Hold | None:
         async with self._lock:
             try:
-                hold = await self._take(reason, late, wanted)
+                hold = await self._take(reason, late, wanted, keep_display)
             except NotWanted as error:
                 log.debug("the sound output: %s", error)
                 return None

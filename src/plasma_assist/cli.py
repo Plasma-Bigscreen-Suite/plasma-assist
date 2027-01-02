@@ -250,6 +250,7 @@ async def run_service() -> int:
     from .adapters import bridge, pipewire
     from .adapters.cards import HomeAssistantCards
     from .adapters.dbus_api import CALLER, AlreadyRunning, AssistObject, LocalObject, serve
+    from .adapters.display import ExclusiveDisplay
     from .adapters.glance import GlanceClient
     from .adapters.homeassistant import Client
     from .adapters.interruptions import Interruptions
@@ -300,6 +301,7 @@ async def run_service() -> int:
         ducker=pipewire.Ducker(),
         media=MediaPlayers(bus),
         sound=Interruptions(bus),
+        display=ExclusiveDisplay(bus),
         lock=ScreenSaverLock(bus),
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,

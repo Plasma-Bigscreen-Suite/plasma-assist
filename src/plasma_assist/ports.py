@@ -153,11 +153,13 @@ class Interruptions(Protocol):
         reason: str,
         late: Callable[[Hold], None] | None = None,
         wanted: Callable[[], bool] = lambda: True,
+        keep_display: bool = False,
     ) -> Hold | None:
         """Ask for the sound output; None without the bridge, or when it refused or did not answer
         in time. `late` is given the hold of an answer that comes after that, to keep or to
         release; without it that hold is released. An older bridge is asked a second time, in its own
-        way, only while `wanted` says so."""
+        way, only while `wanted` says so. `keep_display`: a film that has the television to itself pauses
+        where it is, with its picture up, rather than give the television back."""
 
     async def release(self, hold: Hold) -> None:
         """Give it back: the bridge plays its players again. A second time does nothing."""
@@ -165,6 +167,15 @@ class Interruptions(Protocol):
     async def reconcile(self, held: set[str]) -> None:
         """End what the bridge holds in the assistant's name and is neither in `held` nor a hold
         given out here and not released."""
+
+
+class Display(Protocol):
+    """The television, which a film may have to itself: the desktop is then not visible."""
+
+    async def film_sound(self) -> str | None:
+        """How the film that has it sends its sound: "pcm" (other sound is mixed in), "passthrough"
+        (nothing else is heard while the output is open), "none", or "" when that is not known. None:
+        no film has it. Never raises."""
 
 
 class Unavailable(Exception):

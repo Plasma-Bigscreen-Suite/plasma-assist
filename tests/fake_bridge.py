@@ -30,6 +30,8 @@ class Interruptions(ServiceInterface):
         # An older bridge: only the plain forms (`no_options`), or options without `resume`.
         self.no_options = False
         self.no_resume = False
+        # Knows nothing of a film that keeps the television (`display`).
+        self.no_display = False
         # An error `Begin` with options is refused with.
         self.refuse: str | None = None
         # An error `Begin` answers with although it has begun.
@@ -100,6 +102,9 @@ class Interruptions(ServiceInterface):
         if self.refuse is not None:
             self.begun.append((owner, reason, options))
             raise DBusError(self.refuse, "refused")
+        if self.no_display and "display" in json.loads(options):
+            self.begun.append((owner, reason, options))
+            raise DBusError(ErrorType.INVALID_ARGS, "display is not an option")
         if self.no_resume and "resume" in json.loads(options):
             self.begun.append((owner, reason, options))
             raise DBusError(ErrorType.INVALID_ARGS, "resume is not an option")

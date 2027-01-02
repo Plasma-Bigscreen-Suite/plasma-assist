@@ -141,6 +141,35 @@ async def test_the_answer_waits_for_the_bridge_to_free_the_sound_output(harness)
         bridge.stop()
 
 
+@pytest.mark.parametrize("released", [True, False])
+async def test_a_turn_over_a_film_that_has_the_television(harness, released):
+    """Its picture stays for the turn. The answer is spoken when the film let go of the sound output,
+    and only shown when a film that sends its sound untouched did not."""
+    from tests.fake_bridge import FakeBridge, Interruptions
+    from tests.fake_display import FakeDisplay
+
+    harness.credentials(await harness.home_assistant(vad_bytes=32000))
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    harness.env["STUB_PLAY_SECONDS"] = "0.2"
+    interruptions = Interruptions()
+    interruptions.released = [released]
+    bridge = await FakeBridge(interruptions=interruptions).start()
+    display = await FakeDisplay("passthrough").start()
+    try:
+        await harness.start()
+        await harness.command("activate")
+        await harness.until(lambda state: interruptions.ended == ["i1"], what="the sound given back")
+        assert [json.loads(options) for _, _, options in interruptions.begun] == [
+            {"release_audio": True, "resume": True, "display": "keep"}
+        ]
+        assert len(harness.stubs("pw-play")) == released
+        assert ("shown, not spoken" in harness.service_log()) != released
+        assert await harness.stop() == 0
+    finally:
+        display.stop()
+        bridge.stop()
+
+
 async def test_cancel_during_an_unanswered_begin_is_carried_out(harness):
     """The bridge still waits for a player to close the sound output: the person need not."""
     from tests.fake_bridge import FakeBridge, Interruptions

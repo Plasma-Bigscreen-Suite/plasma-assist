@@ -16,7 +16,8 @@ case "${1:-}" in
     lint) ;;
     test)
         packages="$packages cmake ninja-build gcc-c++ git procps-ng dbus-daemon
-            qt6-qtbase-devel qt6-qtshadertools-devel qt6-qtwayland layer-shell-qt-devel" ;;
+            qt6-qtbase-devel qt6-qtshadertools-devel qt6-qtwayland layer-shell-qt-devel
+            xorg-x11-server-Xvfb mesa-dri-drivers mesa-libGL" ;; # OpenGL for the tests, without a screen
     *) echo "Usage: setup.sh lint|test" >&2; exit 2 ;;
 esac
 # shellcheck disable=SC2086 # the list is split on purpose

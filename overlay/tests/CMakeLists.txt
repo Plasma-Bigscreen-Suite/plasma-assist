@@ -19,6 +19,35 @@ assist_test(tst_layerwindow component assistservice)
 find_package(Qt6 REQUIRED COMPONENTS Gui Quick)
 assist_test(tst_views component assistservice)
 
+# Against a fake org.bigscreen.ExclusiveDisplay.
+function(assist_fake_display name)
+    target_sources(${name} PRIVATE support/fakedisplay.h)
+    target_include_directories(${name} PRIVATE support)
+endfunction()
+
+assist_test(tst_film unit assistcore)
+assist_test(tst_displayclient component assistservice)
+assist_fake_display(tst_displayclient)
+assist_test(tst_filmview component assistservice)
+assist_fake_display(tst_filmview)
+# Once more as on a television, with OpenGL (Mesa's software rasteriser will do) and the shader, at a
+# scale of 1 and at a 4K television's. Needs an X server: without one Qt's offscreen platform has no
+# OpenGL.
+find_program(ASSIST_XVFB NAMES xvfb-run)
+if(ASSIST_XVFB)
+    foreach(scale 1 2.25)
+        string(REPLACE "." "_" name tst_filmview_gl_${scale})
+        add_test(NAME ${name} COMMAND ${ASSIST_XVFB} -a $<TARGET_FILE:tst_filmview>)
+        set_tests_properties(${name} PROPERTIES LABELS component TIMEOUT 300
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QML_DISABLE_DISK_CACHE=1;QT_SCALE_FACTOR=${scale}")
+    endforeach()
+endif()
+
+assist_test(tst_film_process integration Qt6::Gui Qt6::DBus)
+assist_fake_display(tst_film_process)
+target_compile_definitions(tst_film_process PRIVATE ASSIST_OVERLAY_BINARY="$<TARGET_FILE:plasma-assist-overlay>")
+add_dependencies(tst_film_process plasma-assist-overlay)
+
 assist_test(tst_process integration)
 target_compile_definitions(tst_process PRIVATE ASSIST_OVERLAY_BINARY="$<TARGET_FILE:plasma-assist-overlay>"
                                                ASSIST_VERSION="${PROJECT_VERSION}")
@@ -27,7 +56,9 @@ add_dependencies(tst_process plasma-assist-overlay)
 assist_test(tst_with_service integration assistservice)
 target_compile_definitions(tst_with_service PRIVATE ASSIST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/.."
                                                     ASSIST_SETTINGS_BINARY="$<TARGET_FILE:plasma-assist-settings>")
-add_dependencies(tst_with_service plasma-assist-settings)
+target_compile_definitions(tst_with_service PRIVATE ASSIST_OVERLAY_BINARY="$<TARGET_FILE:plasma-assist-overlay>")
+assist_fake_display(tst_with_service)
+add_dependencies(tst_with_service plasma-assist-settings plasma-assist-overlay)
 set_tests_properties(tst_with_service PROPERTIES TIMEOUT 120)
 
 # The settings window.

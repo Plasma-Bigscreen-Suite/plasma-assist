@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/appearance.h"
+#include "core/film.h"
 
 #include <QQuickView>
 #include <QStringList>
@@ -9,6 +10,8 @@
 #include <optional>
 
 class AssistModel;
+class DisplayClient;
+class FilmView;
 class QGuiApplication;
 
 struct Options {
@@ -34,12 +37,20 @@ public:
     bool load(QString *errors);
     // Show and hide the surfaces as the model changes, sized for `screen`.
     void follow(QSize screen);
+    // The desktop is not visible: nothing is shown until `returnToDesktop`.
+    void leaveDesktop();
+    // Show what the model says again, sized for `screen`, which may be another than before. Does
+    // nothing unless the desktop was left, or while there is no screen yet.
+    void returnToDesktop(QSize screen);
 
     QQuickView &main() { return *m_main; }
     QQuickView &dot() { return *m_dot; }
 
 private:
     void prepare(QQuickView &view);
+    void place(QSize screen);
+    void showMain();
+    void showDot();
 
     AssistModel *m_model;
     AppearanceObject *m_appearance;
@@ -48,6 +59,32 @@ private:
     std::unique_ptr<QQuickView> m_main;
     std::unique_ptr<QQuickView> m_dot;
     QTimer m_hide;
+    bool m_onDesktop = true;
+};
+
+// Where the overlay is shown: on the desktop, or, while a film has the television to itself, in the
+// film's picture if it takes images, and else nowhere (the turn goes on without it). Without the
+// service org.bigscreen.ExclusiveDisplay that is always the desktop.
+class Stage : public QObject
+{
+    Q_OBJECT
+
+public:
+    Stage(OverlayViews *views, DisplayClient *display, AssistModel *model, const Appearance &appearance, bool shaderAvailable, const QString &root);
+    ~Stage() override;
+
+private:
+    void choose();
+    void returnToDesktop();
+
+    OverlayViews *m_views;
+    DisplayClient *m_display;
+    AssistModel *m_model;
+    Appearance m_appearance;
+    bool m_shaderAvailable;
+    QString m_root;
+    std::optional<FilmInfo> m_film;
+    std::unique_ptr<FilmView> m_filmView;
 };
 
 // SIGTERM (systemd, or the service closing the settings window) and SIGINT quit the event loop, so

@@ -2,6 +2,7 @@
 // records from the stub pw-record. Needs $ASSIST_PYTHON: a Python with the plasma_assist package
 // and its test dependencies (skipped without it, except in CI, where that fails). Everything runs with a private HOME on the test's own session bus.
 #include "core/assistmodel.h"
+#include "fakedisplay.h"
 #include "service/assistclient.h"
 
 #include <QDBusConnection>
@@ -185,6 +186,31 @@ private Q_SLOTS:
         QVERIFY(execute(QStringLiteral("back"), 3).contains(QLatin1String(R"("action": "dismissed")")));
         QTRY_VERIFY_WITH_TIMEOUT(!model.visible(), 5000);
         QCOMPARE(model.state(), QStringLiteral("idle"));
+    }
+
+    // The program, the service and a film that has the television: the turn is shown in the film.
+    void aTurnOverAFilm()
+    {
+        FakeDisplay film(QSize(3840, 2160), 2.25);
+        film.begin();
+        QProcess overlay;
+        overlay.setProcessChannelMode(QProcess::ForwardedChannels);
+        overlay.start(QStringLiteral(ASSIST_OVERLAY_BINARY), QStringList());
+        QVERIFY(overlay.waitForStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(QDBusConnection::sessionBus().interface()->isServiceRegistered(QStringLiteral("org.bigscreen.Assist.Overlay")), 20000);
+        QTest::qWait(500);
+        QVERIFY(film.images.isEmpty());
+        QDBusMessage call = QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),
+                                                           QLatin1String(AssistClient::Interface), QStringLiteral("Execute"));
+        call << QStringLiteral(R"({"id": "film-1", "command": "activate", "source": "cli"})");
+        const QString reply = QDBusConnection::sessionBus().call(call).arguments().value(0).toString();
+        QVERIFY2(reply.contains(QLatin1String("\"ok\": true")), qPrintable(reply));
+        QTRY_COMPARE_WITH_TIMEOUT(film.images.size(), 5, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(film.images.isEmpty(), 30000); // answered, read, and gone
+        ::kill(pid_t(overlay.processId()), SIGTERM);
+        QVERIFY(overlay.waitForFinished(10000));
+        QCOMPARE(overlay.exitCode(), 0);
+        QVERIFY2(film.faults.isEmpty(), qPrintable(film.faults.join(QLatin1Char('\n'))));
     }
 
     // Last: it stops the service.

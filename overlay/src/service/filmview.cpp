@@ -152,7 +152,7 @@ void FilmView::draw()
         m_main.render();
         const QQuickItem *item = m_main.root()->findChild<QQuickItem *>(Panel);
         const QRectF units = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
-        // A pixel more, for its soft edge.
+        // A pixel more, for its soft edge; so there is one even when the panel is just outside.
         const QRect panel = QRectF(units.topLeft() * m_film.scale, units.size() * m_film.scale).toAlignedRect().adjusted(-1, -1, 1, 1).intersected(whole);
         show(Panel, panel, m_main.read(panel));
         // The shader's band is never thinner than a unit.
@@ -178,10 +178,6 @@ void FilmView::draw()
 
 void FilmView::show(const QString &id, const QRect &at, const QImage &picture)
 {
-    if (at.isEmpty()) {
-        hide(id); // the panel, before it slides in
-        return;
-    }
     Shown &shown = m_shown[id];
     if (shown.waiting) {
         m_outdated = true; // drawn again once the last one was taken

@@ -114,16 +114,16 @@ void OffscreenView::render()
 
 QImage OffscreenView::read(const QRect &pixels)
 {
-    if (m_software) {
-        QImage part = m_image.copy(pixels).convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-        part.setDevicePixelRatio(1);
-        return part;
-    }
     QImage part(pixels.size(), QImage::Format_RGBA8888_Premultiplied);
-    m_context->makeCurrent(m_surface.get());
-    QOpenGLFunctions *gl = m_context->functions();
-    gl->glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
-    gl->glReadPixels(pixels.x(), pixels.y(), pixels.width(), pixels.height(), GL_RGBA, GL_UNSIGNED_BYTE, part.bits());
-    gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (m_software) {
+        part = m_image.copy(pixels).convertToFormat(part.format());
+        part.setDevicePixelRatio(1);
+    } else {
+        m_context->makeCurrent(m_surface.get());
+        QOpenGLFunctions *gl = m_context->functions();
+        gl->glBindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+        gl->glReadPixels(pixels.x(), pixels.y(), pixels.width(), pixels.height(), GL_RGBA, GL_UNSIGNED_BYTE, part.bits());
+        gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
     return part;
 }

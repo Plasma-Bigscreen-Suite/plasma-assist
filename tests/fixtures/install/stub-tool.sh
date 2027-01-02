@@ -15,7 +15,7 @@
 #   venv/bin/python -I -m plasma_assist.loads   exits STUB_LOADS_EXIT; says so of the part STUB_NOT_LOADING
 #   plasma-assist-overlay     --self-test exits STUB_SELF_TEST_EXIT
 #   plasma-assist-settings    --self-test exits STUB_SETTINGS_SELF_TEST_EXIT
-#   cmake                     configure exits STUB_CMAKE_EXIT, --build STUB_BUILD_EXIT after
+#   cmake                     configure exits STUB_CMAKE_EXIT after STUB_CONFIGURE_SECONDS, --build STUB_BUILD_EXIT after
 #                             STUB_BUILD_SECONDS; --install --prefix P puts a working overlay into P/bin
 #   systemctl                 is-enabled says what STUB_TIMER is for the timer, and enabled for the service
 #   uname                     -m says STUB_MACHINE, x86_64 by default
@@ -80,7 +80,9 @@ case "$tool" in
                 printf '#!/bin/sh\necho "built-overlay $*" >> "$STUB_LOG"\nexit 0\n' > "$4/bin/plasma-assist-overlay"
                 chmod +x "$4/bin/plasma-assist-overlay"
                 exit 0 ;;
-            *) exit "${STUB_CMAKE_EXIT:-0}" ;;
+            *)
+                [ -z "${STUB_CONFIGURE_SECONDS:-}" ] || sleep "$STUB_CONFIGURE_SECONDS"
+                exit "${STUB_CMAKE_EXIT:-0}" ;;
         esac ;;
     systemctl)
         case "$*" in

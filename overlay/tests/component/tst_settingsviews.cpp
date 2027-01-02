@@ -405,6 +405,56 @@ private Q_SLOTS:
         f.take();
     }
 
+    // In the explanation of the installed version, which wraps; everything else stays as it is.
+    void whyThereIsNoOverlayIsShownWithTheVersion()
+    {
+        Fixture f;
+        QJsonObject reply = demoSettings();
+        QJsonObject result = reply[u"result"_s].toObject();
+        result[u"updates"_s] = QJsonObject{{u"installed"_s, u"1.2.3"_s}, {u"automatic"_s, true}};
+        reply[u"result"_s] = result;
+        f.model.replied(u"GetSettings"_s, reply);
+        QVERIFY(f.show());
+        for (int i = 0; i < 5; ++i) {
+            f.click(Qt::Key_Down);
+        }
+        f.click(Qt::Key_Return);
+        QTRY_VERIFY(f.focused(u"row0"_s));
+        const auto texts = [&f] {
+            // The items as they are drawn: a list's rows are not its children as objects.
+            QStringList list;
+            QList<QQuickItem *> all{f.view.rootObject()};
+            while (!all.isEmpty()) {
+                QQuickItem *item = all.takeFirst();
+                all.append(item->childItems());
+                if (item->inherits("QQuickText") && item->isVisible() && !item->property("text").toString().isEmpty()) {
+                    list.append(item->property("text").toString());
+                }
+            }
+            list.sort();
+            return list;
+        };
+        // The rows further down are made a little later.
+        QTRY_VERIFY(f.item(u"row%1"_s.arg(f.model.rows().size() - 1)));
+        QStringList before = texts();
+        keep(f.view, u"updates-with-overlay"_s);
+
+        const QString reason = u"plasma-assist-overlay: it is for x86_64 and this system runs aarch64"_s;
+        QJsonObject state = result[u"state"_s].toObject();
+        state[u"unavailable"_s] = QJsonObject{{u"overlay"_s, reason}};
+        result[u"state"_s] = state;
+        reply[u"result"_s] = result;
+        f.model.replied(u"GetSettings"_s, reply);
+        QTRY_VERIFY(texts().contains(u"The overlay is not running: "_s + reason));
+        QStringList after = texts();
+        QCOMPARE(before.removeAll(u"Plasma Assist on this TV"_s), 1);
+        QCOMPARE(after.removeAll(u"The overlay is not running: "_s + reason), 1);
+        QCOMPARE(after, before);
+        QVERIFY(f.focused(u"row0"_s));
+        QTRY_VERIFY(inView(f.item(u"row0"_s), f.item(u"settingsRows"_s)));
+        keep(f.view, u"updates-without-overlay"_s);
+    }
+
     void everyItemGetsTheFocusAndEverySettingChangesByKeysAlone()
     {
         Fixture f;

@@ -271,6 +271,12 @@ class Cards(Protocol):
 
 
 class Overlay(Protocol):
+    # Why there is no overlay although one should run; None when nothing is known to be wrong.
+    problem: str | None
+
+    def watch(self, on_change: Callable[[], None]) -> None:
+        """`on_change` is called when `problem` changes."""
+
     async def start(self, appearance: dict[str, Any]) -> None: ...
 
     async def stop(self) -> None: ...

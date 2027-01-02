@@ -334,6 +334,7 @@ class Service:
         await self.media.recover()
         self.locked = await self.lock.watch(self._on_lock)
         self.microphone = await self._microphone_present(self.settings.microphone)
+        self.overlay.watch(self.publisher.changed)
         await self.overlay.start(self.settings.appearance())
         await self.glance.watch(self._glance_changed)
         self._pump = asyncio.create_task(self._pump_audio())
@@ -870,7 +871,7 @@ class Service:
         try:
             await self.window.open()
         except OSError as error:
-            reason = f"the settings window cannot be started ({error.strerror})"
+            reason = f"the settings window cannot be started ({error.strerror or error})"
             raise Refusal("unavailable", reason) from None
 
     def get_state(self) -> dict[str, Any]:
@@ -897,7 +898,8 @@ class Service:
             expanded=self._expanded.experience if self._expanded else None,
             expandable=self._expandable(),
             sound=self._hold.output if self._hold else None,
-            unavailable=self._unavailable,
+            unavailable=self._unavailable
+            | ({"overlay": self.overlay.problem} if self.overlay.problem else {}),
         )
         return protocol.state_result(status)
 

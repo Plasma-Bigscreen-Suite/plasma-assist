@@ -52,8 +52,12 @@ TRAP
     tests first -k nothing_to_build_with
     line=$(sed -n 's/^  as root: //p' /home/tv/said.txt)
     echo "+ $line"
-    echo "$line" | sed 's/ install / install -y -q /' | sh -e
-    tests second -k 'not nothing_to_build_with'
+    shaders=qt6-qtshadertools-devel
+    echo "$line" | sed -e 's/ install / install -y -q /' -e "s/ $shaders / /" | sh -e
+    if rpm -q "$shaders"; then echo "$shaders is installed already; nothing would be seen" >&2; exit 1; fi
+    tests second -k without_shader_tools
+    dnf install -y -q "$shaders"
+    tests third -k 'not nothing_to_build_with and not without_shader_tools'
     exit
 fi
 

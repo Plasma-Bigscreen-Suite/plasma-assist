@@ -2,7 +2,9 @@
 // records from the stub pw-record. Needs $ASSIST_PYTHON: a Python with the plasma_assist package
 // and its test dependencies (skipped without it, except in CI, where that fails). Everything runs with a private HOME on the test's own session bus.
 #include "core/assistmodel.h"
+#include "core/settingsmodel.h"
 #include "service/assistclient.h"
+#include "settings/settingsclient.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -96,6 +98,8 @@ private Q_SLOTS:
         m_environment.insert(QStringLiteral("STUB_PW_STATE"), home + QStringLiteral("/pipewire.json"));
         // The real settings window, which the service starts (offscreen, as this test runs).
         m_environment.insert(QStringLiteral("PLASMA_ASSIST_SETTINGS"), QStringLiteral(ASSIST_SETTINGS_BINARY));
+        // No overlay is installed for the service to start: this test looks at its state instead.
+        m_environment.insert(QStringLiteral("PLASMA_ASSIST_OVERLAY"), home + QStringLiteral("/nowhere"));
         QFile state(home + QStringLiteral("/pipewire.json"));
         QVERIFY(state.open(QIODevice::WriteOnly));
         state.write(R"({"volumes": {}, "nodes": [], "sources": ["@DEFAULT_AUDIO_SOURCE@"]})");
@@ -185,6 +189,17 @@ private Q_SLOTS:
         QVERIFY(execute(QStringLiteral("back"), 3).contains(QLatin1String(R"("action": "dismissed")")));
         QTRY_VERIFY_WITH_TIMEOUT(!model.visible(), 5000);
         QCOMPARE(model.state(), QStringLiteral("idle"));
+    }
+
+    void theSettingsWindowSaysWhyThereIsNoOverlay()
+    {
+        SettingsModel model;
+        SettingsClient client(QDBusConnection::sessionBus(), &model);
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(model.key(Qt::Key_Down));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(model.rows().value(0).toMap().value(QStringLiteral("hint")).toString(),
+                                  QStringLiteral("The overlay is not running: it is not installed"), 20000);
     }
 
     // Last: it stops the service.

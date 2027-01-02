@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from plasma_assist import update
-from plasma_assist.adapters import fits
+from plasma_assist.adapters import fits, tools
 from plasma_assist.adapters.overlay import OverlayProcess
 from plasma_assist.adapters.window import SettingsProcess
 from plasma_assist.update import UpdateError
@@ -126,6 +126,20 @@ class Television(Home):
     def put(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return self.run("packaging/install.sh", "--overlay", str(self.prebuilt()), *args, **env)
 
+    def runs(self, version: str = VERSION, *processes: str) -> None:
+        """The overlay of that release is alive, as the kernel tells it."""
+        root = Path(self.env.setdefault("PLASMA_ASSIST_ROOT", str(self.tmp / "kernel")))
+        for process in processes or ("77",):
+            (root / "proc" / process).mkdir(parents=True)
+            program = self.release(version) / "bin/plasma-assist-overlay"
+            (root / "proc" / process / "exe").symlink_to(program.resolve())
+
+    def put_foreign_programs(self, version: str = VERSION) -> None:
+        """As an earlier release's installer did, which tried them under an emulator."""
+        for name in ("plasma-assist-overlay", "plasma-assist-settings"):
+            (self.release(version) / "bin" / name).write_bytes(self.foreign)
+            (self.release(version) / "bin" / name).chmod(0o755)
+
     def no_tools(self) -> None:
         (self.stubs / "cmake").unlink()
 
@@ -188,15 +202,15 @@ def test_without_the_tools_to_look_it_counts_as_not_fitting(tv):
     result = tv.put()
     assert result.returncode == 0, result.stderr
     assert "cannot be checked without awk and od" in result.stdout
-    assert b"built-overlay" in tv.program() and tv.ran() == []
+    # One that is built here would not be started either.
+    assert "awk and od are needed to check any before it is started" in result.stdout
+    assert not (tv.release() / "bin").exists() and tv.ran() == []
 
 
 def test_a_program_of_another_system_that_was_installed_is_replaced(tv):
     """An emulator was there when an earlier release's installer tried it, by running it."""
     tv.install()
-    for name in ("plasma-assist-overlay", "plasma-assist-settings"):
-        (tv.release() / "bin" / name).write_bytes(tv.foreign)
-        (tv.release() / "bin" / name).chmod(0o755)
+    tv.put_foreign_programs()
     tv.is_another_system()
     result = tv.put()
     assert result.returncode == 0 and "installing that again" in result.stdout, result.stderr
@@ -213,6 +227,7 @@ class Updates:
         self.tv = tv
         self.said: list[str] = []
         self.broken: set[str] = set()
+        self.fetched: list[str] = []
 
     def publish(self, version: str) -> None:
         wheel, _, source = update.assets(version)
@@ -234,6 +249,10 @@ class Updates:
             None if version in self.broken else {"ok": True, "result": {"state": "idle", "version": version}}
         )
 
+    def fetch(self, url: str, path: Path) -> None:
+        self.fetched.append(url.rsplit("/", 1)[1])
+        shutil.copy(self.served / self.fetched[-1], path)
+
     def run(self, **options) -> str:
         def runner(argv, env=None, **kwargs):
             told = {k: v for k, v in (env or {}).items() if k.startswith("PLASMA_ASSIST_")}
@@ -242,12 +261,13 @@ class Updates:
         return update.run(
             installed=Path(os.readlink(self.tv.data / "current")).name,
             latest=lambda: f"https://github.com/{update.REPOSITORY}/releases/tag/v{self.version}",
-            fetch=lambda url, path: shutil.copy(self.served / url.rsplit("/", 1)[1], path) and None,
+            fetch=self.fetch,
             runner=runner,
             call=self.call,
             data=self.tv.data,
             sleep=lambda seconds: None,
             say=self.said.append,
+            surroundings=lambda: tools.fingerprint(self.tv.env, self.tv.tmp / "usr"),
             **options,
         )
 
@@ -294,19 +314,19 @@ def test_an_update_that_is_undone_runs_neither_of_them(tv, updates):
     assert (tv.release() / "bin/plasma-assist-overlay").is_file() and tv.ran() == []
 
 
-@pytest.mark.parametrize("nightly", [False, True])
-def test_an_update_without_tools_keeps_the_release_whose_overlay_works(tv, updates, nightly):
+def test_an_update_without_tools_keeps_the_release_whose_overlay_works(tv, updates):
     tv.is_another_system()
     tv.no_tools()
     tv.log.unlink()
-    for _ in range(2):
+    for _ in range(2):  # the person asks
         with pytest.raises(
             UpdateError, match=r"0\.2\.0 cannot be installed here; staying on 0\.1\.0: "
         ) as error:
-            updates.run(nightly=nightly)
+            updates.run()
         assert "cmake and a C++ compiler are needed" in str(error.value)
         assert "install the tools once: as root: dnf install cmake gcc-c++" in str(error.value)
         assert update.status(tv.data)["message"] == str(error.value)
+    assert updates.fetched.count("SHA256SUMS") == 2
     assert os.readlink(tv.data / "current") == str(tv.release())
     assert [path.name for path in (tv.data / "releases").iterdir()] == [VERSION]
     assert not list(tv.data.glob("install.*")) and tv.ran() == []
@@ -316,13 +336,200 @@ def test_an_update_without_tools_keeps_the_release_whose_overlay_works(tv, updat
     tv.stub("cmake")
     assert updates.run(nightly=True) == "updated"
     assert b"built-overlay" in tv.program("0.2.0")
+    assert not (tv.data / "state/missing-tools").exists()
 
 
-def test_a_build_that_fails_is_tried_once_by_night(tv, updates, monkeypatch):
+@pytest.mark.parametrize("lacking", ["cmake", "a development package"])
+def test_by_night_missing_tools_are_no_failure_and_nothing_is_downloaded_again(tv, updates, lacking):
+    """systemd would repeat what fails four times in an hour."""
+    tv.is_another_system()
+    if lacking == "cmake":
+        tv.no_tools()
+        words = "cmake and a C++ compiler are needed"
+    else:
+        tv.env["STUB_CMAKE_EXIT"] = "1"
+        words = "the build could not be configured (are the development packages of Qt, its shader tools"
+    assert updates.run(nightly=True) == "skipped-bad"
+    message = update.status(tv.data)["message"]
+    assert message.startswith("Plasma Assist 0.2.0 cannot be installed here; staying on 0.1.0: ")
+    assert words in message and "as root: dnf install cmake gcc-c++" in message
+    assert not (tv.data / "state/build-failed").exists()  # nothing was compiled
+    assert updates.fetched
+    # The next nights: the same message, without a download.
+    updates.fetched.clear()
+    tv.log.unlink()
+    for _ in range(2):
+        assert updates.run(nightly=True) == "skipped-bad"
+        assert update.status(tv.data)["message"] == message
+    assert updates.fetched == [] and tv.calls() == []
+    # Something was installed, but not enough.
+    (tv.tmp / "usr/include").mkdir(parents=True)
+    (tv.tmp / "usr/include/zlib.h").touch()
+    assert updates.run(nightly=True) == "skipped-bad"
+    assert updates.fetched
+    # And now all of it.
+    if lacking == "cmake":
+        tv.stub("cmake")
+    else:
+        del tv.env["STUB_CMAKE_EXIT"]
+        (tv.tmp / "usr/lib64/cmake/Qt6ShaderTools").mkdir(parents=True)
+    assert updates.run(nightly=True) == "updated"
+    assert b"built-overlay" in tv.program("0.2.0") and tv.ran() == []
+
+
+def test_missing_tools_do_not_hold_up_the_release_after(tv, updates):
+    tv.is_another_system()
+    tv.no_tools()
+    assert updates.run(nightly=True) == "skipped-bad"
+    updates.publish("0.3.0")
+    updates.fetched.clear()
+    assert updates.run(nightly=True) == "skipped-bad"
+    assert updates.fetched and "0.3.0 cannot be installed" in update.status(tv.data)["message"]
+
+
+# An overlay that works is not replaced by nothing, whatever the rules read.
+
+
+def fails_to_build(tv: Television) -> None:
+    tv.env["STUB_BUILD_EXIT"] = "1"
+
+
+@pytest.mark.parametrize("nothing", [Television.no_tools, fails_to_build])
+def test_an_overlay_that_runs_is_kept_even_if_its_file_seems_not_to_fit(tv, updates, nothing):
+    tv.put_foreign_programs()
+    tv.is_another_system()
+    nothing(tv)
+    tv.runs(VERSION, "77", "78")
+    with pytest.raises(UpdateError, match=r"staying on 0\.1\.0"):
+        updates.run()
+    assert os.readlink(tv.data / "current") == str(tv.release())
+    assert tv.program() == tv.foreign and tv.ran() == []
+
+
+def test_an_overlay_that_keeps_crashing_does_not_count_as_running(tv, updates):
+    tv.put_foreign_programs()
+    tv.is_another_system()
+    tv.no_tools()
+    tv.runs()
+    # Between the two looks it is started again.
+    proc = Path(tv.env["PLASMA_ASSIST_ROOT"]) / "proc"
+    (tv.stubs / "sleep").write_text(f"#!/bin/sh\nmv {proc}/77 {proc}/78\n")
+    (tv.stubs / "sleep").chmod(0o755)
+    assert updates.run() == "updated"
+    assert not (tv.release("0.2.0") / "bin").exists() and tv.ran() == []
+
+
+def test_an_overlay_that_misses_an_unused_symbol_is_kept(tv, updates):
+    """It starts as the service starts it, though not when everything is looked up at once."""
+    tv.is_another_system()
+    tv.no_tools()
+    (tv.release() / "bin/plasma-assist-overlay").write_text('#!/bin/sh\n[ -z "${LD_BIND_NOW:-}" ]\n')
+    with pytest.raises(UpdateError, match=r"staying on 0\.1\.0"):
+        updates.run()
+
+
+def test_repairing_a_release_keeps_the_overlay_that_runs(tv):
+    """A new Python needs a new environment; the overlay is not involved."""
+    tv.install()
+    tv.put_foreign_programs()
+    tv.is_another_system()
+    tv.no_tools()
+    tv.runs()
+    (tv.release() / "venv/bin/python").write_text("#!/bin/sh\nexit 1\n")
+    result = tv.put()
+    assert result.returncode == 0 and "installing it again" in result.stdout, result.stderr
+    assert tv.program() == tv.foreign and (tv.release() / "bin/plasma-assist-settings").is_file()
+    assert tv.ran() == []
+
+
+def test_programs_built_here_that_do_not_fit_are_not_installed(tv, updates):
+    """The service would not start them."""
+    tv.is_another_system()
+    (tv.tmp / "foreign").write_bytes(tv.foreign)
+    cmake = tv.stubs / "cmake"
+    stub = cmake.read_text()
+    cmake.write_text(
+        f'#!/bin/sh\nif [ "$1" = --install ]; then mkdir -p "$4/bin"; cp {tv.tmp}/foreign '
+        f'"$4/bin/plasma-assist-overlay"; chmod 755 "$4/bin/plasma-assist-overlay"; exit; fi\n{stub}'
+    )
+    with pytest.raises(UpdateError, match="of the programs it built, they do not fit this system: "):
+        updates.run()
+    assert os.readlink(tv.data / "current") == str(tv.release()) and tv.ran() == []
+
+
+# Going back to a release from before this, whose own scripts and service look at nothing.
+
+
+@pytest.fixture
+def earlier(tv):
+    tv.install()
+    tv.put_foreign_programs()
+    tv.is_another_system()
+    result = tv.put("--wheel", str(wheel(tv, "0.2.0")))
+    assert result.returncode == 0, result.stderr
+    return tv
+
+
+def wheel(tv: Television, version: str) -> Path:
+    path = tv.tmp / f"plasma_assist-{version}-py3-none-any.whl"
+    path.write_text("wheel")
+    return path
+
+
+def activate(tv: Television, version: str) -> subprocess.CompletedProcess:
+    return tv.run("packaging/activate.sh", str(tv.release(version)))
+
+
+def test_the_release_before_has_its_programs_switched_off_at_once(earlier):
+    """Its own updater goes back with its own scripts, when the new one turns out unhealthy."""
+    assert not (earlier.release() / "bin").exists()
+    assert (earlier.release() / "bin.unfit/plasma-assist-overlay").read_bytes() == earlier.foreign
+    said = update.programs(earlier.data, VERSION)
+    assert "works by voice without visuals (its programs are switched off: they do not fit" in said
+    assert b"built-overlay" in earlier.program("0.2.0")
+
+
+def test_going_back_starts_no_program_of_another_system(earlier):
+    # As if it had been installed or repaired since.
+    (earlier.release() / "bin.unfit").rename(earlier.release() / "bin")
+    result = activate(earlier, VERSION)
+    assert result.returncode == 0, result.stderr
+    assert "The overlay of Plasma Assist 0.1.0 is switched off: they do not fit this system" in result.stdout
+    assert os.readlink(earlier.data / "current") == str(earlier.release())
+    assert not (earlier.release() / "bin").exists() and not earlier.settings_desktop.exists()
+    assert earlier.ran() == []
+    # Where they fit again they are back.
+    (earlier.stubs / "awk").unlink()
+    (earlier.stubs / "awk").write_text("#!/bin/sh\nexit 0\n")
+    (earlier.stubs / "awk").chmod(0o755)
+    assert activate(earlier, VERSION).returncode == 0
+    assert earlier.program() == earlier.foreign and earlier.settings_desktop.exists()
+    assert not (earlier.release() / "share/plasma-assist/NO_OVERLAY").exists()
+
+
+def test_going_back_leaves_an_overlay_that_runs(earlier):
+    (earlier.release() / "bin.unfit").rename(earlier.release() / "bin")
+    earlier.runs()
+    result = activate(earlier, VERSION)
+    assert result.returncode == 0 and "switched off" not in result.stdout, result.stderr
+    assert earlier.program() == earlier.foreign
+
+
+def test_installing_again_replaces_the_programs_that_were_switched_off(earlier):
+    assert activate(earlier, VERSION).returncode == 0
+    assert earlier.put().returncode == 0
+    assert b"built-overlay" in earlier.program()
+    assert not (earlier.release() / "bin.unfit").exists()
+    assert not (earlier.release() / "share/plasma-assist/NO_OVERLAY").exists()
+
+
+def test_a_build_that_fails_is_tried_once_by_night(tv, updates):
     tv.is_another_system()
     tv.env["STUB_BUILD_EXIT"] = "1"
-    with pytest.raises(UpdateError, match="the build failed or took too long"):
-        updates.run(nightly=True)
+    assert updates.run(nightly=True) == "skipped-bad"
+    assert "staying on 0.1.0: " in update.status(tv.data)["message"]
+    assert "and the build failed." in update.status(tv.data)["message"]
+    assert not (tv.data / "state/missing-tools").exists()
     builds = [call for call in tv.calls() if call.startswith("cmake --build")]
     assert len(builds) == 1 and builds[0].endswith(" -j 4")  # half of 8
     assert os.readlink(tv.data / "current") == str(tv.release())
@@ -333,12 +540,12 @@ def test_a_build_that_fails_is_tried_once_by_night(tv, updates, monkeypatch):
     assert "staying on 0.1.0: the build failed" in update.status(tv.data)["message"]
     assert tv.calls() == []
     # An updater from before this release asks its installer every night: that does not build it either.
-    monkeypatch.setattr(update, "failed_build", lambda data, version: "")
-    with pytest.raises(UpdateError, match="building them failed here before"):
-        updates.run(nightly=True)
+    (tv.data / "state/missing-tools").unlink(missing_ok=True)
+    tv.run("packaging/install.sh", "--wheel", str(wheel(tv, "0.2.0")), "--overlay", str(tv.prebuilt()),
+           "--stage-only", PLASMA_ASSIST_NIGHTLY="1",
+           PLASMA_ASSIST_REPORT=str(tv.tmp / "report"))  # fmt: skip
+    assert "building them failed here before" in (tv.tmp / "report").read_text()
     assert not any(call.startswith("cmake") for call in tv.calls())
-    monkeypatch.undo()
-    monkeypatch.setattr("platform.machine", lambda: "x86_64")
     # When the person asks, it is built again; and by night, when a newer release is there.
     with pytest.raises(UpdateError, match="the build failed"):
         updates.run()
@@ -348,11 +555,17 @@ def test_a_build_that_fails_is_tried_once_by_night(tv, updates, monkeypatch):
     assert not (tv.data / "state/build-failed").exists() and tv.ran() == []
 
 
-def test_a_build_by_an_update_that_takes_too_long_is_ended(tv, updates):
+@pytest.mark.parametrize(
+    ("configuring", "building", "allowed"),
+    [("0", "60", "2"), ("60", "0", "2"), ("4", "4", "6")],  # together too long, neither by itself
+)
+def test_a_build_by_an_update_that_takes_too_long_is_ended(tv, updates, configuring, building, allowed):
     tv.is_another_system()
-    tv.env |= {"STUB_BUILD_SECONDS": "60", "PLASMA_ASSIST_BUILD_SECONDS": "1"}
-    with pytest.raises(UpdateError, match="the build failed or took too long"):
-        updates.run(nightly=True)
+    tv.env |= {"STUB_CONFIGURE_SECONDS": configuring, "STUB_BUILD_SECONDS": building,
+               "PLASMA_ASSIST_BUILD_SECONDS": allowed}  # fmt: skip
+    with pytest.raises(UpdateError, match="and the build took too long"):
+        updates.run()
+    assert (tv.data / "state/build-failed").read_text().startswith("0.2.0\nthe build took too long")
     assert os.readlink(tv.data / "current") == str(tv.release())
 
 
@@ -363,8 +576,6 @@ def test_an_earlier_releases_updater_is_known_by_the_program_systemd_started(tv,
     (tv.data / "state/build-failed").write_text("0.2.0\nthe build failed.\n")
     cmdline = tv.tmp / "proc-root/proc/77/cmdline"
     cmdline.parent.mkdir(parents=True)
-    wheel = tv.tmp / "plasma_assist-0.2.0-py3-none-any.whl"
-    wheel.write_text("wheel")
     builds = {}
     for name, command in {
         "updater": b"/home/tv/python3\0/home/tv/venv/bin/plasma-assist\0update\0",
@@ -372,10 +583,10 @@ def test_an_earlier_releases_updater_is_known_by_the_program_systemd_started(tv,
     }.items():
         cmdline.write_bytes(command)
         tv.log.unlink()
-        result = tv.put("--wheel", str(wheel), "--stage-only", SYSTEMD_EXEC_PID="77",
+        result = tv.put("--wheel", str(wheel(tv, "0.2.0")), "--stage-only", SYSTEMD_EXEC_PID="77",
                         PLASMA_ASSIST_ROOT=str(tv.tmp / "proc-root"))  # fmt: skip
         builds[name] = (result.returncode, any(call.startswith("cmake") for call in tv.calls()))
-    assert builds == {"updater": (1, False), "terminal": (0, True)}
+    assert builds == {"updater": (4, False), "terminal": (0, True)}
 
 
 # The service.
@@ -402,9 +613,12 @@ LOOK = {"colors": ["#ffffff"], "intensity": 1.0, "text_scale": 1.0, "motion": "f
 async def test_the_service_starts_neither_program_of_another_system(installed, caplog):
     installed.is_another_system()
     overlay = OverlayProcess(str(installed.release() / "bin/plasma-assist-overlay"))
+    changes = []
+    overlay.watch(lambda: changes.append(overlay.problem))
     await overlay.start(LOOK)
     await overlay._task
     assert "the overlay is not started (plasma-assist-overlay: it is for " in caplog.text
+    assert changes == [overlay.problem] and overlay.problem.startswith("plasma-assist-overlay: it is for ")
     window = SettingsProcess(str(installed.release() / "bin/plasma-assist-settings"), on_raise=lambda: None)
     with pytest.raises(OSError, match="and this system runs "):
         await window.open()

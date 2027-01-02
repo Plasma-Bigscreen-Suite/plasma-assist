@@ -22,6 +22,31 @@ case "$data" in
     *'|'*|*'&'*|*'\'*) echo "Cannot install under $data" >&2; exit 1 ;;
 esac
 
+# This script's own folder: of a release before this one, only the files are used.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+rules=$here/fits.awk
+# shellcheck source=packaging/programs.sh
+. "$here/programs.sh"
+# The programs of the release in $1 are read before anything starts them: an earlier release's service
+# starts what is in bin/, whatever it is. What does not fit this system is moved out of its way, and back
+# when it does fit. One that is running now is left alone.
+check_programs() {
+    about=$1/share/plasma-assist
+    if [ ! -d "$1/bin" ] && [ -d "$1/bin.unfit" ]; then
+        mv "$1/bin.unfit" "$1/bin"
+        rm -f "$about/NO_OVERLAY"
+    fi
+    [ -e "$1/bin/plasma-assist-overlay" ] || return 0
+    unfit=$(misfit "$1")
+    [ -n "$unfit" ] && ! showing "$1" || return 0
+    rm -rf "$1/bin.unfit"
+    mv "$1/bin" "$1/bin.unfit"
+    mkdir -p "$about"
+    echo "its programs are switched off: $unfit" >"$about/NO_OVERLAY"
+    echo "The overlay of Plasma Assist $(basename -- "$1") is switched off: $unfit."
+}
+check_programs "$release"
+
 previous=$(readlink "$data/current" 2>/dev/null || true)
 ln -sfn "$release" "$data/current.new"
 mv -T "$data/current.new" "$data/current"
@@ -69,6 +94,13 @@ for old in "$data"/releases/*; do
     case "$old" in
         "$release"|"$previous"|*.new) ;;
         *) rm -rf "$old" ;;
+    esac
+done
+# Those that are kept, before anything goes back to one of them, maybe with its own scripts.
+for old in "$data"/releases/*; do
+    case "$old" in
+        "$release"|*.new|*.old) ;;
+        *) [ ! -d "$old" ] || check_programs "$old" ;;
     esac
 done
 echo "Plasma Assist $(basename -- "$release") is the active release."

@@ -430,6 +430,11 @@ QString SettingsModel::hintOf(const QString &key, const QString &help) const
     if (key == QLatin1String("installed") && !m_updates.value(u"installed"_s).isString()) {
         return u"The assistant has not said which version it runs"_s;
     }
+    // Why nothing is shown while it works by voice.
+    const QString overlay = m_state.value(u"unavailable"_s)[u"overlay"_s].toString();
+    if (key == QLatin1String("installed") && !overlay.isEmpty()) {
+        return u"The overlay is not running: "_s + overlay;
+    }
     if (key == QLatin1String("automatic_updates") && !m_updates.value(u"automatic"_s).isBool()) {
         return u"systemd has not said whether the update timer is on"_s;
     }

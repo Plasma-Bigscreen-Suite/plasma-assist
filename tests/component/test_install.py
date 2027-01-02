@@ -22,7 +22,7 @@ STUBBED = (
 BASIC = (
     "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir",
     "mktemp", "tar", "gzip", "chmod", "cat", "printf", "echo", "env", "true", "touch", "tail",
-    "find", "awk", "od", "tr", "nice", "sleep",
+    "find", "awk", "od", "tr", "nice", "sleep", "ls", "date",
 )  # fmt: skip
 LOCKS = ROOT / "src" / "plasma_assist" / "requirements"
 LOCKED = "--require-hashes --only-binary :all: -r"
@@ -422,7 +422,8 @@ def test_a_failed_self_test_builds_the_overlay(home):
     calls = home.calls()
     configure = next(call for call in calls if call.startswith("cmake -S"))
     assert configure.startswith(f"cmake -S {ROOT}/overlay -B ")
-    assert "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DASSIST_VERSION=0.1.0" in configure
+    assert "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DASSIST_NEEDS_SHADER=ON" in configure
+    assert configure.endswith(" -DASSIST_VERSION=0.1.0")
     # Beside the release: what does not start never gets into it.
     [installed] = [call for call in calls if call.startswith("cmake --install ")]
     assert f" --prefix {home.data}/install." in installed
@@ -503,7 +504,7 @@ def test_a_release_without_an_overlay_never_replaces_one_that_has_it(home, tmp_p
     home.log.unlink()
     argv = ("packaging/install.sh", "--wheel", str(wheel), "--overlay", str(home.overlay()))
     result = home.run(*argv, STUB_SELF_TEST_EXIT="1", STUB_BUILD_EXIT="1")
-    assert result.returncode == 1
+    assert result.returncode == 4
     assert "0.2.0 cannot be installed: the release's overlay does not start here, and " in result.stderr
     assert "so 0.1.0 stays; nothing was switched" in result.stderr and "dnf install cmake" in result.stderr
     assert os.readlink(home.data / "current") == str(home.release())
@@ -527,7 +528,7 @@ def test_a_release_whose_settings_window_does_not_start_never_replaces_one_whose
         "packaging/install.sh", "--wheel", str(wheel), "--overlay", str(home.overlay(settings=True)),
         "--stage-only", STUB_SETTINGS_SELF_TEST_EXIT="1", PLASMA_ASSIST_REPORT=str(report),
     )  # fmt: skip
-    assert result.returncode == 1
+    assert result.returncode == 4
     assert report.read_text().startswith("its settings window does not start here")
     assert [path.name for path in (home.data / "releases").iterdir()] == [VERSION]
 
@@ -566,6 +567,36 @@ def test_what_to_install_is_worded_for_the_system_that_is_here(home):
         elif tool:
             home.stub(tool)
         assert f"{words}" in home.install(STUB_SELF_TEST_EXIT="1", PLASMA_ASSIST_ROOT=str(home.tmp)).stdout
+
+
+@pytest.mark.parametrize(
+    ("tool", "package"),
+    {
+        "apt": "qt6-shadertools-dev",
+        "dnf": "qt6-qtshadertools-devel",
+        "zypper": "qt6-shadertools-devel",
+        "apk": "qt6-qtshadertools-dev",
+        "pacman": "qt6-shadertools",
+        "xbps-install": "qt6-shadertools-devel",
+        "emerge": "dev-qt/qtshadertools",
+        "nix": "nixpkgs#kdePackages.qtshadertools",
+    }.items(),
+)
+def test_what_to_install_has_what_the_edge_glow_is_drawn_with(home, tool, package):
+    """Else an overlay that is built here looks simpler than the release's."""
+    (home.stubs / "cmake").unlink()
+    (home.stubs / "dnf").unlink()
+    home.stub(tool)
+    said = home.install(STUB_SELF_TEST_EXIT="1").stdout
+    assert f" {package} " in next(line for line in said.splitlines() if "layer" in line)
+
+
+def test_a_missing_development_package_is_found_out_before_anything_is_fetched(home):
+    result = home.install(STUB_SELF_TEST_EXIT="1", STUB_CMAKE_EXIT="1")
+    assert "development packages of Qt, its shader tools and LayerShellQt installed?" in result.stdout
+    assert "as root: dnf install cmake" in result.stdout
+    calls = [call.split()[0] for call in home.calls()]
+    assert calls.index("cmake") < calls.index("uv")
 
 
 def test_a_failed_build_installs_voice_only(home):
@@ -904,6 +935,24 @@ def test_get_uses_the_archive_the_suite_chose(home, tmp_path):
     chosen.write_bytes(b"changed")
     result = release.run(BIGSCREEN_ARTIFACT=str(chosen))
     assert result.returncode == 1 and "do not match" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["SHA256SUMS", "wheel", "source", "plasma-assist-9.9.8-x86_64.tar.gz"])
+def test_get_takes_nothing_but_the_archive_from_the_suite(home, tmp_path, name):
+    """Else its checksums could come from there too, and what is checked with them."""
+    release = Release(home, tmp_path)
+    mine = tmp_path / "mine" / {"wheel": release.wheel, "source": release.source}.get(name, name)
+    mine.parent.mkdir()
+    (release.served / release.wheel).write_text("tampered")
+    release.sums()
+    shutil.copy(release.served / "SHA256SUMS", mine)
+    result = release.run(BIGSCREEN_ARTIFACT=str(mine))
+    assert result.returncode == 1
+    assert f"is not an overlay archive of release v9.9.9: {mine}" in result.stderr
+    assert not release.installs() and not list(tmp_path.glob("plasma-assist.*"))
+    # The checksums are always the release's.
+    release.run(BIGSCREEN_ARTIFACT=str(release.served / release.overlay))
+    assert any(call.endswith("/v9.9.9/SHA256SUMS") for call in home.calls())
 
 
 def test_get_passes_its_options_on_and_takes_a_chosen_version(home, tmp_path):

@@ -10,6 +10,10 @@ import sys
 from pathlib import Path
 
 TIMEOUT = 30.0
+# The answers that say nothing about the program: asking again may tell.
+SLOW = "checking it took too long"
+SILENT = "it cannot be checked"
+UNKNOWN = (SLOW, SILENT)
 # Programs of this system: the first compiled one stands for its processor, C library and loader.
 OWN = ("sh", "awk", "od", "tar")
 
@@ -44,8 +48,8 @@ async def problem(program: str) -> str | None:
     except TimeoutError:
         process.kill()
         await process.wait()
-        return "checking it took too long"
+        return SLOW
     if process.returncode == 0:
         return None
     lines = said.decode(errors="replace").splitlines()
-    return "; ".join(line.partition("\t")[2] or line for line in lines) or "it cannot be checked"
+    return "; ".join(line.partition("\t")[2] or line for line in lines) or SILENT

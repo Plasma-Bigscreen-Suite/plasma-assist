@@ -97,3 +97,16 @@ async def test_a_window_that_closed_by_itself_opens_again(harness):
     assert (await harness.command("settings"))[0] == 0
     await harness.until(lambda state: len(harness.stubs("plasma-assist-settings")) == 2, what="again")
     assert await harness.stop() == 0
+
+
+async def test_why_there_is_no_overlay_is_said_by_the_state_and_to_the_window(harness):
+    harness.env["PLASMA_ASSIST_OVERLAY"] = str(harness.tmp / "nowhere")
+    await harness.start(connected=False)
+    state = await harness.until(lambda state: state["unavailable"], what="the reason")
+    assert state["unavailable"] == {"overlay": "it is not installed"}
+    window = await Window.connect()
+    try:
+        reply = await window.ask("get_settings")
+        assert reply["result"]["state"]["unavailable"] == {"overlay": "it is not installed"}
+    finally:
+        window.bus.disconnect()

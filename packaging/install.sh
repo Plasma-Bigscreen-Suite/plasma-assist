@@ -13,6 +13,9 @@
 # Nothing here needs root. Each release goes into its own folder; the switch to it is one symlink.
 # Re-running never touches settings.json or credentials.json.
 # Exit status 3: the libraries have no build for this computer, so trying again changes nothing.
+# Exit status 4: this release would take away an overlay that works, as its programs cannot be had here.
+# Trying again changes that only when something else is installed here; a build that failed is in
+# state/build-failed.
 #
 # The overlay and the settings window are compiled. Whether the release's fit this computer is read from
 # the files (fits.awk) before any of them is run; when they do not, they are built here from the source
@@ -125,23 +128,9 @@ problem() {
 }
 
 # The compiled programs: the overlay and the settings window.
-have() { command -v "$1" >/dev/null 2>&1; }
-# Runs fits.awk, which compares programs with this system by reading them. Arguments: its last ones.
-fits() {
-    for tool in tar od awk sh; do
-        path=$(command -v "$tool") && set -- "$path" "$@"
-    done
-    LC_ALL=C awk -f "$here/fits.awk" "$@"
-}
-# Why the programs in $1/bin do not fit this system; empty when nothing speaks against them. They are
-# read, not run: another processor's or C library's program must not be started, and not under a
-# compatibility layer or an emulator either.
-misfit() {
-    { have awk && have od; } || { echo "they cannot be checked without awk and od"; return; }
-    reasons=$(fits -- "$1"/bin/* 2>&1) && return
-    echo "they do not fit this system: $(printf '%s\n' "$reasons" | awk -F '\t' '
-        { printf "%s%s", (NR > 1 ? "; " : ""), (NF > 1 ? $2 : $0) }')"
-}
+rules=$here/fits.awk
+# shellcheck source=packaging/programs.sh
+. "$here/programs.sh"
 # True when the dot-separated version $1 is at least $2.
 ver_ge() {
     a=$1
@@ -195,13 +184,33 @@ unsuitable() {
             { echo "they were built with ${library#* } $needed and this system has $found"; return; }
     done
 }
+# Runs a step of the build. For an update: with only what is left of the processors, and all of the steps
+# together for two hours at most, until $deadline.
+deadline=
+gently() {
+    [ "$stage_only" -eq 1 ] && [ -n "$deadline" ] || { "$@"; return; }
+    left=$((deadline - $(date +%s)))
+    [ "$left" -gt 0 ] || return 124
+    ! have nice || set -- nice -n 19 "$@"
+    python3 -I "$here/limited.py" "$left" "$@"
+}
 # Whether program $2 of $1 starts here; only after misfit had nothing to say. Every symbol is looked up
 # at once: fits.awk compares versions only.
 starts() {
-    LD_BIND_NOW=1 QT_QPA_PLATFORM=offscreen "$1/bin/$2" --self-test >/dev/null 2>&1
+    gently env LD_BIND_NOW=1 QT_QPA_PLATFORM=offscreen "$1/bin/$2" --self-test >/dev/null 2>&1
 }
 # Whether the release in $1 has program $2 and it works here.
 works() { [ -x "$1/bin/$2" ] && [ -z "$(misfit "$1")" ] && starts "$1" "$2"; }
+# The same for an installed release whose program would be taken away: also one that only starts when its
+# symbols are looked up as they are used, and one that runs at this moment, whatever fits.awk reads.
+proven() {
+    [ -x "$1/bin/$2" ] || return 1
+    if [ -z "$(misfit "$1")" ]; then
+        starts "$1" "$2" && return
+        QT_QPA_PLATFORM=offscreen "$1/bin/$2" --self-test >/dev/null 2>&1 && return
+    fi
+    showing "$1"
+}
 
 # How to install what building needs, in the words of the package manager that is here. The names
 # are in capabilities.toml, by family; without a package manager it knows, what is needed is named
@@ -295,8 +304,12 @@ find_programs() {
     else
         reason="no overlay in this install"
     fi
-    if [ "$stage_only" -eq 1 ] && [ "$(head -n 1 "$failed_build" 2>/dev/null)" = "$version" ] && nightly; then
+    if [ "$current" = "$release" ] && proven "$release" plasma-assist-overlay; then
+        programs=$release
+    elif [ "$stage_only" -eq 1 ] && [ "$(head -n 1 "$failed_build" 2>/dev/null)" = "$version" ] && nightly; then
         lacking="building them failed here before. $again"
+    elif ! have awk || ! have od; then
+        lacking="awk and od are needed to check any before it is started"
     elif ! have cmake || ! { have c++ || have g++; }; then
         lacking="cmake and a C++ compiler are needed to build them here"
     elif [ -z "${CMAKE_GENERATOR:-}" ] && ! have make && ! have ninja; then
@@ -305,12 +318,28 @@ find_programs() {
         programs=build
     fi
 }
-# Runs a step of the build; for an update with only what is left of the processors, for two hours at most.
-gently() {
-    [ "$stage_only" -eq 1 ] || { "$@"; return; }
-    ! have nice || set -- nice -n 19 "$@"
-    python3 -I "$here/limited.py" "${PLASMA_ASSIST_BUILD_SECONDS:-7200}" "$@"
+# Runs the first step of the build, which finds what it needs; $programs stays `build` when it did.
+# Without a tool or a development package this is where it ends, which is no failed build: with them it
+# is made.
+configure_programs() {
+    generator=
+    [ -n "${CMAKE_GENERATOR:-}" ] || have make || generator="-G Ninja"
+    deadline=$(($(date +%s) + ${PLASMA_ASSIST_BUILD_SECONDS:-7200}))
+    ended=0
+    # shellcheck disable=SC2086 # the option and its argument
+    gently cmake $generator -S "$source_dir/overlay" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTING=OFF -DASSIST_NEEDS_SHADER=ON -DASSIST_VERSION="$version" >"$work/log" 2>&1 || ended=$?
+    [ "$ended" -ne 0 ] || return 0
+    tail -n 20 "$work/log" >&2
+    programs=
+    if [ "$ended" -eq 124 ] && [ "$stage_only" -eq 1 ]; then
+        lacking=$slow
+        build_failed "$lacking. $again"
+        return
+    fi
+    lacking="the build could not be configured (are the development packages of Qt, its shader tools and LayerShellQt installed?)"
 }
+slow="the build took too long"
 # Builds the programs into $work/built, or sets `lacking`.
 build_programs() {
     programs=
@@ -321,37 +350,37 @@ build_programs() {
         [ "$jobs" -ge 1 ] || jobs=1
         [ "$jobs" -le 4 ] || jobs=4
     fi
-    generator=
-    [ -n "${CMAKE_GENERATOR:-}" ] || have make || generator="-G Ninja"
     echo "Building the overlay of Plasma Assist $version from source (this takes a few minutes)"
     # Already now: a computer can run out of memory. Ended in good order (it is switched off) it did
     # not fail.
     build_failed "building them here did not finish. $again"
     trap 'rm -f "$failed_build"; exit 1' HUP INT TERM
     wrong_build=
-    # shellcheck disable=SC2086 # the option and its argument
-    if ! gently cmake $generator -S "$source_dir/overlay" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_TESTING=OFF -DASSIST_VERSION="$version" >"$work/log" 2>&1; then
-        wrong_build="the build could not be configured (are the Qt and LayerShellQt development packages installed?)"
-    elif ! gently cmake --build "$work/build" -j "$jobs" >>"$work/log" 2>&1; then
-        wrong_build="the build failed or took too long"
-    elif ! cmake --install "$work/build" --prefix "$work/built" >>"$work/log" 2>&1; then
+    if ! gently cmake --build "$work/build" -j "$jobs" >>"$work/log" 2>&1; then
+        wrong_build="the build failed"
+    elif ! gently cmake --install "$work/build" --prefix "$work/built" >>"$work/log" 2>&1; then
         wrong_build="the build could not be installed"
+    elif misfits=$(misfit "$work/built") && [ -n "$misfits" ]; then
+        # The service would not start it either.
+        wrong_build="of the programs it built, $misfits"
     elif ! starts "$work/built" plasma-assist-overlay; then
         wrong_build="the overlay it built does not start"
     fi
     trap 'exit 1' HUP INT TERM
     if [ -n "$wrong_build" ]; then
+        [ "$stage_only" -eq 0 ] || [ "$(date +%s)" -lt "$deadline" ] || wrong_build=$slow
         tail -n 20 "$work/log" >&2
+        deadline=
         lacking=$wrong_build
         build_failed "$lacking. $again"
         return
     fi
+    deadline=
     rm -f "$failed_build"
     programs=$work/built
 }
 # Whether program $1 works in the release that runs, which installing another one would take away.
-loses() { [ -n "$current" ] && [ "$current" != "$release" ] && works "$current" "$1"; }
+loses() { [ -n "$current" ] && [ "$current" != "$release" ] && proven "$current" "$1"; }
 # Without the program $1: ends here when that would take a working one away.
 without() {
     ! loses "$1" || {
@@ -367,7 +396,7 @@ without() {
             lines=${lines# }
             echo "$reason, and $lacking. To build them here, install the tools once: ${lines% }" >"$PLASMA_ASSIST_REPORT"
         fi
-        exit 1
+        exit 4
     }
 }
 say_without() {
@@ -388,12 +417,15 @@ place_programs() {
         rm -rf "$1/bin.new"
         cp -R "$programs/bin" "$1/bin.new"
         # The settings window needs more of Qt than the overlay.
-        if [ -x "$1/bin.new/plasma-assist-settings" ] && ! starts "$programs" plasma-assist-settings; then
+        # (What is kept because it runs at this moment, whatever fits.awk reads, is not tried.)
+        if [ -x "$1/bin.new/plasma-assist-settings" ] && [ -z "$(misfit "$programs")" ] &&
+            ! starts "$programs" plasma-assist-settings; then
             rm -f "$1/bin.new/plasma-assist-settings"
             echo "The settings window does not run here; use plasma-assist setup and the settings file."
         fi
         rm -rf "${1:?}/bin"
         mv "$1/bin.new" "$1/bin"
+        rm -rf "$1/bin.unfit"
         [ ! -f "$programs/BUILD-INFO" ] || cp "$programs/BUILD-INFO" "$1/BUILD-INFO"
     fi
     rm -f "$about/NO_OVERLAY" "$about/BUILT_HERE"
@@ -410,6 +442,8 @@ trap clean_up EXIT
 trap 'exit 1' HUP INT TERM
 work=$(mktemp -d "$data/install.XXXXXX")
 find_programs
+# Before anything is fetched: what building needs may be missing.
+[ "$programs" != build ] || configure_programs
 
 wrong=
 [ "$current" != "$release" ] || [ ! -d "$release" ] || wrong=$(problem "$release")

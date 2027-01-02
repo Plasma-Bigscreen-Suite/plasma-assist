@@ -12,8 +12,10 @@ computer wakes and when the assistant is idle again (see service.py), so it wait
 
 The overlay and the settings window are compiled. The installer reads whether the release's fit this
 computer and builds them from the source when not; a release that would take away programs that work is
-not installed, and the record says why. One whose build failed is not built again every night: only when
-the person asks, or when a newer release is there.
+not installed, and the record says why. At night that is no failure, which systemd would repeat within
+minutes. One whose build failed is not built again every night: only when the person asks, or when a newer
+release is there. One that lacked something to build with is not even downloaded again, until something
+was installed here (adapters/tools.py) or the person asks.
 
 Every side effect is passed in, so the steps can be tested without a network or a service.
 """
@@ -32,6 +34,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
 
+from .adapters import tools
 from .core.versions import REPOSITORY, newer, tag_of
 
 LATEST = f"https://github.com/{REPOSITORY}/releases/latest"
@@ -42,12 +45,25 @@ STATUS = Path("state") / "update.json"
 # install.sh's exit status when the release's libraries have no build for this computer. It has also
 # written "vX.Y.Z no-build" into state/bad-versions, so the release is not downloaded every night.
 NO_BUILD = 3
+# install.sh's exit status when the release's programs cannot be had here and working ones would be lost.
+NO_PROGRAMS = 4
 # What install.sh writes when it could not build the programs of a release: its version, and why.
 FAILED_BUILD = Path("state") / "build-failed"
+# A release whose programs could not be built for want of a tool or a development package: its version,
+# what was here then (tools.fingerprint), and the reason.
+MISSING_TOOLS = Path("state") / "missing-tools"
 
 
 class UpdateError(Exception):
     """The update did not happen; the message says why and what is running."""
+
+
+class NoPrograms(UpdateError):
+    """The release would take away programs that work, and its own cannot be had here (`reason`)."""
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def no_build(version: str, installed: str) -> str:
@@ -58,6 +74,10 @@ def no_build(version: str, installed: str) -> str:
         "It needs a 64-bit Intel or AMD, ARM or RISC-V system and Python 3.12 to 3.15. "
         "A later release that has a build is installed by itself."
     )
+
+
+def no_programs(version: str, installed: str, reason: str) -> str:
+    return f"Plasma Assist {version} cannot be installed here; staying on {installed}: {reason}"
 
 
 def assets(version: str) -> tuple[str, str, str]:
@@ -86,8 +106,19 @@ def failed_build(data: Path, version: str) -> str:
     return (reason.strip() or "building its programs failed.") if failed.strip() == version else ""
 
 
+def missing_tools(data: Path, version: str, here: str) -> str:
+    """What this release lacked when it was last tried, if nothing has changed here since; else empty."""
+    try:
+        lines = (data / MISSING_TOOLS).read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    return lines[2] if len(lines) == 3 and lines[:2] == [version, here] else ""
+
+
 def forget_failed_build(data: Path) -> None:
+    """The person asks: what could not be built is tried again."""
     (data / FAILED_BUILD).unlink(missing_ok=True)
+    (data / MISSING_TOOLS).unlink(missing_ok=True)
 
 
 def programs(data: Path, version: str) -> str:
@@ -128,13 +159,14 @@ def run(
     health_wait: float = 30.0,
     nightly: bool = False,
     clock: Callable[[], float] = time.time,
+    surroundings: Callable[[], str] = tools.fingerprint,
 ) -> str:
     """ "current", "updated", "deferred" or "skipped-bad". Raises UpdateError, after going back to
     the old release when the new one was switched to and is unhealthy. What happened is recorded
     for status().
 
     `call` sends one request to the service and returns its reply, or None when nothing answers.
-    `nightly`: nobody asked for this run."""
+    `nightly`: nobody asked for this run. `surroundings`: what there is here to build with."""
     said: list[str] = []
     staged: list[str] = []  # the version staged and not switched to, once known
 
@@ -154,7 +186,7 @@ def run(
     previous = status(data)["staged"]
     try:
         result = _run(installed, latest, fetch, runner, call, data, sleep, tell, idle_wait, health_wait,
-                      previous, staged, nightly)  # fmt: skip
+                      previous, staged, nightly, surroundings)  # fmt: skip
     except UpdateError as error:
         record("failed", str(error), "failed")
         raise
@@ -189,6 +221,7 @@ def _run(
     previous: dict[str, Any] | None,
     staged: list[str],
     nightly: bool,
+    surroundings: Callable[[], str],
 ) -> str:
     bad = data / "state" / "bad-versions"
     marks = bad.read_text() if bad.exists() else ""
@@ -227,12 +260,25 @@ def _run(
     release = data / "releases" / version
     if release.is_dir():
         say(f"Plasma Assist {version} is already staged.")
-    elif nightly and (reason := failed_build(data, version)):
-        say(f"Plasma Assist {version} cannot be installed here; staying on {installed}: {reason}")
-        return "skipped-bad"
     else:
-        stage(tag, version, fetch=fetch, runner=runner, data=data, say=say, installed=installed,
-              nightly=nightly)  # fmt: skip
+        here = surroundings()
+        if nightly and (reason := failed_build(data, version) or missing_tools(data, version, here)):
+            say(no_programs(version, installed, reason))
+            return "skipped-bad"
+        try:
+            stage(tag, version, fetch=fetch, runner=runner, data=data, say=say, installed=installed,
+                  nightly=nightly)  # fmt: skip
+        except NoPrograms as error:
+            if not failed_build(data, version):
+                record = data / MISSING_TOOLS
+                record.parent.mkdir(parents=True, exist_ok=True)
+                record.write_text(f"{version}\n{here}\n{error.reason}\n")
+            if not nightly:
+                raise
+            # Nobody waits for it, and trying again in five minutes changes nothing.
+            say(str(error))
+            return "skipped-bad"
+        (data / MISSING_TOOLS).unlink(missing_ok=True)
     staged.append(version)
 
     def answer(request: dict[str, Any]) -> dict[str, Any] | None:
@@ -329,10 +375,8 @@ def stage(
             shutil.rmtree(data / "releases" / version, ignore_errors=True)
             if code == NO_BUILD:
                 raise UpdateError(no_build(version, installed))
-            if reason := first_line(report):
-                raise UpdateError(
-                    f"Plasma Assist {version} cannot be installed here; staying on {installed}: {reason}"
-                )
+            if code == NO_PROGRAMS and (reason := first_line(report)):
+                raise NoPrograms(no_programs(version, installed, reason), reason)
             raise UpdateError(f"the installer of {version} failed; nothing was switched")
     finally:
         shutil.rmtree(work, ignore_errors=True)

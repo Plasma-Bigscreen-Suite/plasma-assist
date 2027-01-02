@@ -43,6 +43,14 @@ main() {
     overlay=
     if [ -n "${BIGSCREEN_ARTIFACT:-}" ]; then
         overlay=${BIGSCREEN_ARTIFACT##*/}
+        # Nothing else of the release may come from there, its checksums above all.
+        case "$overlay" in
+            *-source.tar.gz) named= ;;
+            "plasma-assist-$version-"*.tar.gz) named=1 ;;
+            *) named= ;;
+        esac
+        [ -n "$named" ] || {
+            echo "BIGSCREEN_ARTIFACT is not an overlay archive of release $tag: $BIGSCREEN_ARTIFACT" >&2; exit 1; }
         cp "$BIGSCREEN_ARTIFACT" "$work/$overlay"
     elif [ "$(uname -m)" = x86_64 ]; then
         overlay=plasma-assist-$version-x86_64.tar.gz
@@ -51,7 +59,8 @@ main() {
 
     echo "Downloading Plasma Assist $version"
     for asset in SHA256SUMS "$wheel" ${overlay:+"$overlay"} "$source"; do
-        [ ! -f "$work/$asset" ] || continue
+        # Only the overlay may be there already; it is checked below like the rest.
+        [ "$asset" != "$overlay" ] || [ ! -f "$work/$asset" ] || continue
         curl -fsSL -o "$work/$asset" "https://github.com/$repo/releases/download/$tag/$asset" || {
             echo "Cannot download $asset of release $tag." >&2; exit 1; }
     done

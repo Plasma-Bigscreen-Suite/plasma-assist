@@ -43,7 +43,7 @@ python3 -m venv "$work/b"
 "$work/b/bin/pip" install --quiet build
 "$work/b/bin/python" -m build --wheel --outdir "$out" "$tree"
 
-cmake -S "$tree/overlay" -B "$work/bo" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+cmake -S "$tree/overlay" -B "$work/bo" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DASSIST_NEEDS_SHADER=ON \
     -DASSIST_VERSION="$version" -DCMAKE_CXX_FLAGS=-DQT_NO_VERSION_TAGGING
 cmake --build "$work/bo"
 DESTDIR= cmake --install "$work/bo" --prefix "$work/pkg"

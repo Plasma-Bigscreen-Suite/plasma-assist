@@ -85,11 +85,13 @@ async def test_a_failed_build_is_tried_again_only_when_the_person_asks(manager, 
     failed = tmp_path / "state" / "build-failed"
     failed.parent.mkdir()
     failed.write_text("0.2.0\nno compiler\n")
+    missing = tmp_path / "state" / "missing-tools"
+    missing.write_text("0.2.0\nabc\nno compiler\n")
     updates = systemd.UpdateUnit(bus, tmp_path)
     await updates.start()
-    assert failed.exists()
+    assert failed.exists() and missing.exists()
     await updates.start(asked=True)
-    assert not failed.exists()
+    assert not failed.exists() and not missing.exists()
 
 
 @pytest.mark.parametrize(("state", "on"), [("enabled", True), ("disabled", False), ("masked", False)])

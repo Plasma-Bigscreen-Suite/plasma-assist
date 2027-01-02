@@ -35,9 +35,12 @@ Before one of them is started, the installer reads the files and compares them w
 processor, the C library and its version, and the libraries and versions they need. A program for
 another system is never started. Where the release's do not fit, they are built on the television from
 the release's source, which `get.sh` checked like the rest. That needs cmake, a C++ compiler and the
-development packages of Qt and LayerShellQt; when they are missing, the installer says what does not fit
-and prints the line that installs them, for a person to run as root. The assistant then works by voice
-without visuals, until the packages are there and the line above is run again.
+development packages of Qt, its shader tools and LayerShellQt; when they are missing, the installer says
+what does not fit and prints the line that installs them, for a person to run as root. Without the shader
+tools none is built, as it would look simpler than the release's. The assistant then works by voice
+without visuals, until the packages are there and the line above is run again. The service compares the
+files too before it starts the overlay. When there is none, `plasma-assist state` says why (`overlay` in
+`unavailable`), and so does the settings window, under **Updates and reset**.
 
 Each release brings a Python environment of its own with the exact libraries it was tested with, on
 Python 3.12 and 3.15, checked by hash and never compiled on the television.
@@ -62,10 +65,12 @@ that version again. It never installs an older version.
 
 Where the release's overlay does not fit, the update builds it, also at night: at the lowest priority,
 on half of the processors (four at most) and for two hours at most. An update never takes a working
-overlay away. When the new one cannot be had (no compiler, or the build fails), the installed release
-stays as it is, and the reason, with the line that installs what is missing, is in the updater's output
-and in the settings window. A build that failed is not repeated every night, only for **Update now**, for
-an installation by hand or for a newer release.
+overlay away, and one that runs at that moment counts as working, whatever its file looks like. When the
+new one cannot be had (no compiler, or the build fails), the installed release stays as it is, and the
+reason, with the line that installs what is missing, is in the updater's output and in the settings
+window. At night that is not a failure: it is tried once. When tools or packages were missing, the release
+is not even downloaded again until something was installed; a build that failed is not repeated either.
+**Update now**, an installation by hand or a newer release tries again.
 
 The release before stays in `releases/`; to
 go back to it by hand and keep the newer one from being installed again (here from 2.0.1 to 2.0.0):
@@ -73,9 +78,13 @@ go back to it by hand and keep the newer one from being installed again (here fr
 ```sh
 cd ~/.local/share/plasma-assist
 mkdir -p state && echo v2.0.1 >> state/bad-versions
-sh releases/2.0.0/share/plasma-assist/packaging/activate.sh "$PWD/releases/2.0.0"
+sh current/share/plasma-assist/packaging/activate.sh "$PWD/releases/2.0.0"
 systemctl --user restart plasma-assist.service
 ```
+
+The script of the newer release also looks at the programs of the one it goes back to, as the installer
+does: when they do not fit this system, it says so and moves them from `bin` to `bin.unfit`, where nothing
+starts them. Every installation and update does that with the releases it keeps.
 
 The updater runs:
 

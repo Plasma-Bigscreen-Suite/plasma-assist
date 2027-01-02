@@ -216,3 +216,15 @@ async def test_open_settings_without_the_window_installed():
     with pytest.raises(Refusal, match="cannot be started") as refused:
         await w.service.open_settings()
     assert refused.value.code == "unavailable"
+
+
+async def test_open_settings_says_why_the_window_does_not_fit_this_system():
+    w = World()
+    await w.start()
+
+    async def refuses():
+        raise OSError("it is for aarch64 and this system runs x86_64")
+
+    w.window.open = refuses
+    with pytest.raises(Refusal, match="runs x86_64"):
+        await w.service.open_settings()

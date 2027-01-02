@@ -71,6 +71,19 @@ xbps = "qt6-declarative-devel"
 portage = "dev-qt/qtdeclarative"
 nix = "kdePackages.qtdeclarative"
 
+[capabilities.qt6-shadertools-dev]
+title = "Qt 6 Shader Tools for development (CMake package Qt6ShaderTools)"
+source = "https://download.qt.io/official_releases/qt/"
+[capabilities.qt6-shadertools-dev.packages]
+deb = "qt6-shadertools-dev"
+rpm-fedora = "qt6-qtshadertools-devel"
+rpm-suse = "qt6-shadertools-devel"
+apk = "qt6-qtshadertools-dev"
+pacman = "qt6-shadertools"
+xbps = "qt6-shadertools-devel"
+portage = "dev-qt/qtshadertools"
+nix = "kdePackages.qtshadertools"
+
 [capabilities.qt6-wayland-dev]
 title = "Qt 6 Wayland for development (CMake package Qt6WaylandClient)"
 source = "https://download.qt.io/official_releases/qt/"

@@ -25,6 +25,7 @@ OffscreenView::OffscreenView(QSize pixels, QSize logical, qreal scale)
 
 OffscreenView::~OffscreenView()
 {
+    m_control->disconnect(this); // the scene changes as it goes, and nobody is left to draw it
     if (m_context) {
         m_context->makeCurrent(m_surface.get());
     }
@@ -98,10 +99,14 @@ void OffscreenView::render()
         m_context->makeCurrent(m_surface.get());
     }
     m_control->polishItems();
-    m_control->beginFrame();
+    if (!m_software) { // it has no frames
+        m_control->beginFrame();
+    }
     m_control->sync();
     m_control->render();
-    m_control->endFrame();
+    if (!m_software) {
+        m_control->endFrame();
+    }
 }
 
 QImage OffscreenView::read(const QRect &pixels)

@@ -3,7 +3,8 @@
 A system-wide voice assistant for KDE Plasma Bigscreen. `plasma-assist-voice` (Python, package
 `plasma_assist`) owns `org.bigscreen.Assist` on the session bus and streams one microphone turn at
 a time to Home Assistant's `assist_pipeline/run`; `plasma-assist-overlay` (C++/QML, `overlay/`)
-shows it on a layer-shell surface that never takes focus. Contracts: `docs/contracts.md` in
+shows it on a layer-shell surface that never takes focus, or as images in the picture of a film that
+has the television to itself (`overlay/src/service/filmview.h`). Contracts: `docs/contracts.md` in
 `Plasma-Bigscreen-Suite/plasma-bigscreen-suite`, sections 1, 4, 5, 8 and 9.
 
 ## Rules

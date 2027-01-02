@@ -31,15 +31,14 @@ assist_fake_display(tst_displayclient)
 assist_test(tst_filmview component assistservice)
 assist_fake_display(tst_filmview)
 # Once more as on a television, with OpenGL (Mesa's software rasteriser will do) and the shader, at a
-# scale of 1 and at a 4K television's. Needs an X server: without one Qt's offscreen platform has no
-# OpenGL.
+# scale of 1 and at a 4K television's. Needs an X server: Qt's offscreen platform has no OpenGL.
 find_program(ASSIST_XVFB NAMES xvfb-run)
 if(ASSIST_XVFB)
     foreach(scale 1 2.25)
         string(REPLACE "." "_" name tst_filmview_gl_${scale})
         add_test(NAME ${name} COMMAND ${ASSIST_XVFB} -a $<TARGET_FILE:tst_filmview>)
         set_tests_properties(${name} PROPERTIES LABELS component TIMEOUT 300
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QML_DISABLE_DISK_CACHE=1;QT_SCALE_FACTOR=${scale}")
+            ENVIRONMENT "QT_QPA_PLATFORM=xcb;QML_DISABLE_DISK_CACHE=1;QT_SCALE_FACTOR=${scale};ASSIST_TEST_OPENGL=1")
     endforeach()
 endif()
 

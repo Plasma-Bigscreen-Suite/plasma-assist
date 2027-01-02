@@ -102,7 +102,13 @@ class TestFilmView : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void initTestCase() { qInstallMessageHandler(collect); }
+    void initTestCase()
+    {
+        // The renderer the run is meant for, not one fallen back to.
+        QQuickWindow window;
+        QCOMPARE(QQuickWindow::sceneGraphBackend() == QLatin1String("software"), !qEnvironmentVariableIsSet("ASSIST_TEST_OPENGL"));
+        qInstallMessageHandler(collect);
+    }
 
     void init() { warnings.clear(); }
 

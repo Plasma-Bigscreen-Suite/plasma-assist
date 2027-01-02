@@ -12,8 +12,8 @@ from .. import update
 NAME = "org.freedesktop.systemd1"
 PATH = "/org/freedesktop/systemd1"
 MANAGER = "org.freedesktop.systemd1.Manager"
-SERVICE = "plasma-assist-update.service"
-TIMER = "plasma-assist-update.timer"
+SERVICE = update.UPDATE_UNIT
+TIMER = update.TIMER
 
 
 class UpdateUnit:

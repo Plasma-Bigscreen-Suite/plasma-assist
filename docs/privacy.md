@@ -67,7 +67,7 @@ audio they read is the same audio that goes to Home Assistant, sent once.
   call it, as it can read your files; no method ever returns the token, and the saved token is
   only sent to the saved address. It refuses to open the window while the session is locked.
   It can also start the update unit and turn automatic updates on and off (through systemd's user
-  manager on the session bus).
+  manager on the session bus, or the suite's command where systemd does not run the services).
 - **Timers.** On each connection the assistant asks Home Assistant's Bigscreen Bridge
   integration for the television's timers, sending the bridge's device id (read from the
   bridge's status on your session bus, which needs no token). It gets back the television's

@@ -133,8 +133,10 @@ def ask(request: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def nightly() -> bool:
-    """Whether the update unit runs this and not a person: systemd names the process it started."""
-    return os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid())
+    """Whether the update unit runs this and not a person: systemd names the process it started, and the
+    suite's job says so itself (packaging/services.json.in)."""
+    told = bool(os.environ.get("PLASMA_ASSIST_NIGHTLY"))
+    return told or os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid())
 
 
 def update() -> int:
@@ -263,10 +265,12 @@ async def run_service() -> int:
     from .adapters.logind import watch_wake
     from .adapters.mpris import MediaPlayers
     from .adapters.overlay import OverlayProcess
+    from .adapters.suite import SuiteUpdates
     from .adapters.systemd import UpdateUnit
     from .adapters.window import SettingsProcess
     from .local import Local
     from .service import Service
+    from .update import described
 
     store = files.SettingsFile()
     keys = files.CredentialsFile()
@@ -297,7 +301,8 @@ async def run_service() -> int:
         bridge_id=partial(bridge.device_id, bus),
         on_timer=lambda event: holder[0].timer_event(event),
     )
-    models = files.data_dir() / "models"
+    data = files.data_dir()
+    models = data / "models"
     service = Service(
         store=store,
         ha=ha,
@@ -310,7 +315,7 @@ async def run_service() -> int:
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,
         window=SettingsProcess(settings_program(), on_raise=local.Raise),
-        updates=UpdateUnit(bus, files.data_dir()),
+        updates=SuiteUpdates(data) if described(data) else UpdateUnit(bus, data),
         glance=GlanceClient(bus),
         cards=HomeAssistantCards(ha),
         wake_word=recognisers.wake_word,

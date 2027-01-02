@@ -84,12 +84,24 @@
   {
    "id": "service",
    "code": "service.no-user-manager",
-   "fact": "init.user_manager",
-   "is": "systemd",
-   "why": "it runs as a systemd user service, and no systemd user manager answers",
+   "any": [
+    {
+     "fact": "init.user_manager",
+     "in": [
+      "systemd",
+      "dinit",
+      "runit"
+     ]
+    },
+    {
+     "fact": "init.autostart",
+     "is": true
+    }
+   ],
+   "why": "nothing here starts its service at login",
    "remedy": {
     "kind": "text",
-    "text": "Releases so far need systemd. Without it, start the component's program from your session yourself."
+    "text": "Start ~/.local/share/plasma-assist/current/venv/bin/plasma-assist-voice from your session yourself."
    }
   }
  ],

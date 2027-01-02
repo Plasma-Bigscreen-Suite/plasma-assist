@@ -12,6 +12,7 @@ JOBS = {
     "contract": "contract",
     "package": "package",
     "aarch64": "aarch64",
+    "alpine": "alpine",
     "report": "drill-report",
 }
 # The step the drill adds to the job that is not a call of a shared workflow.
@@ -56,7 +57,7 @@ def test_the_drill_runs_the_jobs_of_ci():
 
 def test_every_job_with_tests_cannot_reach_neon():
     drill = jobs("neon-outage.yml")
-    for name in ("ci", "py315", "overlay", "contract", "aarch64"):
+    for name in ("ci", "py315", "overlay", "contract", "aarch64", "alpine"):
         assert re.search(r"^      blackhole-hosts: [&*]neon", "\n".join(drill[name]), re.M), name
     package = drill["package"]
     step = package.index(BLACKHOLE_STEP)

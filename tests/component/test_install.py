@@ -20,7 +20,7 @@ STUBBED = (
     "update-desktop-database", "xdg-mime",
 )  # fmt: skip
 BASIC = (
-    "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir",
+    "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir", "rmdir",
     "mktemp", "tar", "gzip", "chmod", "cat", "printf", "echo", "env", "true", "touch", "tail",
     "find", "awk", "od", "tr", "nice", "sleep", "ls", "date",
 )  # fmt: skip

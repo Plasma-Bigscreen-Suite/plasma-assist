@@ -27,7 +27,7 @@ if [ "$2" = inside ]; then
     dnf install -y -q --setopt=install_weak_deps=False python3 dbus-daemon git-core gawk tar gzip util-linux \
         findutils procps-ng shadow-utils qt6-qtdeclarative qt6-qtwayland layer-shell-qt dejavu-sans-fonts
     useradd --create-home --uid 1000 tv
-    runuser -u tv -- git config --global --add safe.directory '*'
+    git config --system --add safe.directory '*'
     python3 -m venv /opt/tests
     /opt/tests/bin/pip install --quiet pytest pytest-asyncio
 

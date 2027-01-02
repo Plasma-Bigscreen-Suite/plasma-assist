@@ -1,0 +1,3 @@
+# What install.sh installs on every television: pyproject.toml's dependencies.
+aiohttp>=3.9,<4
+dbus-fast>=5.2,<6

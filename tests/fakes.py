@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 
 from plasma_assist.core.cards import Card
 from plasma_assist.core.settings import Settings
-from plasma_assist.ports import GlanceError
+from plasma_assist.ports import GlanceError, Hold, Unavailable
 from plasma_assist.service import Service
 
 
@@ -254,6 +254,102 @@ class FakeMediaPlayers:
     async def recover(self) -> None:
         self.log.append("recover")
         self.order.append("recover players")
+
+
+class FakeSound:
+    """The bridge's interruptions. `present` False: no bridge. `gate`, when set, holds `take` until it
+    opens (a bridge that waits for a player to close the sound output). `output` None: refused.
+    `unanswered`: `take` gives up, and `answer` is the bridge's late answer. `end_gate` holds the
+    answer to `release`. `unanswered_ids`: those of a `take` that was cut off or `unanswered`,
+    until its answer or `reconcile` comes. `held` has the ids given out and not released, which
+    `reconcile` never ends; `released` every id that was ended, by `release` or `reconcile`, and
+    `releases` the id of every call of `release`, whether or not it ended anything."""
+
+    def __init__(self, order: list[str]) -> None:
+        self.order = order
+        self.present = True
+        self.watched = 0
+        self.gate: asyncio.Event | None = None
+        self.end_gate: asyncio.Event | None = None
+        self.output: str | None = "free"
+        self.failure: Exception | None = None
+        self.unanswered = False
+        self.unanswered_ids: set[str] = set()
+        self.list_fails = False  # `reconcile` learns nothing, and is still to be done
+        self.answer: Any = None
+        self.reasons: list[str] = []
+        self.active: list[str] = []
+        self.held: set[str] = set()
+        self.released: list[str] = []
+        self.releases: list[str] = []
+        self.reconciled: list[set[str]] = []
+
+    @property
+    def unclear(self) -> bool:
+        return bool(self.unanswered_ids)
+
+    async def watch(self, changed=None) -> None:
+        self.watched += 1
+        self.changed = changed
+
+    def restart(self) -> None:
+        """Another bridge has the name now, and knows of nothing."""
+        self.active.clear()
+        self.held.clear()
+        self.changed()
+
+    async def take(self, reason: str, late=None, wanted=lambda: True) -> Hold | None:
+        self.wanted = wanted
+        self.reasons.append(reason)
+        self.order.append("take")
+        if self.failure is not None:
+            raise self.failure
+        hold = Hold(f"i{len(self.reasons)}", options=True, output=self.output or "", players=())
+        if self.output is not None:
+            self.active.append(hold.interruption_id)
+        self.unanswered_ids.add(hold.interruption_id)
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.unanswered:
+
+            def answer() -> None:
+                self.unanswered_ids.discard(hold.interruption_id)
+                self.held.add(hold.interruption_id)
+                late(hold)
+
+            self.answer = answer
+            return None
+        self.unanswered_ids.discard(hold.interruption_id)
+        if self.output is None:
+            return None
+        self.held.add(hold.interruption_id)
+        return hold
+
+    async def release(self, hold: Hold) -> None:
+        self.order.append("release")
+        self.releases.append(hold.interruption_id)
+        self.held.discard(hold.interruption_id)
+        if hold.interruption_id in self.active:
+            self.active.remove(hold.interruption_id)
+            self.released.append(hold.interruption_id)
+            if self.end_gate is not None:
+                await self.end_gate.wait()
+
+    async def reconcile(self, held: set[str]) -> None:
+        self.reconciled.append(set(held))
+        if self.list_fails:
+            self.unanswered_ids.add("List")
+            return
+        for interruption_id in [i for i in self.active if i not in held | self.held]:
+            self.active.remove(interruption_id)
+            self.released.append(interruption_id)
+        self.unanswered_ids.clear()
+
+    def ended(self, *again: str) -> list[str]:
+        """The ids that were ended, in order. None may have been released twice, but for `again`."""
+        twice = [i for n, i in enumerate(self.releases) if i in self.releases[:n]]
+        assert twice == list(again), f"released again: {twice}"
+        return self.released
 
 
 class FakeLock:
@@ -556,7 +652,7 @@ class World:
     started: ClassVar[list["World"]] = []
 
     def __init__(
-        self, settings: Settings | None = None, *, detector=True, partials=False, microphone=True
+        self, settings: Settings | None = None, *, detector=True, partials=False, microphone=True, sound=False
     ) -> None:
         self.clock = FakeClock()
         self.store = MemoryStore(settings)
@@ -567,6 +663,8 @@ class World:
         self.player = FakePlayer(self.order)
         self.ducker = FakeDucker(self.order)
         self.media = FakeMediaPlayers(self.order)
+        # `sound`: with the bridge's interruptions; else the service is given none.
+        self.sound = FakeSound(self.order)
         self.lock = FakeLock()
         self.overlay = FakeOverlay()
         self.window = FakeWindow()
@@ -575,6 +673,8 @@ class World:
         self.cards = FakeCards()
         self.publisher = RecordingPublisher(clock=self.clock)
         self.detector = FakeDetector() if detector else None
+        self.detector_fails = "not_installed"
+        self.partials_fail: str | None = None
         self.partials = FakePartials() if partials else None
         self.microphone = microphone
         self.presence_checks = 0
@@ -593,6 +693,7 @@ class World:
             player=self.player,
             ducker=self.ducker,
             media=self.media,
+            sound=self.sound if sound else None,
             lock=self.lock,
             overlay=self.overlay,
             publisher=self.publisher,
@@ -600,14 +701,24 @@ class World:
             updates=self.updates,
             glance=FakeGlanceAdapter(self.glance),
             cards=self.cards,
-            wake_word=lambda model: self.detector,
-            partials=lambda: self.partials,
+            wake_word=self.make_wake_word,
+            partials=self.make_partials,
             microphone_present=present,
             version="0.1.0",
             clock=self.clock,
             sleep=self.clock.sleep,
             executor=immediate,
         )
+
+    def make_wake_word(self, model: str) -> FakeDetector:
+        if self.detector is None:
+            raise Unavailable(self.detector_fails)
+        return self.detector
+
+    def make_partials(self) -> FakePartials | None:
+        if self.partials_fail is not None:
+            raise Unavailable(self.partials_fail)
+        return self.partials
 
     async def start(self) -> None:
         World.started.append(self)

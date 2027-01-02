@@ -7,8 +7,8 @@ import json
 import uuid
 import wave
 
-from dbus_next import Message
-from dbus_next.aio import MessageBus
+from dbus_fast import Message
+from dbus_fast.aio import MessageBus
 
 from tests.integration.conftest import AUDIO
 

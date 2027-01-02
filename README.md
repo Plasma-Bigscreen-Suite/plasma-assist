@@ -31,6 +31,16 @@ links. Needs Python 3.12 or newer, PipeWire and, for the overlay, Qt 6 with Laye
 Plasma 6). When the overlay cannot run on the television and cannot be built there, the
 installer says so and the assistant works by voice without visuals.
 
+Each release brings a Python environment of its own with the exact libraries it was tested with, on
+Python 3.12 and 3.15, checked by hash and never compiled on the television.
+The installer switches to a release only if this Python loads it. Where the library of the wake word
+or of live captions has no build (there is none for musl) or does not load, it says so and the rest
+works; `plasma-assist state` shows the feature as off, with the reason in `unavailable`. When the library
+of one you use could not be fetched, nothing is switched and the next update tries again. Running the
+line above again fetches what is missing. On a system without a build of the libraries (they exist for
+64-bit Intel, AMD, ARM and RISC-V) the installed release stays, and the updater says so. After a system update that replaces Python, run the line above again: it makes
+the environment anew and keeps your settings.
+
 Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again with
 `sh ~/.local/share/plasma-assist/current/share/plasma-assist/packaging/uninstall.sh`; your
 settings and credentials in `~/.config/plasma-assist` are kept. If stopping an installed service
@@ -40,7 +50,17 @@ the user-service error and run the same uninstall command again.
 **Updates.** The updater looks for a newer release, downloads it, checks it against the release's
 checksums and stages it beside the running one. It switches to it only while the assistant is
 idle, then checks that the new version answers; when it does not, it switches back and never tries
-that version again. It never installs an older version. It runs:
+that version again. It never installs an older version. The release before stays in `releases/`; to
+go back to it by hand and keep the newer one from being installed again (here from 2.0.1 to 2.0.0):
+
+```sh
+cd ~/.local/share/plasma-assist
+mkdir -p state && echo v2.0.1 >> state/bad-versions
+sh releases/2.0.0/share/plasma-assist/packaging/activate.sh "$PWD/releases/2.0.0"
+systemctl --user restart plasma-assist.service
+```
+
+The updater runs:
 
 - every night between 04:40 and 05:10 (a night missed while the television was off or asleep is
   made up when it is next on);
@@ -89,23 +109,32 @@ in [privacy.md](docs/privacy.md).
 **What is playing** pauses while the assistant listens and answers (`pause_playback`, on by
 default): every media player that takes part in MPRIS on the session bus (Couchside's Sendspin
 player, Stremio, a video in Chromium, mpv) and is playing is paused when a turn starts, and played
-again once the answer has been spoken. A player you start again or close meanwhile is left as you
-left it (one you stop is played again: some players, Sendspin among them, report a pause as
-stopped). A question asked back keeps them paused, and other sound turned down, while
-"Tap to answer · Back to dismiss" shows and while you answer: they come back once, when the
-exchange is over (answered without a further question, cancelled, dismissed, or the prompt's time
-ran out). Sound that does not come from such a player is turned down instead (`ducking`, to
-`ducking_level`), and the assistant's own voice never is. PipeWire (WirePlumber) remembers a
-program's volume for its next stream, so a turned-down volume must not outlive its turn: a paused
-player's stream is not turned down, every stream of a turned-down program that still has the
-lowered volume is put back (also one it opened during the turn), and a program that closed its
-turned-down stream meanwhile gets its volume back on the next one it opens, however much later
-(the assistant looks for it every few seconds, for up to 30 days). What was turned down is written
-to `~/.local/state/plasma-assist/ducked.json` before it is, so a crash, a stop or a restart of the
-computer mid-turn is no reason to stay turned down either: the next start of the assistant puts the
-volumes back (and plays the paused players again). A volume someone changed meanwhile is left as
-it is. The journal has one line when other sound is turned down and one when it is put back, with
-the programs' names only.
+again once the answer has been spoken. A player you start again, stop, close or give another track
+meanwhile is left as you left it (some players, Sendspin among them, report a pause as stopped: one
+that said so when it was paused is played again). With
+[bigscreen-bridge](https://github.com/Plasma-Bigscreen-Suite/bigscreen-bridge) on the session bus
+the assistant asks it first: the bridge pauses the players it knows, has those that can (Stremio)
+close the sound output, which a paused film otherwise may keep, and plays them again when the
+exchange is over; the assistant pauses only the players that still play then. The answer is spoken
+once the bridge has answered, or after 4.5 seconds without it, and is shown either way; the
+microphone never waits. `sound` in `get_state` says what came of it while the output is held:
+`free`, `busy` (a player did not close it) or `unknown`, else `null`. With `pause_playback` off the
+bridge is not asked, so the voice may not be heard over a film that sends its sound to the receiver
+untouched (passthrough, such as Dolby Atmos). A question asked back keeps them paused, and other
+sound turned down, while "Tap to answer · Back to dismiss" shows and while you answer: they come
+back once, when the exchange is over (answered without a further question, cancelled, dismissed, or
+the prompt's time ran out). Sound that does not come from such a player is turned down instead
+(`ducking`, to `ducking_level`), and the assistant's own voice never is. PipeWire (WirePlumber)
+remembers a program's volume for its next stream, so a turned-down volume must not outlive its turn:
+the stream of a player the assistant paused itself is not turned down, every stream of a turned-down
+program that still has the lowered volume is put back (also one it opened during the turn), and a
+program that closed its turned-down stream meanwhile gets its volume back on the next one it opens,
+however much later (the assistant looks for it every few seconds, for up to 30 days). What was
+turned down is written to `~/.local/state/plasma-assist/ducked.json` before it is, so a crash, a
+stop or a restart of the computer mid-turn is no reason to stay turned down either: the next start
+of the assistant puts the volumes back (and plays the paused players again). A volume someone
+changed meanwhile is left as it is. The journal has one line when other sound is turned down and one
+when it is put back, with the programs' names only.
 
 **Live captions** (optional, English only): `plasma-assist setup --captions` installs a small
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
@@ -122,8 +151,10 @@ told that the assistant is busy. See
 What plays is not paused for a phone's turn, so "pause" and "next" find it playing, and a film you
 pause that way stays paused. It is turned down instead (`ducking`): while the phone listens and until
 the answer has been spoken, or for a typed request only while the answer is spoken. With `ducking` off
-it is paused for the spoken answer alone (`pause_playback`). Players still paused for a turn at the
-television whose answer is on screen play again when a phone takes over.
+it is paused for the spoken answer alone (`pause_playback`), and then the bridge is asked for the sound
+output as above. Otherwise it is not, so over a film that sends its sound to the receiver untouched
+the spoken answer to a phone may not be heard; it is shown on the television and on the phone. Players
+still paused for a turn at the television whose answer is on screen play again when a phone takes over.
 
 ### A Bigscreen Remote button
 
@@ -326,7 +357,7 @@ microphone, speakers or display):
   event, against a fake Home Assistant written from Home Assistant's source
   (`tests/fake_ha.py`), with stand-ins for the PipeWire tools that play WAV fixtures.
 - Whole turns with the real service and command line as programs (`tests/integration`), with
-  stand-in MPRIS media players on the private session bus.
+  stand-in MPRIS media players and a fake bridge on the private session bus.
 - The suite's contract checks (`bigscreen-contract check assist`), against the real service.
 - The local wake word detector on recorded fixtures, and live captions with the real model once
   on the television.
@@ -368,6 +399,8 @@ Not yet checked on the television itself:
   with the real remote and its USB microphone (that a reopened microphone hears sound again).
 - Ducking of a playing video, and pausing and playing again the real players (Sendspin,
   Stremio, Chromium, mpv) through MPRIS.
+- That the voice is heard over HDMI after the real bridge had Stremio close the sound output of a
+  film with Dolby Atmos.
 - The installer, the nightly update and a rollback, run for real.
 
 ### Shared Qt settings controls

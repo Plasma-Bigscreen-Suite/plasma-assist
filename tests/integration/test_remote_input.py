@@ -10,7 +10,7 @@ import socket
 from pathlib import Path
 
 import pytest
-from dbus_next.aio import MessageBus
+from dbus_fast.aio import MessageBus
 
 from plasma_assist.adapters.homeassistant import Client
 from plasma_assist.adapters.input_stream import StreamInput

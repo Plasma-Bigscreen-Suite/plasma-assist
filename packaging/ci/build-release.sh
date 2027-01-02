@@ -9,8 +9,9 @@
 #   get.sh, SHA256SUMS
 #
 # Needs git, python3 with venv, cmake (CMAKE_GENERATOR picks the generator), Qt 6 and
-# LayerShellQt (packaging/ci/setup.sh installs them in CI). IMAGE_DIGEST, when set, is written into BUILD-INFO. Writes nothing outside OUT and
-# a temporary folder.
+# LayerShellQt (packaging/ci/setup-release.sh installs them in CI). IMAGE_DIGEST and
+# LAYER_SHELL_QT_VERSION, when set, are written into BUILD-INFO. Writes nothing outside OUT and a
+# temporary folder.
 set -eu
 
 [ $# -eq 2 ] || { echo "Usage: build-release.sh VERSION OUT" >&2; exit 2; }
@@ -47,7 +48,7 @@ QT_QPA_PLATFORM=offscreen "$work/pkg/bin/plasma-assist-overlay" --self-test
 reported=$("$work/pkg/bin/plasma-assist-overlay" --version)
 [ "$reported" = "$version" ] || { echo "The overlay reports $reported, not $version" >&2; exit 1; }
 
-layershell=$(dpkg-query -W -f '${Version}' liblayershellqtinterface-dev 2>/dev/null || echo unknown)
+layershell=${LAYER_SHELL_QT_VERSION:-$(dpkg-query -W -f '${Version}' liblayershellqtinterface-dev 2>/dev/null || echo unknown)}
 {
     echo "version $version"
     echo "qt $(qtpaths6 --qt-version 2>/dev/null || echo unknown)"

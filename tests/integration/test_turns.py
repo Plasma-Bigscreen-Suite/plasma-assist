@@ -5,10 +5,11 @@ import itertools
 import json
 import struct
 import sys
+import time
 import wave
 
 import pytest
-from dbus_next.aio import MessageBus
+from dbus_fast.aio import MessageBus
 
 from tests.fake_ha import TTS_BODY
 from tests.integration.conftest import AUDIO, TOKEN, alive
@@ -96,6 +97,89 @@ async def test_players_pause_for_the_turn_and_play_again_after_the_spoken_answer
     finally:
         film_bus.disconnect()
         idle_bus.disconnect()
+
+
+async def test_the_answer_waits_for_the_bridge_to_free_the_sound_output(harness):
+    """A film the bridge pauses and plays again, and a player it does not know."""
+    from tests.fake_bridge import FakeBridge, Interruptions
+    from tests.fake_mpris import serve
+
+    url = await harness.home_assistant(vad_bytes=32000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    harness.env["STUB_PLAY_SECONDS"] = "0.5"
+    interruptions = Interruptions()
+    interruptions.active["left"] = ("assist", "assist_speech")  # by a run that crashed
+    gate = interruptions.hold_begin = asyncio.Event()
+    bridge = await FakeBridge(interruptions=interruptions).start()
+    film_bus, film = await serve("io.github.shreyasajj.StremioTV", status="Paused")
+    other_bus, other = await serve("mpv")
+    try:
+        await harness.start()
+        assert interruptions.ended == ["left"]
+        assert (await harness.state())["sound"] is None
+        await harness.command("activate")
+        # The question is heard and answered meanwhile: only the voice waits.
+        await harness.until(lambda state: state["state"] in ("responding", "executing"), what="the answer")
+        assert other.called == harness.stubs("pw-play") == []
+        gate.set()
+        opened = time.time()
+        state = await harness.until(lambda state: state["sound"] is not None, what="the sound output")
+        assert state["sound"] == "free" and state["features"] == ["sound_takeover"]
+        await harness.until(lambda state: state["state"] == "idle" and state["sound"] is None, what="idle")
+        (play,) = harness.stubs("pw-play")
+        assert play["at"] >= opened
+        assert other.called == ["Pause", "Play"] and film.called == []
+        assert [begun[:2] for begun in interruptions.begun] == [("assist", "assist_speech")]
+        assert interruptions.ended == ["left", "i1"]
+        assert interruptions.ended_at[-1] >= play["at"] + 0.5
+        assert await harness.stop() == 0
+        assert interruptions.ended == ["left", "i1"]
+    finally:
+        for bus in (film_bus, other_bus):
+            bus.disconnect()
+        bridge.stop()
+
+
+async def test_cancel_during_an_unanswered_begin_is_carried_out(harness):
+    """The bridge still waits for a player to close the sound output: the person need not."""
+    from tests.fake_bridge import FakeBridge, Interruptions
+
+    url = await harness.home_assistant(vad_bytes=32000)
+    harness.credentials(url)
+    harness.env["STUB_AUDIO"] = str(AUDIO / "command.wav")
+    interruptions = Interruptions()
+    gate = interruptions.hold_begin = asyncio.Event()
+    bridge = await FakeBridge(interruptions=interruptions).start()
+    try:
+        await harness.start()
+        assert (await harness.command("activate"))[0] == 0
+        for _ in range(50):
+            if interruptions.begun:
+                break
+            await asyncio.sleep(0.05)
+        assert set(interruptions.active) == {"i1"}
+        # An answer is ready, and only its voice waits for the bridge.
+        await harness.until(lambda state: state["state"] in ("responding", "executing"), what="the answer")
+        asked = time.monotonic()
+        code, _, err = await harness.command("cancel")
+        assert (code, err) == (0, "")
+        assert time.monotonic() - asked < 3  # most of it the command's own start
+        assert (await harness.state())["state"] == "idle"
+        assert interruptions.ended == []
+        gate.set()
+        for _ in range(50):
+            if interruptions.ended:
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(1)
+        assert interruptions.ended == ["i1"] and interruptions.active == {}
+        assert harness.stubs("pw-play") == []
+        assert (await harness.state())["sound"] is None
+        assert await harness.stop() == 0
+        assert interruptions.ended == ["i1"]
+    finally:
+        bridge.stop()
 
 
 async def test_wake_word_turn_with_pre_roll(harness):

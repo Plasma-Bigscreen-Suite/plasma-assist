@@ -4,8 +4,8 @@ process): start one update run, and turn automatic updates on or off (the timer 
 from pathlib import Path
 from typing import Any
 
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
 
 from .. import update
 

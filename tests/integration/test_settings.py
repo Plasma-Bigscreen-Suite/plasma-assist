@@ -4,7 +4,7 @@ Home Assistant, with the stub window, overlay and audio tools (see conftest.py).
 
 import json
 
-from dbus_next.aio import MessageBus
+from dbus_fast.aio import MessageBus
 
 from tests.integration.conftest import TOKEN, alive
 

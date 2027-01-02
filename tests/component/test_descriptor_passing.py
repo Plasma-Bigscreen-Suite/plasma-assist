@@ -1,6 +1,6 @@
 """A socket handed over in a D-Bus call: what Couchloom Cast's `Open` stands on.
 
-Checked twice with dbus-next on both sides: straight over the bus, and through xdg-dbus-proxy started
+Checked twice with dbus-fast on both sides: straight over the bus, and through xdg-dbus-proxy started
 with the filter Flatpak gives it for `--talk-name=org.bigscreen.Assist`, which is how a call from the
 Couchloom Cast sandbox travels. The second needs the program (Linux only); CI has it."""
 
@@ -10,14 +10,14 @@ import shutil
 import socket
 
 import pytest
-from dbus_next import Message, MessageType
-from dbus_next.aio import MessageBus
-from dbus_next.service import ServiceInterface, method
+from dbus_fast import Message, MessageType
+from dbus_fast.aio import MessageBus
+from dbus_fast.service import ServiceInterface, method
 
 NAME = "org.bigscreen.Assist"
 PATH = "/org/bigscreen/Assist"
 PROXY = shutil.which("xdg-dbus-proxy")
-# D-Bus signatures: dbus-next reads them from the annotations.
+# D-Bus signatures: dbus-fast reads them from the annotations.
 TEXT, STREAM = "s", "h"
 
 

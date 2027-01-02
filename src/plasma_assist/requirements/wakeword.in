@@ -1,0 +1,2 @@
+# pyproject.toml's extra `wakeword`.
+pymicro-wakeword>=2.5,<3

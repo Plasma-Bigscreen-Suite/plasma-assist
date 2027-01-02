@@ -7,7 +7,7 @@ import os
 import socket
 
 import pytest
-from dbus_next.aio import MessageBus
+from dbus_fast.aio import MessageBus
 
 from plasma_assist.adapters import input_stream
 from plasma_assist.adapters.dbus_api import (

@@ -606,3 +606,78 @@ async def test_the_session_has_nothing_to_hand_over_when_idle():
     assert w.service.session.hand_over(0) == []
     assert w.service.session.showing is False
     assert w.service.session.progress is None
+
+
+# With the bridge, which gives the sound output to a turn at the television.
+
+
+async def spoken(w: World, stream: FakeStream) -> None:
+    """The run of a phone's turn up to its answer, which is being spoken."""
+    w.ha.runs[-1].emit("run-start", STARTED)
+    w.ha.runs[-1].emit("stt-end", {"stt_output": {"text": "turn it off"}})
+    w.ha.runs[-1].emit("intent-end", done())
+    w.ha.runs[-1].emit("tts-end", {"tts_output": {"url": "/api/tts_proxy/a.mp3"}})
+    w.ha.runs[-1].emit("run-end")
+    await settle()
+    assert stream.last["type"] == "result"
+
+
+async def test_a_phones_turn_does_not_ask_the_bridge_to_pause_what_plays():
+    w = await world(sound=True)
+    _, stream = await hand_over(w)
+    await spoken(w, stream)
+    w.player.finish()
+    await w.clock.advance(20)
+    assert w.state == "idle"
+    assert w.sound.reasons == []
+    assert w.order[2:] == ["duck", "speech", "speech done", "unduck"]
+
+
+async def test_without_ducking_the_answer_waits_for_the_sound_output_and_gives_it_back():
+    w = await world(Settings(ducking=False), sound=True)
+    _, stream = await hand_over(w)
+    assert w.sound.reasons == []  # not while the phone listens
+    await spoken(w, stream)
+    assert w.order[2:] == ["take", "pause", "speech"]
+    w.player.finish()
+    await w.clock.advance(20)
+    assert w.order[2:] == ["take", "pause", "speech", "speech done", "resume", "release"]
+    assert w.sound.active == []
+
+
+async def test_a_phone_gives_back_the_sound_output_of_the_answer_it_replaces():
+    w = await world(sound=True)
+    await w.execute("activate")
+    run = w.ha.runs[0]
+    run.emit("run-start", STARTED)
+    run.emit("stt-end", {"stt_output": {"text": "hello"}})
+    run.emit("intent-end", done())
+    run.emit("run-end")
+    await settle()
+    assert w.sound.active == ["i1"]
+    reply, _ = await hand_over(w)
+    assert reply["ok"]
+    assert w.sound.active == [] and w.sound.released == ["i1"]
+    assert w.order[2:] == ["take", "pause", "duck", "unduck", "resume", "release", "duck"]
+    # The button takes over: the television's turn holds the sound output again, once.
+    await w.execute("toggle")
+    await settle()
+    assert w.sound.active == ["i2"]
+    await w.execute("cancel")
+    await settle()
+    assert w.sound.active == []
+
+
+async def test_speech_that_fails_after_the_answer_leaves_the_phone_its_result():
+    w = await world()
+    _, stream = await hand_over(w)
+    run = w.ha.runs[0]
+    run.emit("run-start", STARTED)
+    run.emit("stt-end", {"stt_output": {"text": "turn it off"}})
+    run.emit("intent-end", done())
+    run.emit("error", {"code": "tts-failed", "message": "private words"})
+    await settle()
+    assert stream.last["type"] == "result"
+    assert w.state == "executing" and not busy(w)
+    await w.clock.advance(20)
+    assert w.state == "idle" and w.order[2:] == ["duck", "unduck"]

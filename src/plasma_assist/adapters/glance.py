@@ -13,8 +13,8 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from dbus_next import Message, MessageType
-from dbus_next.aio import MessageBus
+from dbus_fast import Message, MessageType
+from dbus_fast.aio import MessageBus
 
 from ..ports import GlanceError
 
@@ -55,7 +55,7 @@ class GlanceClient:
             reply = await asyncio.wait_for(self.bus.call(message), seconds)
         except TimeoutError:
             raise GlanceError("timeout", f"{command} was not answered") from None
-        except Exception as error:  # a closed or broken connection: dbus-next raises several kinds
+        except Exception as error:  # a closed or broken connection: dbus-fast raises several kinds
             raise GlanceError("unavailable", type(error).__name__) from None
         assert reply is not None  # a method call expects a reply
         if reply.message_type == MessageType.ERROR:

@@ -30,7 +30,7 @@ log = logging.getLogger("plasma_assist")
 
 OK, REFUSED, USAGE, UNREACHABLE = 0, 1, 2, 3
 CONFIG_ERROR = 78  # EX_CONFIG
-CAPTIONS_REQUIREMENT = "sherpa-onnx>=2.0,<3"
+CAPTIONS_LOCK = Path(__file__).parent / "requirements" / "partials.txt"
 
 
 def parser() -> argparse.ArgumentParser:
@@ -197,8 +197,10 @@ def install_captions() -> int:
     """The `partials` extra in this program's own environment, and the model it needs."""
     files.ExtrasFile().add("partials")
     installed = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", CAPTIONS_REQUIREMENT], check=False
-    )
+        [sys.executable, "-m", "pip", "install", "--quiet",
+         "--require-hashes", "--only-binary", ":all:", "-r", str(CAPTIONS_LOCK)],
+        check=False,
+    )  # fmt: skip
     if installed.returncode != 0:
         print("plasma-assist: the caption engine could not be installed", file=sys.stderr)
         return REFUSED
@@ -243,7 +245,7 @@ def settings_program() -> str:
 async def run_service() -> int:
     from functools import partial
 
-    from dbus_next.aio import MessageBus
+    from dbus_fast.aio import MessageBus
 
     from .adapters import bridge, pipewire
     from .adapters.cards import HomeAssistantCards
@@ -260,6 +262,7 @@ async def run_service() -> int:
     from .adapters.glance import GlanceClient
     from .adapters.homeassistant import Client
     from .adapters.input_stream import open_stream
+    from .adapters.interruptions import Interruptions
     from .adapters.lock import ScreenSaverLock
     from .adapters.logind import watch_wake
     from .adapters.mpris import MediaPlayers
@@ -308,6 +311,7 @@ async def run_service() -> int:
         player=pipewire.Player(),
         ducker=pipewire.Ducker(),
         media=MediaPlayers(bus),
+        sound=Interruptions(bus),
         lock=ScreenSaverLock(bus),
         overlay=OverlayProcess(overlay_program()),
         publisher=assist,

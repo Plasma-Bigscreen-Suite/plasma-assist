@@ -17,6 +17,7 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 import shutil
 import tarfile
 import tempfile
@@ -33,10 +34,23 @@ DOWNLOAD = f"https://github.com/{REPOSITORY}/releases/download"
 UNIT = "plasma-assist.service"
 POLL = 5.0
 STATUS = Path("state") / "update.json"
+# install.sh's exit status when the release's libraries have no build for this computer. It has also
+# written "vX.Y.Z no-build" into state/bad-versions, so the release is not downloaded every night.
+NO_BUILD = 3
 
 
 class UpdateError(Exception):
     """The update did not happen; the message says why and what is running."""
+
+
+def no_build(version: str, installed: str) -> str:
+    """What is wrong, and what to do about it."""
+    computer = f"{platform.machine()} {platform.architecture()[0]}, Python {platform.python_version()}"
+    return (
+        f"Plasma Assist {version} has no build for this computer ({computer}); staying on {installed}. "
+        "It needs a 64-bit Intel or AMD, ARM or RISC-V system and Python 3.12 to 3.15. "
+        "A later release that has a build is installed by itself."
+    )
 
 
 def assets(version: str) -> tuple[str, str, str]:
@@ -136,7 +150,8 @@ def _run(
     staged: list[str],
 ) -> str:
     bad = data / "state" / "bad-versions"
-    known_bad = bad.read_text().split() if bad.exists() else []
+    marks = bad.read_text() if bad.exists() else ""
+    known_bad = marks.split()
     try:
         page = latest()
     except OSError as error:
@@ -161,6 +176,9 @@ def _run(
     if not newer(version, installed):
         say(f"Plasma Assist {installed} is the latest release.")
         return "current"
+    if f"{tag} no-build" in marks.splitlines():
+        say(no_build(version, installed))
+        return "skipped-bad"
     if tag in known_bad:
         say(f"Plasma Assist {tag} failed here before; staying on {installed}.")
         return "skipped-bad"
@@ -169,7 +187,7 @@ def _run(
     if release.is_dir():
         say(f"Plasma Assist {version} is already staged.")
     else:
-        stage(tag, version, fetch=fetch, runner=runner, data=data, say=say)
+        stage(tag, version, fetch=fetch, runner=runner, data=data, say=say, installed=installed)
     staged.append(version)
 
     def answer(request: dict[str, Any]) -> dict[str, Any] | None:
@@ -235,6 +253,7 @@ def stage(
     runner: Callable[..., CompletedProcess],
     data: Path,
     say: Callable[[str], None],
+    installed: str,
 ) -> None:
     """Download and check the release, and let its installer prepare it under releases/."""
     data.mkdir(parents=True, exist_ok=True)
@@ -255,9 +274,12 @@ def stage(
         if not installer.is_file():
             raise UpdateError(f"{source} has no packaging/install.sh")
         command = ["sh", str(installer), "--wheel", str(work / wheel), "--overlay", str(work / overlay)]
-        if runner([*command, "--stage-only"]).returncode != 0:
+        code = runner([*command, "--stage-only"]).returncode
+        if code != 0:
             shutil.rmtree(data / "releases" / f"{version}.new", ignore_errors=True)
             shutil.rmtree(data / "releases" / version, ignore_errors=True)
+            if code == NO_BUILD:
+                raise UpdateError(no_build(version, installed))
             raise UpdateError(f"the installer of {version} failed; nothing was switched")
     finally:
         shutil.rmtree(work, ignore_errors=True)

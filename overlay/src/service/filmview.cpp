@@ -154,12 +154,15 @@ void FilmView::draw()
         const QRectF units = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
         // A pixel more, for its soft edge; so there is one even when the panel is just outside.
         const QRect panel = QRectF(units.topLeft() * m_film.scale, units.size() * m_film.scale).toAlignedRect().adjusted(-1, -1, 1, 1).intersected(whole);
-        show(Panel, panel, m_main.read(panel));
+        QImage picture;
+        m_main.read(panel, &picture);
+        show(Panel, panel, picture);
         // The shader's band is never thinner than a unit.
         const int thickness = int(std::ceil(std::max(m_appearance.glowThickness(), 1.0) * m_film.scale));
         const QList<QRect> strips = edgeStrips(whole.size(), thickness);
         for (qsizetype i = 0; i < strips.size(); ++i) {
-            QImage strip = m_main.read(strips.at(i));
+            QImage strip;
+            m_main.read(strips.at(i), &strip);
             // What the panel covers (as it slides in) is in its image already.
             QPainter painter(&strip);
             painter.setCompositionMode(QPainter::CompositionMode_Clear);
@@ -172,7 +175,9 @@ void FilmView::draw()
         m_dot.render();
         const int margin = qRound(m_appearance.margin() * m_film.scale);
         const QRect dot(QPoint(whole.width() - margin - m_dotSize.width(), whole.height() - margin - m_dotSize.height()), m_dotSize);
-        show(Dot, dot, m_dot.read(QRect(QPoint(0, 0), m_dotSize)));
+        QImage picture;
+        m_dot.read(QRect(QPoint(0, 0), m_dotSize), &picture);
+        show(Dot, dot, picture);
     }
 }
 

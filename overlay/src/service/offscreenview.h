@@ -32,7 +32,7 @@ public:
     // Draw the view as it is now.
     void render();
     // A part of what was drawn last: R G B A bytes, premultiplied, rows without padding.
-    QImage read(const QRect &pixels);
+    void read(const QRect &pixels, QImage *into);
 
 Q_SIGNALS:
     // What was drawn last is out of date.

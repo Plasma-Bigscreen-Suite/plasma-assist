@@ -1,5 +1,6 @@
 # An outage drill, once a month and on demand: the jobs every pull request waits for (ci.yml), with
-# KDE neon's servers out of reach. It fails when something they need comes from there again.
+# KDE neon's servers out of reach: for the jobs themselves, and for every `docker build` and
+# `docker run` they start on the runner. It fails when something they need comes from there again.
 # (neon-live.yml is the other side: the tests on neon's packages.) Reports only.
 #
 # The jobs are ci.yml's (tests/unit/test_outage_drill.py keeps them the same; ci.yml explains
@@ -23,7 +24,7 @@ jobs:
   ci:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/python.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    uses: shreyasajj/ci/.github/workflows/python.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
     with:
       blackhole-hosts: &neon |
         archive.neon.kde.org
@@ -57,7 +58,7 @@ jobs:
   py315:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/python.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    uses: shreyasajj/ci/.github/workflows/python.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
     with:
       blackhole-hosts: *neon
       name: py315
@@ -78,7 +79,7 @@ jobs:
   overlay:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/cpp.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
     with:
       blackhole-hosts: *neon
       name: overlay
@@ -149,7 +150,7 @@ jobs:
   contract:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/cpp.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
     with:
       blackhole-hosts: *neon
       name: contract
@@ -184,7 +185,7 @@ jobs:
       IMAGE_DIGEST: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
     steps:
       - name: Blackhole hosts
-        uses: shreyasajj/ci/actions/blackhole-hosts@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+        uses: shreyasajj/ci/actions/blackhole-hosts@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
         with:
           hosts: *neon
       - name: Install git
@@ -199,7 +200,7 @@ jobs:
           CMAKE_GENERATOR: Ninja
         run: sh packaging/ci/build-release.sh 0.0.0 out
       - name: Check what the programs need
-        uses: shreyasajj/ci/actions/elf-floor@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+        uses: shreyasajj/ci/actions/elf-floor@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
         with:
           paths: out/*-x86_64.tar.gz
           glibc: "2.39"
@@ -256,7 +257,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: shreyasajj/ci/.github/workflows/report.yml@b8ab506b5bbf7d394793f23da7039e829a164bbc # v1.11.2
+    uses: shreyasajj/ci/.github/workflows/report.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
     with:
       strict-results: true
       needs: ${{ toJSON(needs) }}

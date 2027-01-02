@@ -29,6 +29,7 @@ class AssistModel : public QObject
     Q_PROPERTY(QString expanded READ expanded NOTIFY expandedChanged)
     Q_PROPERTY(bool expandable READ expandable NOTIFY expandableChanged)
     Q_PROPERTY(QString expandHint READ expandHint NOTIFY expandableChanged)
+    Q_PROPERTY(QString from READ from NOTIFY fromChanged)
 
 public:
     explicit AssistModel(QObject *parent = nullptr);
@@ -70,6 +71,9 @@ public:
     bool expandable() const { return m_expandable; }
     // Says that the answer has more to show, while it has.
     QString expandHint() const;
+    // Which phone the turn on screen came from; "" for a turn started at the television. It stays
+    // while the panel leaves, like the question and the answer.
+    QString from() const { return m_from; }
 
 public Q_SLOTS:
     void setState(const QString &state);
@@ -85,6 +89,8 @@ public Q_SLOTS:
     void setPresented(bool presented);
     void setExpanded(const QString &experience);
     void setExpandable(bool expandable);
+    // The service's Origin: the name of the phone whose turn is on screen, or "".
+    void setOrigin(const QString &label);
 
 Q_SIGNALS:
     void stateChanged();
@@ -106,6 +112,7 @@ Q_SIGNALS:
     void presentedChanged();
     void expandedChanged();
     void expandableChanged();
+    void fromChanged();
 
 private:
     QString m_state = QStringLiteral("idle");
@@ -122,7 +129,10 @@ private:
     bool m_presented = false;
     QString m_expanded;
     bool m_expandable = false;
+    QString m_origin;
+    QString m_from;
 
+    void showOrigin();
     // Emits visibleChanged and dotVisibleChanged for whatever `change` does to them.
     template <typename Change> void changingVisibility(Change change);
 };

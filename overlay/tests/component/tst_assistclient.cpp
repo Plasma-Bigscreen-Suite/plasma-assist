@@ -18,6 +18,7 @@ class FakeAssist : public QObject
     Q_PROPERTY(QString State READ state)
     Q_PROPERTY(bool Streaming READ streaming)
     Q_PROPERTY(QString Mode READ mode)
+    Q_PROPERTY(QString Origin READ origin)
 
 public:
     QString m_state = QStringLiteral("listening");
@@ -28,6 +29,7 @@ public:
     QString state() const { return m_state; }
     bool streaming() const { return m_streaming; }
     QString mode() const { return QStringLiteral("hold"); }
+    QString origin() const { return QStringLiteral("Pixel 8"); }
 
 Q_SIGNALS:
     void Level(double value);
@@ -87,6 +89,25 @@ private Q_SLOTS:
         QVERIFY(model.streaming());
         QCOMPARE(model.mode(), QStringLiteral("hold"));
         QVERIFY(model.held());
+        QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
+    }
+
+    void aTurnAtTheTelevisionAfterAPhones()
+    {
+        appear();
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QTRY_COMPARE(model.from(), QStringLiteral("from Pixel 8"));
+        // The turn ends: the name leaves with the panel, not before it.
+        propertiesChanged({{QStringLiteral("State"), QStringLiteral("idle")}, {QStringLiteral("Origin"), QString()}});
+        QTRY_VERIFY(!model.visible());
+        QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
+        propertiesChanged({{QStringLiteral("State"), QStringLiteral("wake")}});
+        QTRY_VERIFY(model.visible());
+        QCOMPARE(model.from(), QString());
+        // One change names the next phone and shows its turn.
+        propertiesChanged({{QStringLiteral("State"), QStringLiteral("processing")}, {QStringLiteral("Origin"), QStringLiteral("Ana's phone")}});
+        QTRY_COMPARE(model.from(), QStringLiteral("from Ana's phone"));
     }
 
     void serviceAppearsAfterTheClientAndGoesAway()
@@ -155,7 +176,8 @@ private Q_SLOTS:
                            {QStringLiteral("AwaitingReply"), QStringLiteral("yes")},
                            {QStringLiteral("Presented"), QStringLiteral("yes")},
                            {QStringLiteral("Expanded"), true},
-                           {QStringLiteral("Expandable"), 1}});
+                           {QStringLiteral("Expandable"), 1},
+                           {QStringLiteral("Origin"), 5}});
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("error")}}, QStringLiteral("org.example.Other"));
         propertiesChanged({{QStringLiteral("State"), QStringLiteral("processing")}});
         QTRY_COMPARE(model.state(), QStringLiteral("processing"));
@@ -166,6 +188,7 @@ private Q_SLOTS:
         QVERIFY(!model.presented());
         QCOMPARE(model.expanded(), QString());
         QVERIFY(!model.expandable());
+        QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
     }
 
     void serviceThatLeavesBeforeAnswering()

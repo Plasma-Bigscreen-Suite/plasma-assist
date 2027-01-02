@@ -8,6 +8,7 @@ Text {
     required property var appearance
 
     text: captions.assist.transcript
+    textFormat: Text.PlainText
     color: "white"
     font.pixelSize: captions.appearance.questionPixelSize
     font.italic: !captions.assist.transcriptFinal

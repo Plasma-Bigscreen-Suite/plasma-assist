@@ -6,6 +6,7 @@
 
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusUnixFileDescriptor>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -17,6 +18,8 @@
 #include <QTest>
 
 #include <csignal>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace
 {
@@ -185,6 +188,68 @@ private Q_SLOTS:
         QVERIFY(execute(QStringLiteral("back"), 3).contains(QLatin1String(R"("action": "dismissed")")));
         QTRY_VERIFY_WITH_TIMEOUT(!model.visible(), 5000);
         QCOMPARE(model.state(), QStringLiteral("idle"));
+    }
+
+    void aTurnFromAPhoneSaysWhichPhone()
+    {
+        AssistModel model;
+        AssistClient client(QDBusConnection::sessionBus(), &model);
+        QTRY_VERIFY_WITH_TIMEOUT(model.connected(), 20000);
+        QCOMPARE(model.from(), QString());
+
+        // Couchloom Cast is another program on the bus: the service takes turns only from the owner of its name.
+        QDBusConnection cast = QDBusConnection::connectToBus(QDBusConnection::SessionBus, QStringLiteral("cast"));
+        QVERIFY(cast.registerService(QStringLiteral("org.bigscreen.Cast")));
+        const auto open = [&cast](const QByteArray &request, int *end) {
+            int ends[2];
+            if (::socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) {
+                return QStringLiteral("no socket");
+            }
+            *end = ends[0];
+            QDBusMessage call = QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),
+                                                               QStringLiteral("org.bigscreen.Assist.Input"), QStringLiteral("Open"));
+            call << QString::fromUtf8(request) << QVariant::fromValue(QDBusUnixFileDescriptor(ends[1]));
+            ::close(ends[1]); // the message has its own copy
+            const QDBusMessage reply = cast.call(call);
+            return reply.type() == QDBusMessage::ReplyMessage ? reply.arguments().value(0).toString() : reply.errorMessage();
+        };
+
+        // A typed request: nothing listens, and what was typed is the question.
+        int end = -1;
+        QString reply = open(R"({"id": "phone-1", "input": "text", "text": "turn on the lights", "destination": "tv", "label": "Pixel 8"})", &end);
+        QVERIFY2(reply.contains(QLatin1String("\"ok\": true")), qPrintable(reply));
+        QTRY_COMPARE_WITH_TIMEOUT(model.from(), QStringLiteral("from Pixel 8"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model.question(), QStringLiteral("turn on the lights"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model.response(), QStringLiteral("Turned on the lights"), 10000);
+        QCOMPARE(model.from(), QStringLiteral("from Pixel 8"));
+        QTRY_COMPARE_WITH_TIMEOUT(model.state(), QStringLiteral("idle"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!model.presented(), 5000);
+        ::close(end);
+
+        // A spoken one, taken away with Back on the television's remote.
+        reply = open(R"({"id": "phone-2", "input": "audio", "mode": "hold", "destination": "tv", "label": "Living room tablet"})", &end);
+        QVERIFY2(reply.contains(QLatin1String("\"ok\": true")), qPrintable(reply));
+        QTRY_COMPARE_WITH_TIMEOUT(model.state(), QStringLiteral("listening"), 10000);
+        QCOMPARE(model.from(), QStringLiteral("from Living room tablet"));
+        QCOMPARE(model.question(), QString());
+        QDBusMessage back = QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),
+                                                           QLatin1String(AssistClient::Interface), QStringLiteral("Execute"));
+        back << QStringLiteral(R"({"id": "phone-back", "command": "back"})");
+        QVERIFY(QDBusConnection::sessionBus().call(back).arguments().value(0).toString().contains(QLatin1String(R"("action": "dismissed")")));
+        QTRY_VERIFY_WITH_TIMEOUT(!model.visible(), 5000);
+        QCOMPARE(model.state(), QStringLiteral("idle"));
+        ::close(end);
+
+        // The next turn starts at the television: no phone is named.
+        QDBusMessage activate = QDBusMessage::createMethodCall(QLatin1String(AssistClient::Service), QLatin1String(AssistClient::Path),
+                                                               QLatin1String(AssistClient::Interface), QStringLiteral("Execute"));
+        activate << QStringLiteral(R"({"id": "after-phone", "command": "activate"})");
+        QVERIFY(QDBusConnection::sessionBus().call(activate).arguments().value(0).toString().contains(QLatin1String("\"ok\": true")));
+        QTRY_VERIFY_WITH_TIMEOUT(model.visible(), 10000);
+        QCOMPARE(model.from(), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(model.state(), QStringLiteral("idle"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!model.presented(), 5000);
+        QDBusConnection::disconnectFromBus(QStringLiteral("cast"));
     }
 
     // Last: it stops the service.

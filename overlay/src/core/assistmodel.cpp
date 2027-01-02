@@ -27,9 +27,13 @@ void AssistModel::setState(const QString &state)
     const bool wasDot = dotVisible();
     const bool wasHeld = held();
     const QString wasPrompt = prompt();
+    // A typed request from a phone has nothing to listen to and never passes through "wake": it
+    // starts with "processing", also over the last answer. Within a turn that follows only hearing().
+    const bool typed = next == QLatin1String("processing") && !hearing();
+    const bool newTurn = next == QLatin1String("wake") || m_state == QLatin1String("idle") || typed;
     m_state = next;
-    if (next == QLatin1String("wake")) {
-        // A new turn: nothing of the last one stays on screen.
+    if (newTurn) {
+        // Nothing of the last turn stays on screen.
         setTranscript(QString(), false);
         setResponse(QString());
         setPlayback(QString());
@@ -37,6 +41,7 @@ void AssistModel::setState(const QString &state)
             m_question.clear();
             Q_EMIT questionChanged();
         }
+        showOrigin();
     }
     Q_EMIT stateChanged();
     Q_EMIT glowLevelChanged();
@@ -202,6 +207,25 @@ void AssistModel::setExpandable(bool expandable)
     Q_EMIT expandableChanged();
 }
 
+void AssistModel::setOrigin(const QString &label)
+{
+    m_origin = label;
+    // The service empties it just before the panel leaves: only the next turn takes the name away.
+    if (!label.isEmpty()) {
+        showOrigin();
+    }
+}
+
+void AssistModel::showOrigin()
+{
+    const QString next = m_origin.isEmpty() ? QString() : tr("from %1").arg(m_origin);
+    if (next == m_from) {
+        return;
+    }
+    m_from = next;
+    Q_EMIT fromChanged();
+}
+
 QString AssistModel::expandHint() const
 {
     return m_expandable ? tr("Expand for more") : QString();
@@ -250,6 +274,8 @@ void AssistModel::setConnected(bool connected)
         setExpanded(QString());
         setExpandable(false);
         setStreaming(false);
+        m_origin.clear();
+        showOrigin();
         setTranscript(QString(), false);
         setResponse(QString());
         setPlayback(QString());

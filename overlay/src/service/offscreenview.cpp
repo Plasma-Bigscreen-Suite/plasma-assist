@@ -56,7 +56,7 @@ bool OffscreenView::load(const QUrl &view, const QVariantMap &properties)
     m_window->setRenderTarget(target);
 
     QQmlComponent component(&m_engine, view);
-    QObject *made = target.isNull() ? nullptr : component.createWithInitialProperties(properties);
+    QObject *made = target.isNull() || !component.isReady() ? nullptr : component.createWithInitialProperties(properties);
     m_root.reset(qobject_cast<QQuickItem *>(made));
     if (!m_root) {
         qWarning("no picture of %s can be drawn: %s", qPrintable(view.fileName()),

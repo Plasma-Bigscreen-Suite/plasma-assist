@@ -12,6 +12,7 @@
 #include <QScreen>
 #include <QTest>
 #include <cmath>
+#include <cstdio>
 
 namespace
 {
@@ -19,7 +20,9 @@ QStringList warnings;
 
 void collect(QtMsgType type, const QMessageLogContext &, const QString &message)
 {
-    if (type != QtDebugMsg && type != QtInfoMsg && !message.contains(QLatin1String("is not a wayland window"))) {
+    if (type == QtInfoMsg) {
+        std::fprintf(stderr, "%s\n", qPrintable(message));
+    } else if (type != QtDebugMsg && !message.contains(QLatin1String("is not a wayland window"))) {
         warnings.append(message);
     }
 }
@@ -76,11 +79,15 @@ struct Program {
     }
 };
 
-// The largest difference of a channel, and how many pixels differ at all.
-std::pair<int, int> difference(const QImage &one, const QImage &other)
+struct Difference {
+    int largest = 0; // of a channel
+    int pixels = 0; // that differ at all
+    QRect where; // those that differ by more than 2
+};
+
+Difference difference(const QImage &one, const QImage &other)
 {
-    int largest = 0;
-    int pixels = 0;
+    Difference found;
     for (int y = 0; y < one.height(); ++y) {
         const uchar *a = one.constScanLine(y);
         const uchar *b = other.constScanLine(y);
@@ -89,11 +96,14 @@ std::pair<int, int> difference(const QImage &one, const QImage &other)
             for (int c = 4 * x; c < 4 * x + 4; ++c) {
                 here = std::max(here, std::abs(a[c] - b[c]));
             }
-            largest = std::max(largest, here);
-            pixels += here > 0;
+            found.largest = std::max(found.largest, here);
+            found.pixels += here > 0;
+            if (here > 2) {
+                found.where |= QRect(x, y, 1, 1);
+            }
         }
     }
-    return {largest, pixels};
+    return found;
 }
 }
 
@@ -180,16 +190,17 @@ private Q_SLOTS:
         QTest::qWait(200);
         QCOMPARE(fake.images.size(), images);
         const QImage film = fake.composed(pixels);
-        const auto [largest, different] = difference(desktop, film);
-        qInfo("%s at %g, %s: largest difference %d/255, %d of %d pixels differ", qPrintable(scene), scale,
-              qPrintable(QQuickWindow::sceneGraphBackend().isEmpty() ? QStringLiteral("OpenGL") : QQuickWindow::sceneGraphBackend()), largest, different,
-              pixels.width() * pixels.height());
+        const Difference found = difference(desktop, film);
+        qInfo("%s at %g, %s: largest difference %d/255, %d of %d pixels differ (more than 2: %d,%d %dx%d; window %dx%d)", qPrintable(scene), scale,
+              qPrintable(QQuickWindow::sceneGraphBackend().isEmpty() ? QStringLiteral("OpenGL") : QQuickWindow::sceneGraphBackend()), found.largest,
+              found.pixels, pixels.width() * pixels.height(), found.where.x(), found.where.y(), found.where.width(), found.where.height(), grabbed.width(),
+              grabbed.height());
         const QString directory = qEnvironmentVariable("ASSIST_SCREENSHOTS");
         if (!directory.isEmpty()) {
             desktop.save(QStringLiteral("%1/%2-%3-desktop.png").arg(directory, scene).arg(scale));
             film.save(QStringLiteral("%1/%2-%3-film.png").arg(directory, scene).arg(scale));
         }
-        QVERIFY(largest <= 2);
+        QVERIFY(found.largest <= 2);
         // Something is there to compare.
         const QImage picture = fake.images.value(images == 1 ? Dot : Panel).picture;
         QVERIFY(qAlpha(picture.pixel(picture.width() / 2, picture.height() / 2)) > 200);
@@ -213,7 +224,7 @@ private Q_SLOTS:
         QCOMPARE(fake.calls.size(), 0);
         // The level, more often than an image may change: bars and glow follow, at the film's pace.
         for (int i = 0; i < 100; ++i) {
-            program.model.setLevel(i % 2 ? 0.9 : 0.1);
+            program.model.setLevel((i * 7 % 100) / 100.0);
             QTest::qWait(10);
         }
         const int updates = fake.count(Update, Panel);
@@ -242,15 +253,21 @@ private Q_SLOTS:
         program.answer();
         QTRY_COMPARE(fake.images.size(), 5);
         const int rest = 1920 - program.appearance.margin() - program.appearance.panelWidth() - 1;
-        QVERIFY(fake.images.value(Panel).at.x() > rest);
         QTRY_COMPARE(fake.images.value(Panel).at.x(), rest);
+        const auto sliding = [&fake, rest] {
+            return std::count_if(fake.calls.cbegin(), fake.calls.cend(), [rest](const FakeDisplay::Call &call) {
+                return call.id == Panel && call.place.x() > rest;
+            });
+        };
+        QVERIFY(sliding() > 0);
         // The glow drifts on.
         const int updates = fake.count(Update, QStringLiteral("glow-0"));
         QTRY_VERIFY(fake.count(Update, QStringLiteral("glow-0")) > updates
                     || !program.views.main().rootObject()->findChild<QQuickItem *>(QStringLiteral("glow"))->isVisible());
+        fake.calls.clear();
         program.model.setState(QStringLiteral("idle"));
-        QTRY_VERIFY(fake.images.contains(Panel) && fake.images.value(Panel).at.x() > rest); // on its way out
         QTRY_VERIFY(fake.images.isEmpty());
+        QVERIFY(sliding() > 0); // on its way out
         QTest::qWait(150);
         QVERIFY(fake.images.isEmpty());
         // Shown again before it had gone: it stays.

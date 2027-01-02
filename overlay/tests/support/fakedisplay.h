@@ -14,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QRect>
 #include <QStringList>
 #include <QVariantMap>
 #include <algorithm>
@@ -41,8 +42,8 @@ public:
         QString method;
         QString id;
         QString caller;
-        QSize size; // of the picture, if it has one
-        qint64 at = 0; // ms
+        QRect place; // of the picture, if it has one
+        qint64 when = 0; // ms
     };
 
     QHash<QString, Image> images;
@@ -172,7 +173,7 @@ public:
         if (owner != m_caller) {
             faults.append(QStringLiteral("not called by the owner of the name"));
         }
-        calls.append({message.member(), id, m_caller, QSize(), m_clock.elapsed()});
+        calls.append({message.member(), id, m_caller, QRect(), m_clock.elapsed()});
         if (message.member() == QLatin1String("Clear")) {
             if (id.isEmpty()) {
                 images.clear();
@@ -197,7 +198,7 @@ public:
         Image &image = images[id];
         image.ttl = parameters.value(QLatin1String("ttl_ms")).toInt();
         if (message.member() != QLatin1String("Touch")) {
-            calls.last().size = image.picture.size();
+            calls.last().place = QRect(image.at, image.picture.size());
             read(arguments.at(1).value<QDBusUnixFileDescriptor>().fileDescriptor(), image.picture);
             check();
         }

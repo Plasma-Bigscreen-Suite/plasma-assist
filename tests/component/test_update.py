@@ -5,6 +5,7 @@ get_state with the version of the release `current` pointed at when it was last 
 import hashlib
 import io
 import os
+import platform
 import re
 import tarfile
 from pathlib import Path
@@ -50,7 +51,8 @@ class World:
     def publish(self, version: str, tag: str, *, sums: tuple[str, ...] | None = None) -> None:
         wheel, overlay, source = update.assets(version)
         (self.served / wheel).write_bytes(b"wheel")
-        (self.served / overlay).write_bytes(b"overlay")
+        if overlay:  # there is one for x86_64 only
+            (self.served / overlay).write_bytes(b"overlay")
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
             data = b"installer"
@@ -58,7 +60,7 @@ class World:
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
         (self.served / source).write_bytes(buffer.getvalue())
-        names = sums if sums is not None else (wheel, overlay, source, "get.sh")
+        names = sums if sums is not None else tuple(filter(None, (wheel, overlay, source, "get.sh")))
         (self.served / "get.sh").write_bytes(b"get")
         lines = [f"{hashlib.sha256((self.served / name).read_bytes()).hexdigest()}  {name}" for name in names]
         (self.served / "SHA256SUMS").write_text("\n".join(lines) + "\n")
@@ -84,7 +86,8 @@ class World:
         if argv[0] == "sh" and argv[1].endswith("install.sh"):
             assert Path(argv[1]).read_text() == "installer"
             assert argv[2] == "--wheel" and Path(argv[3]).exists()
-            assert argv[4] == "--overlay" and Path(argv[5]).exists()
+            assert argv[4] == "--overlay"
+            assert Path(argv[5]).is_file() if platform.machine() == "x86_64" else argv[5] == ""
             assert argv[6] == "--stage-only"
             version = Path(argv[1]).parents[1].name.removeprefix("plasma-assist-")
             if self.stage_fails:
@@ -145,6 +148,11 @@ class World:
 
     def leftovers(self) -> list[str]:
         return [path.name for path in self.data.iterdir() if path.name.startswith("update.")]
+
+
+@pytest.fixture(autouse=True)
+def x86_64(monkeypatch):
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
 
 
 @pytest.fixture
@@ -346,6 +354,17 @@ def test_the_bad_list_is_kept_with_other_versions(world):
 # What the last run did, for the settings window and for the runs after it.
 
 NOW = 1_765_000_000.0
+
+
+def test_a_recorded_build_failure_is_about_one_release(world):
+    (world.data / "state").mkdir()
+    (world.data / "state/build-failed").write_text("0.1.9\nno compiler")
+    assert world.run(nightly=True) == "updated"
+    (world.data / "state/build-failed").write_text("0.3.0")
+    world.installed = "0.2.0"
+    world.page = PAGE + "v0.3.0"
+    assert world.run(nightly=True) == "skipped-bad"
+    assert status(world)["message"].endswith("staying on 0.2.0: building its programs failed.")
 
 
 def status(world) -> dict:

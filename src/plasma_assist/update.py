@@ -10,6 +10,11 @@ it started) is remembered in state/update.json with what the last run did. The n
 it, even without the network; the service starts a run after the session starts, after the
 computer wakes and when the assistant is idle again (see service.py), so it waits for no night.
 
+The overlay and the settings window are compiled. The installer reads whether the release's fit this
+computer and builds them from the source when not; a release that would take away programs that work is
+not installed, and the record says why. One whose build failed is not built again every night: only when
+the person asks, or when a newer release is there.
+
 Every side effect is passed in, so the steps can be tested without a network or a service.
 """
 
@@ -37,6 +42,8 @@ STATUS = Path("state") / "update.json"
 # install.sh's exit status when the release's libraries have no build for this computer. It has also
 # written "vX.Y.Z no-build" into state/bad-versions, so the release is not downloaded every night.
 NO_BUILD = 3
+# What install.sh writes when it could not build the programs of a release: its version, and why.
+FAILED_BUILD = Path("state") / "build-failed"
 
 
 class UpdateError(Exception):
@@ -54,12 +61,43 @@ def no_build(version: str, installed: str) -> str:
 
 
 def assets(version: str) -> tuple[str, str, str]:
-    """The files of a release that are installed: wheel, overlay, source."""
+    """The files of a release that are installed: wheel, overlay, source. There is a compiled overlay
+    for x86_64 only: elsewhere its name is empty, and install.sh builds it from the source."""
     return (
         f"plasma_assist-{version}-py3-none-any.whl",
-        f"plasma-assist-{version}-x86_64.tar.gz",
+        f"plasma-assist-{version}-x86_64.tar.gz" if platform.machine() == "x86_64" else "",
         f"plasma-assist-{version}-source.tar.gz",
     )
+
+
+def first_line(path: Path) -> str:
+    try:
+        return path.read_text(errors="replace").partition("\n")[0].strip()
+    except OSError:
+        return ""
+
+
+def failed_build(data: Path, version: str) -> str:
+    """Why the programs of this release could not be built here; empty when they were not tried."""
+    try:
+        failed, _, reason = (data / FAILED_BUILD).read_text(errors="replace").partition("\n")
+    except OSError:
+        return ""
+    return (reason.strip() or "building its programs failed.") if failed.strip() == version else ""
+
+
+def forget_failed_build(data: Path) -> None:
+    (data / FAILED_BUILD).unlink(missing_ok=True)
+
+
+def programs(data: Path, version: str) -> str:
+    """What is special about the programs of an installed release, as install.sh wrote it down."""
+    about = data / "releases" / version / "share" / "plasma-assist"
+    if built := first_line(about / "BUILT_HERE"):
+        return f" Its overlay was built here ({built})."
+    if lacking := first_line(about / "NO_OVERLAY"):
+        return f" It works by voice without visuals ({lacking}); run its installer again to have them."
+    return ""
 
 
 def verify(folder: Path, names: tuple[str, ...]) -> None:
@@ -88,13 +126,15 @@ def run(
     say: Callable[[str], None],
     idle_wait: float = 1800.0,
     health_wait: float = 30.0,
+    nightly: bool = False,
     clock: Callable[[], float] = time.time,
 ) -> str:
     """ "current", "updated", "deferred" or "skipped-bad". Raises UpdateError, after going back to
     the old release when the new one was switched to and is unhealthy. What happened is recorded
     for status().
 
-    `call` sends one request to the service and returns its reply, or None when nothing answers."""
+    `call` sends one request to the service and returns its reply, or None when nothing answers.
+    `nightly`: nobody asked for this run."""
     said: list[str] = []
     staged: list[str] = []  # the version staged and not switched to, once known
 
@@ -114,7 +154,7 @@ def run(
     previous = status(data)["staged"]
     try:
         result = _run(installed, latest, fetch, runner, call, data, sleep, tell, idle_wait, health_wait,
-                      previous, staged)  # fmt: skip
+                      previous, staged, nightly)  # fmt: skip
     except UpdateError as error:
         record("failed", str(error), "failed")
         raise
@@ -148,6 +188,7 @@ def _run(
     health_wait: float,
     previous: dict[str, Any] | None,
     staged: list[str],
+    nightly: bool,
 ) -> str:
     bad = data / "state" / "bad-versions"
     marks = bad.read_text() if bad.exists() else ""
@@ -174,7 +215,7 @@ def _run(
             raise UpdateError(str(error)) from None
     version = tag.removeprefix("v")
     if not newer(version, installed):
-        say(f"Plasma Assist {installed} is the latest release.")
+        say(f"Plasma Assist {installed} is the latest release.{programs(data, installed)}")
         return "current"
     if f"{tag} no-build" in marks.splitlines():
         say(no_build(version, installed))
@@ -186,8 +227,12 @@ def _run(
     release = data / "releases" / version
     if release.is_dir():
         say(f"Plasma Assist {version} is already staged.")
+    elif nightly and (reason := failed_build(data, version)):
+        say(f"Plasma Assist {version} cannot be installed here; staying on {installed}: {reason}")
+        return "skipped-bad"
     else:
-        stage(tag, version, fetch=fetch, runner=runner, data=data, say=say, installed=installed)
+        stage(tag, version, fetch=fetch, runner=runner, data=data, say=say, installed=installed,
+              nightly=nightly)  # fmt: skip
     staged.append(version)
 
     def answer(request: dict[str, Any]) -> dict[str, Any] | None:
@@ -229,7 +274,7 @@ def _run(
 
     if switch(release, version):
         staged.clear()
-        say(f"Updated Plasma Assist from {installed} to {version}.")
+        say(f"Updated Plasma Assist from {installed} to {version}.{programs(data, version)}")
         return "updated"
 
     staged.clear()
@@ -254,12 +299,14 @@ def stage(
     data: Path,
     say: Callable[[str], None],
     installed: str,
+    nightly: bool = False,
 ) -> None:
     """Download and check the release, and let its installer prepare it under releases/."""
     data.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="update.", dir=data))
     try:
-        names = assets(version)
+        wheel, overlay, source = assets(version)
+        names = tuple(name for name in (wheel, overlay, source) if name)
         say(f"Downloading Plasma Assist {version}")
         for name in ("SHA256SUMS", *names):
             try:
@@ -267,19 +314,25 @@ def stage(
             except OSError as error:
                 raise UpdateError(f"cannot download {name} ({type(error).__name__})") from None
         verify(work, names)
-        wheel, overlay, source = names
         with tarfile.open(work / source) as archive:
             archive.extractall(work / "source", filter="data")
         installer = work / "source" / f"plasma-assist-{version}" / "packaging" / "install.sh"
         if not installer.is_file():
             raise UpdateError(f"{source} has no packaging/install.sh")
-        command = ["sh", str(installer), "--wheel", str(work / wheel), "--overlay", str(work / overlay)]
-        code = runner([*command, "--stage-only"]).returncode
+        command = ["sh", str(installer), "--wheel", str(work / wheel), "--overlay",
+                   str(work / overlay) if overlay else ""]  # fmt: skip
+        report = work / "report"
+        told = {"PLASMA_ASSIST_REPORT": str(report), **({"PLASMA_ASSIST_NIGHTLY": "1"} if nightly else {})}
+        code = runner([*command, "--stage-only"], env={**os.environ, **told}).returncode
         if code != 0:
             shutil.rmtree(data / "releases" / f"{version}.new", ignore_errors=True)
             shutil.rmtree(data / "releases" / version, ignore_errors=True)
             if code == NO_BUILD:
                 raise UpdateError(no_build(version, installed))
+            if reason := first_line(report):
+                raise UpdateError(
+                    f"Plasma Assist {version} cannot be installed here; staying on {installed}: {reason}"
+                )
             raise UpdateError(f"the installer of {version} failed; nothing was switched")
     finally:
         shutil.rmtree(work, ignore_errors=True)

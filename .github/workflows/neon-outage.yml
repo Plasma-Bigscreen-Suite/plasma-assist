@@ -219,9 +219,39 @@ jobs:
             libstdc++.so.6
       - name: Install them as a television does, and start them
         run: sh packaging/ci/verify-package.sh out 0.0.0
+      - name: Keep them for the tests on other systems
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-files
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  aarch64:
+    needs: package
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
+    with:
+      blackhole-hosts: *neon
+      name: aarch64
+      runs-on: ubuntu-24.04-arm
+      download-artifacts: package-files
+      integration: sh tests/platforms/run.sh aarch64 "$CI_INPUTS_DIR" "$CI_RESULTS_DIR"
+      timeout-minutes: 60
+      expected-integration: |
+        test_the_kernel_tells_when_an_x86_64_program_is_started
+        test_an_installation_with_nothing_to_build_with
+        test_installing_again_builds_the_overlay_that_is_missing
+        test_an_update_by_night_builds_them
+        test_an_update_without_a_compiler_keeps_what_works
+        test_a_build_that_fails_is_made_once
+        test_a_release_that_does_not_start_is_undone
+        test_the_service_does_not_start_one_that_was_installed
+        test_uninstalling_keeps_the_settings
 
   drill-report:
-    needs: [ci, py315, overlay, contract, package]
+    needs: [ci, py315, overlay, contract, package, aarch64]
     if: always()
     permissions:
       contents: read

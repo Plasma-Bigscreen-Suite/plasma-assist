@@ -1,0 +1,5 @@
+# The release of the suite whose contract (docs/contracts.md) CI holds the release files to, and the
+# SHA-256 of its files. packaging/ci/suite.sh downloads them. Moved by hand to a newer release.
+version 0.12.4
+47c430eb79842ba21a200857500c924f2d23d260d8cf321ef3be2b1ba74fe49d  bigscreen-suite-0.12.4.pyz
+901c22f3f2a484c316bfaca0d49ef23cef026249cddef68a1cd32d131a5fb5ca  bigscreen_probe.py

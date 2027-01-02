@@ -65,6 +65,10 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 class Television:
+    # Of the checkout, what its releases do without: the overlay is a stand-in, so nothing is built.
+    LEAVE_OUT = ("docs/", "overlay/", "tests/")
+    overlay_archive: bytes | None = None
+
     def __init__(self, folder: Path) -> None:
         self.folder, self.home, self.served = folder, folder / "home", folder / "served"
         tools, runtime = folder / "tools", folder / "runtime"
@@ -114,8 +118,11 @@ class Television:
         overlay.mkdir(parents=True, exist_ok=True)
         (overlay / "plasma-assist-overlay").write_text("#!/bin/sh\nexit 0\n")
         (overlay / "plasma-assist-overlay").chmod(0o755)
-        with tarfile.open(folder / f"plasma-assist-{version}-x86_64.tar.gz", "w:gz") as tar:
+        archive = folder / f"plasma-assist-{version}-x86_64.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
             tar.add(overlay, "./bin")
+        if self.overlay_archive:
+            archive.write_bytes(self.overlay_archive)
         digests = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in folder.iterdir()}
         (folder / "SHA256SUMS").write_text("".join(f"{d}  {name}\n" for name, d in digests.items()))
 
@@ -132,7 +139,7 @@ class Television:
         top = self.folder / f"build-{version}" / f"plasma-assist-{version}"
         listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
         for name in filter(None, listed.decode().split("\0")):
-            if not name.startswith(("docs/", "overlay/", "tests/")) and (ROOT / name).is_file():
+            if not name.startswith(self.LEAVE_OUT) and (ROOT / name).is_file():
                 (top / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, top / name)
         for name, change in changes.items():

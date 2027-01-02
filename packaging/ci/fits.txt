@@ -1,0 +1,5 @@
+# packaging/fits.awk is Plasma Ambient's, byte for byte: every installer asks the same question with the
+# same rules. It is changed there first and copied here. tests/component/test_fits.py holds the copy to
+# this SHA-256.
+release v0.9.1
+635ba6e4ed9a8185de6452511bde6f71a605a34fa5a70783971277c3197c000e  packaging/fits.awk

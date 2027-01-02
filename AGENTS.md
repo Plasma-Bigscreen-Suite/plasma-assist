@@ -32,6 +32,9 @@ shows it on a layer-shell surface that never takes focus. Contracts: `docs/contr
   exclusion markers except `if __name__ == "__main__":`.
 - Every merged change reaches televisions unattended through the nightly update: settings and
   credentials files an earlier release wrote must keep their meaning. Never rename a setting.
+- Never start a compiled program before `packaging/fits.awk` read it: not in the installer, the updater
+  or the service. The file is the suite's, the same in every component (`packaging/ci/fits.txt`); change
+  it there first. An update never replaces a working program with none.
 - CI and releases never depend on KDE neon's servers (`forbid-hosts` in `ci.yml`); only the
   scheduled `neon-live.yml` does. Release programs are built on Ubuntu 24.04 and need nothing newer
   than the television has (`elf-floor` in `ci.yml`).

@@ -28,8 +28,16 @@ plasma-assist setup
 runs its installer. That puts each release in `~/.local/share/plasma-assist/releases/`, starts
 the assistant as a user service (`plasma-assist.service`), and registers the `plasma-assist://`
 links. Needs Python 3.12 or newer, PipeWire and, for the overlay, Qt 6 with LayerShellQt (as in
-Plasma 6). When the overlay cannot run on the television and cannot be built there, the
-installer says so and the assistant works by voice without visuals.
+Plasma 6).
+
+**The overlay and the settings window** are compiled, and the release's are for 64-bit Intel and AMD.
+Before one of them is started, the installer reads the files and compares them with the system: the
+processor, the C library and its version, and the libraries and versions they need. A program for
+another system is never started. Where the release's do not fit, they are built on the television from
+the release's source, which `get.sh` checked like the rest. That needs cmake, a C++ compiler and the
+development packages of Qt and LayerShellQt; when they are missing, the installer says what does not fit
+and prints the line that installs them, for a person to run as root. The assistant then works by voice
+without visuals, until the packages are there and the line above is run again.
 
 Each release brings a Python environment of its own with the exact libraries it was tested with, on
 Python 3.12 and 3.15, checked by hash and never compiled on the television.
@@ -50,7 +58,16 @@ the user-service error and run the same uninstall command again.
 **Updates.** The updater looks for a newer release, downloads it, checks it against the release's
 checksums and stages it beside the running one. It switches to it only while the assistant is
 idle, then checks that the new version answers; when it does not, it switches back and never tries
-that version again. It never installs an older version. The release before stays in `releases/`; to
+that version again. It never installs an older version.
+
+Where the release's overlay does not fit, the update builds it, also at night: at the lowest priority,
+on half of the processors (four at most) and for two hours at most. An update never takes a working
+overlay away. When the new one cannot be had (no compiler, or the build fails), the installed release
+stays as it is, and the reason, with the line that installs what is missing, is in the updater's output
+and in the settings window. A build that failed is not repeated every night, only for **Update now**, for
+an installation by hand or for a newer release.
+
+The release before stays in `releases/`; to
 go back to it by hand and keep the newer one from being installed again (here from 2.0.1 to 2.0.0):
 
 ```sh
@@ -79,6 +96,7 @@ next run switches to it, even when the release page cannot be reached. The setti
 when the last check was and what came of it. Turn automatic updates off with the **Automatic
 updates** switch there, with `--no-auto-update` when installing, or with
 `systemctl --user disable --now plasma-assist-update.timer`: then only **Update now** updates.
+Installing again leaves them off.
 
 ## Use
 
@@ -365,6 +383,9 @@ microphone, speakers or display):
   the weather, a press, "set a timer", "five minutes" in the follow-up, the countdown, Back twice,
   and the timer still running.
 - The installer, the updater and `get.sh` with every outside tool replaced by a stand-in.
+- That a program for another processor is never started, on installation, update, rollback and start of
+  the service: with a program that writes down being started, and with the real release on Fedora 45 on
+  aarch64, where the kernel reports every attempt (`tests/platforms`).
 - The release build (wheel, overlay, source, checksums) on the television's toolchain.
 
 Not yet checked on the television itself:

@@ -2,7 +2,8 @@
 
 The overlay is started once with the appearance settings as options and stays running: it shows
 nothing while the state is idle. A crash is followed by a restart after 1, 2, 5 or 10 seconds; after
-five exits within a minute the supervisor gives up (one warning) until the service restarts.
+five exits within a minute the supervisor gives up (one warning) until the service restarts. One that
+is not made for this system (fits.py) is never started.
 """
 
 import asyncio
@@ -11,6 +12,8 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
+
+from . import fits
 
 log = logging.getLogger(__name__)
 
@@ -42,8 +45,10 @@ class OverlayProcess:
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
+        check: Callable[[str], Awaitable[str | None]] = fits.problem,
     ) -> None:
         self.program = program
+        self._check = check
         self._sleep = sleep
         self._clock = clock
         self._process: asyncio.subprocess.Process | None = None
@@ -54,6 +59,9 @@ class OverlayProcess:
         self._task = asyncio.create_task(self._supervise([self.program, *arguments(appearance)]))
 
     async def _supervise(self, argv: list[str]) -> None:
+        if reason := await self._check(argv[0]):
+            log.warning("the overlay is not started (%s); the assistant runs without it", reason)
+            return
         exits: list[float] = []
         while True:
             try:

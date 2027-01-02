@@ -132,6 +132,11 @@ def ask(request: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def nightly() -> bool:
+    """Whether the update unit runs this and not a person: systemd names the process it started."""
+    return os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid())
+
+
 def update() -> int:
     from . import update as updater
     from .adapters import github
@@ -146,6 +151,7 @@ def update() -> int:
             data=files.data_dir(),
             sleep=time.sleep,
             say=print,
+            nightly=nightly(),
         )
     except updater.UpdateError as error:
         print(f"plasma-assist update: {error}", file=sys.stderr)

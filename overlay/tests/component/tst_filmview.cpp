@@ -8,6 +8,7 @@
 #include "service/displayclient.h"
 #include "service/filmview.h"
 
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QTest>
@@ -111,12 +112,18 @@ class TestFilmView : public QObject
 {
     Q_OBJECT
 
+    qreal m_scale = 1;
+
 private Q_SLOTS:
     void initTestCase()
     {
         // The renderer the run is meant for, not one fallen back to.
         QQuickWindow window;
         QCOMPARE(QQuickWindow::sceneGraphBackend() == QLatin1String("software"), !qEnvironmentVariableIsSet("ASSIST_TEST_OPENGL"));
+        window.resize(100, 100);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        m_scale = window.devicePixelRatio();
         qInstallMessageHandler(collect);
     }
 
@@ -144,9 +151,11 @@ private Q_SLOTS:
     void sameLookAsTheWindow()
     {
         QFETCH(QString, scene);
-        // The window's own scale and size, so both draw the same number of pixels.
-        const qreal scale = qGuiApp->devicePixelRatio();
-        const QSize pixels = scale == 1.0 ? QSize(1920, 1080) : QSize(3840, 2160);
+        // The window's own scale, and a size that both make the same number of pixels of: under a
+        // compositor the screen's, else one that leaves nothing to round.
+        const qreal scale = m_scale;
+        const bool compositor = QGuiApplication::platformName() == QLatin1String("wayland");
+        const QSize pixels = compositor ? QSize(3840, 2160) : scale == 1.0 ? QSize(1920, 1080) : (QSizeF(1600, 900) * scale).toSize();
         const QSize logical(qRound(pixels.width() / scale), qRound(pixels.height() / scale));
         FakeDisplay fake(pixels, scale);
         Program program(still(), Views, logical);
@@ -169,7 +178,7 @@ private Q_SLOTS:
             program.model.setExpandable(true);
         }
         QQuickView &window = scene == QLatin1String("dot") ? program.views.dot() : program.views.main();
-        QVERIFY(window.isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
         QTest::qWait(100);
         const QImage grabbed = window.grabWindow().convertToFormat(QImage::Format_RGBA8888_Premultiplied);
         QImage desktop(pixels, QImage::Format_RGBA8888_Premultiplied);
@@ -223,12 +232,15 @@ private Q_SLOTS:
         QTest::qWait(400);
         QCOMPARE(fake.calls.size(), 0);
         // The level, more often than an image may change: bars and glow follow, at the film's pace.
+        QElapsedTimer clock;
+        clock.start();
         for (int i = 0; i < 100; ++i) {
-            program.model.setLevel((i * 7 % 100) / 100.0);
+            program.model.setLevel((i * 7 % 80) / 100.0); // louder, and the panel grows
             QTest::qWait(10);
         }
         const int updates = fake.count(Update, Panel);
-        QVERIFY2(updates >= 5 && updates <= 12, qPrintable(QString::number(updates)));
+        const qint64 most = clock.elapsed() / 100 + 2;
+        QVERIFY2(updates >= most / 3 && updates <= most, qPrintable(QStringLiteral("%1 of %2").arg(updates).arg(most)));
         QCOMPARE(fake.count(Submit, Panel), 0);
         QTest::qWait(150);
         fake.calls.clear();
@@ -325,6 +337,21 @@ private Q_SLOTS:
         fake.end();
         QTRY_VERIFY(!program.display.inUse());
         QVERIFY(!program.onDesktop());
+    }
+
+    // The panel is where it belongs at once, as the turn began long before.
+    void aFilmThatBeginsDuringATurn()
+    {
+        FakeDisplay fake;
+        Program program{Appearance()};
+        program.answer();
+        QTest::qWait(400);
+        fake.begin();
+        QTRY_COMPARE(fake.images.size(), 5);
+        const QPoint first = fake.images.value(Panel).at;
+        QCOMPARE(first.x(), 1920 - program.appearance.margin() - program.appearance.panelWidth() - 1);
+        QTest::qWait(400);
+        QCOMPARE(fake.images.value(Panel).at, first);
     }
 
     void theDesktopWaitsForItsScreen()

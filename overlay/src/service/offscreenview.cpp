@@ -56,7 +56,11 @@ bool OffscreenView::load(const QUrl &view, const QVariantMap &properties)
     m_window->setRenderTarget(target);
 
     QQmlComponent component(&m_engine, view);
-    QObject *made = target.isNull() || !component.isReady() ? nullptr : component.createWithInitialProperties(properties);
+    // Its size from the start: nothing may move to its place from where it would be without one.
+    QVariantMap sized = properties;
+    sized.insert(QStringLiteral("width"), m_logical.width());
+    sized.insert(QStringLiteral("height"), m_logical.height());
+    QObject *made = target.isNull() || !component.isReady() ? nullptr : component.createWithInitialProperties(sized);
     m_root.reset(qobject_cast<QQuickItem *>(made));
     if (!m_root) {
         qWarning("no picture of %s can be drawn: %s", qPrintable(view.fileName()),
@@ -65,7 +69,6 @@ bool OffscreenView::load(const QUrl &view, const QVariantMap &properties)
         return false;
     }
     m_root->setParentItem(m_window->contentItem());
-    m_root->setSize(QSizeF(m_logical));
     return true;
 }
 

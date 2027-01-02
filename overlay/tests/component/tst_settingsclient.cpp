@@ -10,6 +10,8 @@
 #include <QDBusMessage>
 #include <QGuiApplication>
 #include <QJsonDocument>
+#include <QQuickItem>
+#include <QQuickView>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimer>
@@ -19,6 +21,34 @@ namespace
 using namespace Qt::StringLiterals;
 
 const QString Ok = uR"({"ok": true, "result": {}})"_s;
+
+// The demo's settings after an update run that did not install a release.
+QString refused()
+{
+    QJsonObject reply = demoSettings();
+    QJsonObject result = reply[u"result"_s].toObject();
+    QJsonObject updates = result[u"updates"_s].toObject();
+    updates[u"checked"_s] = u"2026-12-07T04:41:00+00:00"_s;
+    updates[u"problem"_s] = QJsonObject{{u"version"_s, u"0.12.0"_s}, {u"kind"_s, u"programs"_s}, {u"details"_s, u"install cmake"_s}};
+    result[u"updates"_s] = updates;
+    reply[u"result"_s] = result;
+    return QString::fromUtf8(QJsonDocument(reply).toJson(QJsonDocument::Compact));
+}
+
+// The texts and the pictures' sources under an item.
+QStringList shownIn(QQuickItem *root)
+{
+    QStringList list;
+    QList<QQuickItem *> all{root};
+    while (!all.isEmpty()) {
+        QQuickItem *item = all.takeFirst();
+        all.append(item->childItems());
+        if (item->isVisible()) {
+            list.append(item->property("text").toString() + item->property("source").toUrl().toString());
+        }
+    }
+    return list;
+}
 }
 
 // What the fake service records and answers; its two interfaces are adaptors on one object.
@@ -93,6 +123,7 @@ public Q_SLOTS:
     QString ForgetHomeAssistant(const QDBusMessage &m) { return m_fake->answer(u"ForgetHomeAssistant"_s, Ok, m); }
     QString Pipelines(const QDBusMessage &m) { return m_fake->answer(u"Pipelines"_s, uR"({"ok": true, "result": {"pipelines": [], "preferred": null}})"_s, m); }
     QString Microphones(const QDBusMessage &m) { return m_fake->answer(u"Microphones"_s, uR"({"ok": true, "result": {"microphones": []}})"_s, m); }
+    QString UpdateNow(const QDBusMessage &m) { return m_fake->answer(u"UpdateNow"_s, Ok, m); }
     QString TestMicrophone(bool on, const QDBusMessage &m) { return m_fake->answer(u"TestMicrophone %1"_s.arg(on ? 1 : 0), Ok, m); }
 
 Q_SIGNALS:
@@ -211,6 +242,75 @@ private Q_SLOTS:
         QVERIFY(model.busy());
         QTRY_VERIFY(!model.busy());
         QCOMPARE(model.message(), u"The assistant did not answer"_s);
+    }
+
+    // Nothing else tells when a run that installed nothing has ended.
+    void afterUpdateNowTheRecordIsReadUntilTheRunHasEnded()
+    {
+        appear();
+        SettingsModel model;
+        SettingsClient client(QDBusConnection::sessionBus(), &model);
+        client.setWatchInterval(50);
+        QTRY_COMPARE(status(model, 3), u"Connected"_s);
+        for (int i = 0; i < 5; ++i) {
+            model.key(Qt::Key_Down);
+        }
+        model.key(Qt::Key_Right);
+        for (int i = 0; i < 4; ++i) {
+            model.key(Qt::Key_Down);
+        }
+        QTest::qWait(200);
+        const qsizetype reads = m_fake->calls.count(u"GetSettings"_s);
+        QTest::qWait(200);
+        QCOMPARE(m_fake->calls.count(u"GetSettings"_s), reads); // not before
+        model.key(Qt::Key_Return);
+        QTRY_VERIFY(m_fake->calls.contains(u"UpdateNow"_s));
+        QTRY_VERIFY(m_fake->calls.count(u"GetSettings"_s) > reads + 3);
+        QCOMPARE(model.rows().size(), 6);
+        m_fake->settings = refused();
+        QTRY_COMPARE(model.rows().size(), 7);
+        QCOMPARE(model.rows().first().toMap().value(u"label"_s).toString(),
+                 u"Update to 0.12.0 was not installed: its on-screen program cannot run on this TV"_s);
+        QTest::qWait(200);
+        const qsizetype after = m_fake->calls.count(u"GetSettings"_s);
+        QTest::qWait(200);
+        QCOMPARE(m_fake->calls.count(u"GetSettings"_s), after); // and not after
+        // While the update restarts the service nothing is asked, which would start it.
+        model.key(Qt::Key_Return);
+        QTRY_COMPARE(m_fake->calls.count(u"UpdateNow"_s), 2);
+        vanish();
+        QTRY_VERIFY(!model.serviceRunning());
+        QTest::qWait(200);
+        QCOMPARE(model.message(), u"The assistant is not running"_s);
+    }
+
+    void theProgramShowsTheWarning()
+    {
+        appear();
+        m_fake->settings = refused();
+        QStringList opened;
+        QStringList updates;
+        QTimer::singleShot(1500, qGuiApp, [&] {
+            QQuickView *view = nullptr;
+            for (QWindow *window : QGuiApplication::topLevelWindows()) {
+                view = view ? view : qobject_cast<QQuickView *>(window);
+            }
+            if (view) {
+                opened = shownIn(view->rootObject());
+                for (const Qt::Key key : {Qt::Key_Down, Qt::Key_Down, Qt::Key_Down, Qt::Key_Down, Qt::Key_Down, Qt::Key_Return}) {
+                    QTest::keyClick(view, key);
+                }
+                QTest::qWait(300);
+                updates = shownIn(view->rootObject());
+            }
+            QGuiApplication::quit();
+        });
+        QCOMPARE(runSettings(*qGuiApp, {u"x"_s}), 0);
+        // The symbol as soon as it opens; the words in the section it is on.
+        QCOMPARE(opened.filter(u"dialog-warning"_s).size(), 1);
+        QCOMPARE(updates.filter(u"dialog-warning"_s).size(), 2);
+        QVERIFY(updates.contains(u"Update to 0.12.0 was not installed: its on-screen program cannot run on this TV"_s));
+        QVERIFY(updates.contains(u"Install cmake"_s));
     }
 
     void raiseIsPassedOn()

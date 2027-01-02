@@ -29,12 +29,14 @@
 class SettingsModel : public QObject
 {
     Q_OBJECT
-    // The sections {"key", "title", "icon"} and the selected one.
-    Q_PROPERTY(QVariantList sections READ sections CONSTANT)
+    // The sections {"key", "title", "icon"} and the selected one. The updates' icon is a warning while
+    // a release could not be installed.
+    Q_PROPERTY(QVariantList sections READ sections NOTIFY changed)
     Q_PROPERTY(int section READ section NOTIFY changed)
     Q_PROPERTY(QString page READ page NOTIFY changed)
     // The selected section's rows {"key", "label", "hint", "value", "kind", "enabled"}. Kinds:
-    // "switch", "choice", "stepper", "text", "secret", "action", "hold", "danger".
+    // "switch", "choice", "stepper", "text", "secret", "action", "hold", "danger". A release that could
+    // not be installed has a row of its own above the updates', the only one with an "icon".
     Q_PROPERTY(QVariantList rows READ rows NOTIFY changed)
     Q_PROPERTY(int row READ row NOTIFY changed)
     // A sub-page: its title, one line about it, its items {"label", "selected", "destructive"} and
@@ -131,7 +133,7 @@ public:
     // Waits this long after the last Left or Right on a number before sending it (for tests).
     void setSendDelay(int ms) { m_sender.setInterval(ms); }
 
-    // What the rows of every section are, in order: {"section", "key", "kind"}.
+    // What the rows of every section are, in order: {"section", "key", "kind"}; without the warning.
     static QList<QVariantMap> layout();
 
 Q_SIGNALS:
@@ -156,6 +158,10 @@ private:
     QString rowKind() const;
     QString display(const QString &key) const;
     QString updateText(const QString &key) const;
+    // The release that could not be installed {"version", "kind", "details"}; empty when there is none.
+    QJsonObject updateProblem() const;
+    bool warned() const;
+    QString updateWarning() const;
     QString hintOf(const QString &key, const QString &help) const;
     QString label(const QString &key, const QJsonValue &value) const;
     QList<Choice> choicesFor(const QString &key) const;

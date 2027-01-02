@@ -137,6 +137,10 @@ async def test_status_is_what_the_last_run_recorded(tmp_path, bus):
     recorded = {"staged": {"version": "0.2.0", "reason": "busy"}, "checked": "2026-12-06T04:41:00+00:00",
                 "result": "deferred", "message": "busy"}  # fmt: skip
     (tmp_path / "state" / "update.json").write_text(json.dumps(recorded))
+    # As a release from before "problem" recorded it, and as this one does.
+    assert updates.status() == {**recorded, "problem": None}
+    recorded["problem"] = {"version": "0.3.0", "kind": "build", "details": "the build failed."}
+    (tmp_path / "state" / "update.json").write_text(json.dumps(recorded))
     assert updates.status() == recorded
 
 

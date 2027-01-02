@@ -43,3 +43,16 @@ def test_choices_are_the_files_values():
         assert f'u"{name}"_s' in SOURCE
     for name in settings.FOLLOW_UP:
         assert f'u"{name}"_s' in SOURCE
+
+
+def test_every_reason_an_update_is_not_installed_has_its_words():
+    """The same kinds in the updater, the window and docs/settings.md, with the same words in the last two."""
+    root = Path(__file__).parents[2]
+    updater = (root / "src" / "plasma_assist" / "update.py").read_text()
+    listed = updater.split('"problem": None, or the newer release', 1)[1].split('"""', 1)[0]
+    kinds = set(re.findall(r'"([a-z-]+)" \(|"(download)"', listed))
+    words = dict(re.findall(r'\{u"([a-z-]+)"_s, u"(it[^"]+|what[^"]+|the[^"]+)"_s\}', SOURCE))
+    table = (root / "docs" / "settings.md").read_text().split('was not installed: …" |', 1)[1]
+    documented = {kind: text for text, kind in re.findall(r"\| ([^|]+) \| `([a-z-]+)` \|", table[:900])}
+    assert words == documented
+    assert {one or other for one, other in kinds} == set(words)

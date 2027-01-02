@@ -295,6 +295,9 @@ Item {
                 readonly property bool pill: row.modelData.kind === "switch"
                                              && (row.modelData.value === "On" || row.modelData.value === "Off")
                 readonly property bool meter: row.modelData.kind === "hold" && root.settings.testing
+                // Only the warning about an update has an icon.
+                readonly property string icon: row.modelData.icon ?? ""
+                readonly property real iconRoom: row.icon !== "" ? 68 * root.unit : 0
 
                 objectName: "row" + row.index
                 // Room on both sides for the outline and the larger size; the list places its
@@ -310,12 +313,23 @@ Item {
                 focused: root.settings.page === "rows" && root.settings.row === row.index
                 opacity: row.modelData.enabled ? 1.0 : 0.6
 
+                Image {
+                    objectName: "rowIcon"
+                    visible: row.icon !== ""
+                    x: 28 * root.unit
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 48 * root.unit
+                    height: width
+                    sourceSize: Qt.size(width, height)
+                    source: row.icon !== "" ? "image://icon/" + row.icon : ""
+                }
+
                 Column {
                     id: rowText
 
-                    x: 28 * root.unit
+                    x: 28 * root.unit + row.iconRoom
                     y: row.stacked ? 14 * root.unit : (row.height - height) / 2
-                    width: row.stacked ? row.width - 56 * root.unit : row.width - 80 * root.unit - value.width
+                    width: (row.stacked ? row.width - 56 * root.unit : row.width - 80 * root.unit - value.width) - row.iconRoom
                     spacing: 4 * root.unit
 
                     Text {

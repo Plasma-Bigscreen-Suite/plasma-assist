@@ -19,6 +19,12 @@ SettingsClient::SettingsClient(const QDBusConnection &bus, SettingsModel *model,
 {
     const QString service = QLatin1String(Service);
     const QString path = QLatin1String(Path);
+    m_watch.setInterval(5000);
+    connect(&m_watch, &QTimer::timeout, this, [this] {
+        if (m_model->serviceRunning()) { // asking would start it while the update restarts it
+            onStateChanged();
+        }
+    });
     connect(model, &SettingsModel::request, this, &SettingsClient::call);
     connect(m_service, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &, const QString &owner) {
         m_model->setServiceRunning(!owner.isEmpty());
@@ -46,6 +52,15 @@ void SettingsClient::call(const QString &method, const QVariantList &arguments)
         if (answer.isEmpty()) {
             answer = {{QStringLiteral("ok"), false},
                       {QStringLiteral("error"), QJsonObject{{QStringLiteral("message"), QStringLiteral("The assistant did not answer")}}}};
+        }
+        if (method == QLatin1String("UpdateNow") && answer.value(QLatin1String("ok")).toBool()) {
+            m_watch.start();
+        } else if (method == QLatin1String("GetSettings") && answer.value(QLatin1String("ok")).toBool()) {
+            const QString checked = answer.value(QLatin1String("result"))[QLatin1String("updates")][QLatin1String("checked")].toString();
+            if (checked != m_checked) {
+                m_watch.stop();
+            }
+            m_checked = checked;
         }
         m_model->replied(method, answer);
     });

@@ -1,15 +1,18 @@
 """When the real service starts the update unit: when the computer wakes, when the assistant is idle
 again while a staged release waits, and when the settings window asks; never by itself with
-automatic updates off. systemd's user manager and logind are fakes on the test's private bus, which
-also stands in for the system bus (see conftest.py)."""
+automatic updates off. Also what an update that was refused tells the window. systemd's user manager
+and logind are fakes on the test's private bus, which also stands in for the system bus (see
+conftest.py)."""
 
 import asyncio
 import json
+import sys
 
 import pytest
 from dbus_fast.aio import MessageBus
 
 from plasma_assist.adapters import logind, systemd
+from tests import fake_update
 from tests.component.test_systemd import FakeLogin, FakeManager
 from tests.integration.test_settings import Window
 
@@ -68,3 +71,33 @@ async def test_the_update_unit_is_started_between_the_nightly_runs(harness, syst
     await asyncio.sleep(1.0)
     assert starts(manager) == 3
     assert ("disable", [systemd.TIMER], False) in manager.calls
+
+
+async def test_a_refused_release_is_told_to_the_window_until_an_update_succeeds(harness, system):
+    data = harness.tmp / "data" / "plasma-assist"
+    await harness.start(connected=False)
+    window = await Window.connect()
+
+    async def updates() -> dict:
+        return (await window.ask("get_settings"))["result"]["updates"]
+
+    async def update(outcome: str) -> str:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "tests.fake_update", str(data), outcome,
+            env=harness.env, stdout=asyncio.subprocess.PIPE,
+        )  # fmt: skip
+        out, _ = await process.communicate()
+        assert process.returncode == 0
+        return out.decode().split()[0]
+
+    assert (await updates())["problem"] is None
+    assert await update("refused") == "skipped-bad"
+    known = await updates()
+    assert known["problem"] == {
+        "version": fake_update.VERSION, "kind": "programs", "details": fake_update.REASON,
+    }  # fmt: skip
+    # What the command line, and the suite's status, say of it is the same.
+    assert known["message"].endswith(fake_update.REASON)
+    # The tools are there now: the same release goes in.
+    assert await update("updated") == "updated"
+    assert (await updates())["problem"] is None

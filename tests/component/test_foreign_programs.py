@@ -326,6 +326,9 @@ def test_an_update_without_tools_keeps_the_release_whose_overlay_works(tv, updat
         assert "cmake and a C++ compiler are needed" in str(error.value)
         assert "install the tools once: as root: dnf install cmake gcc-c++" in str(error.value)
         assert update.status(tv.data)["message"] == str(error.value)
+        problem = update.status(tv.data)["problem"]
+        assert (problem["version"], problem["kind"]) == ("0.2.0", "programs")
+        assert str(error.value).endswith(f"staying on 0.1.0: {problem['details']}")
     assert updates.fetched.count("SHA256SUMS") == 2
     assert os.readlink(tv.data / "current") == str(tv.release())
     assert [path.name for path in (tv.data / "releases").iterdir()] == [VERSION]
@@ -335,6 +338,7 @@ def test_an_update_without_tools_keeps_the_release_whose_overlay_works(tv, updat
     # With the tools there, the next night has it.
     tv.stub("cmake")
     assert updates.run(nightly=True) == "updated"
+    assert update.status(tv.data)["problem"] is None
     assert b"built-overlay" in tv.program("0.2.0")
     assert not (tv.data / "state/missing-tools").exists()
 
@@ -353,6 +357,8 @@ def test_by_night_missing_tools_are_no_failure_and_nothing_is_downloaded_again(t
     message = update.status(tv.data)["message"]
     assert message.startswith("Plasma Assist 0.2.0 cannot be installed here; staying on 0.1.0: ")
     assert words in message and "as root: dnf install cmake gcc-c++" in message
+    problem = update.status(tv.data)["problem"]
+    assert problem == {"version": "0.2.0", "kind": "programs", "details": message.split("0.1.0: ", 1)[1]}
     assert not (tv.data / "state/build-failed").exists()  # nothing was compiled
     assert updates.fetched
     # The next nights: the same message, without a download.
@@ -534,9 +540,13 @@ def test_a_build_that_fails_is_tried_once_by_night(tv, updates):
     assert len(builds) == 1 and builds[0].endswith(" -j 4")  # half of 8
     assert os.readlink(tv.data / "current") == str(tv.release())
     assert (tv.data / "state/build-failed").read_text().startswith("0.2.0\nthe build failed")
+    problem = update.status(tv.data)["problem"]
+    assert (problem["version"], problem["kind"]) == ("0.2.0", "build")
+    assert problem["details"].startswith("the build failed. They are built again only for Update now")
     # The next nights: no download, no build, no failure, and it still says why.
     tv.log.unlink()
     assert updates.run(nightly=True) == "skipped-bad"
+    assert update.status(tv.data)["problem"] == problem
     assert "staying on 0.1.0: the build failed" in update.status(tv.data)["message"]
     assert tv.calls() == []
     # An updater from before this release asks its installer every night: that does not build it either.

@@ -455,6 +455,171 @@ private Q_SLOTS:
         keep(f.view, u"updates-without-overlay"_s);
     }
 
+    void anUpdateThatWasNotInstalledIsShownWithAWarning_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<QString>("reason");
+        QTest::addColumn<QString>("details");
+        const QString again = u" It is tried again at the next check, or when you choose Update now."_s;
+        QTest::newRow("programs") << u"programs"_s << u"its on-screen program cannot run on this TV"_s
+                                  << u"the release's programs cannot be used: plasma-assist-overlay: it is for x86_64 and this system runs aarch64, and cmake "
+                                     "and a C++ compiler are needed to build them here. To build them here, install the tools once: as root: dnf install cmake "
+                                     "gcc-c++ make qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtshadertools-devel layer-shell-qt-devel"_s;
+        QTest::newRow("build") << u"build"_s << u"its on-screen program could not be built on this TV"_s
+                               << u"the build failed. They are built again only for Update now, an installation by hand or a newer release."_s;
+        QTest::newRow("no-build") << u"no-build"_s << u"it is not made for this TV's system"_s
+                                  << u"Plasma Assist 0.12.0 has no build for this computer (armv7l 32bit, Python 3.12.3); staying on 0.11.0. It needs a 64-bit "
+                                     "Intel or AMD, ARM or RISC-V system and Python 3.12 to 3.15. A later release that has a build is installed by itself."_s;
+        QTest::newRow("download") << u"download"_s << u"it could not be downloaded"_s
+                                  << u"cannot download plasma-assist-0.12.0-source.tar.gz (OSError)."_s + again;
+        QTest::newRow("verification") << u"verification"_s << u"what was downloaded is not what was released"_s
+                                      << u"plasma-assist-0.12.0-source.tar.gz does not match the release's SHA256SUMS."_s + again;
+        QTest::newRow("install") << u"install"_s << u"its installer failed"_s << u"the installer of 0.12.0 failed; nothing was switched."_s + again;
+        QTest::newRow("services") << u"services"_s << u"the assistant could not be restarted with it"_s
+                                  << u"plasma-assist.service is not installed as a user unit; nothing was switched."_s + again;
+        QTest::newRow("unhealthy") << u"unhealthy"_s << u"it did not work here, so the version before is back"_s
+                                   << u"v0.12.0 was unhealthy; switched back to 0.11.0. It is not tried again; a later release is installed by itself."_s;
+    }
+
+    // With a warning symbol, in the list of sections and on a row of its own that gets the focus; whole at
+    // any edge margin; and gone without a trace.
+    void anUpdateThatWasNotInstalledIsShownWithAWarning()
+    {
+        QFETCH(QString, kind);
+        QFETCH(QString, reason);
+        QFETCH(QString, details);
+        Fixture f;
+        QJsonObject reply = demoSettings();
+        QJsonObject result = reply[u"result"_s].toObject();
+        const auto tell = [&](const QJsonValue &problem, double overscan) {
+            QJsonObject settings = result[u"settings"_s].toObject();
+            settings[u"overscan"_s] = overscan;
+            settings[u"motion"_s] = u"none"_s;
+            QJsonObject updates = result[u"updates"_s].toObject();
+            updates[u"staged"_s] = QJsonValue::Null;
+            updates[u"result"_s] = u"skipped-bad"_s;
+            updates[u"message"_s] = QJsonValue::Null;
+            updates[u"problem"_s] = problem;
+            result[u"settings"_s] = settings;
+            result[u"updates"_s] = updates;
+            reply[u"result"_s] = result;
+            f.model.replied(u"GetSettings"_s, reply);
+        };
+        const auto symbol = [&f](const QString &item) {
+            QQuickItem *icon = find(f.item(item), u"rowIcon"_s);
+            return icon && icon->isVisible() && icon->property("source").toUrl().toString().contains(u"dialog-warning"_s);
+        };
+        // The sections' symbols have no name: whether one of them is the warning.
+        const auto marked = [&f](const QString &item) {
+            for (QQuickItem *child : f.item(item)->childItems()) {
+                if (child->property("source").toUrl().toString().contains(u"dialog-warning"_s)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        tell(QJsonValue::Null, 0.05);
+        QVERIFY(f.show());
+        for (int i = 0; i < 5; ++i) {
+            f.click(Qt::Key_Down);
+        }
+        QTRY_VERIFY(f.item(u"row5"_s));
+        QVERIFY(!f.item(u"row6"_s) && !symbol(u"row0"_s) && !marked(u"section5"_s));
+        QTest::qWait(100);
+        const QImage before = f.view.grabWindow();
+
+        const QJsonObject problem{{u"version"_s, u"0.12.0"_s}, {u"kind"_s, kind}, {u"details"_s, details}};
+        tell(problem, 0.05);
+        QTRY_VERIFY(marked(u"section5"_s));
+        QVERIFY(!marked(u"section4"_s));
+        keep(f.view, u"update-warning-%1-sections"_s.arg(kind));
+        f.click(Qt::Key_Return);
+        QString shown = details;
+        shown[0] = shown.at(0).toUpper();
+        for (const double overscan : {0.05, 0.0, 0.15}) {
+            tell(problem, overscan);
+            QTRY_VERIFY(f.focused(u"row0"_s) && f.item(u"row6"_s) && symbol(u"row0"_s) && !symbol(u"row1"_s));
+            QTRY_VERIFY(inView(f.item(u"row0"_s), f.item(u"settingsRows"_s)));
+            QStringList texts;
+            QList<QQuickItem *> all{f.item(u"row0"_s)};
+            while (!all.isEmpty()) {
+                QQuickItem *item = all.takeFirst();
+                all.append(item->childItems());
+                if (item->inherits("QQuickText") && item->isVisible()) {
+                    QVERIFY(!item->property("truncated").toBool());
+                    texts.append(item->property("text").toString());
+                }
+            }
+            QVERIFY2(texts.contains(u"Update to 0.12.0 was not installed: "_s + reason), qPrintable(texts.join(u'|')));
+            QVERIFY2(texts.contains(shown), qPrintable(texts.join(u'|')));
+            keep(f.view, u"update-warning-%1-%2"_s.arg(kind).arg(qRound(overscan * 100)));
+        }
+        // OK on it does nothing; the rows under it are reached, to the last.
+        f.take();
+        f.click(Qt::Key_Return);
+        QCOMPARE(f.model.page(), u"rows"_s);
+        QVERIFY(f.take().isEmpty());
+        for (int i = 1; i < 7; ++i) {
+            f.click(Qt::Key_Down);
+            const QString name = u"row%1"_s.arg(i);
+            QTRY_VERIFY2(f.focused(name) && inView(f.item(name), f.item(u"settingsRows"_s)), qPrintable(name));
+        }
+        // Installed: as it was, to the pixel.
+        f.click(Qt::Key_Escape);
+        tell(QJsonValue::Null, 0.05);
+        QTRY_VERIFY(!marked(u"section5"_s) && !f.item(u"row6"_s));
+        while (f.model.row() > 0) {
+            f.click(Qt::Key_Right);
+            f.click(Qt::Key_Up);
+            f.click(Qt::Key_Escape);
+        }
+        QTRY_COMPARE(f.view.grabWindow(), before);
+    }
+
+    // Drawn from the icon theme, on the section and on the row: not the ring of an icon that is not found.
+    void theWarningsSymbolIsTheIconThemes()
+    {
+        QTemporaryDir themes;
+        QDir(themes.path()).mkpath(u"test/64x64/status"_s);
+        QFile index(themes.path() + u"/test/index.theme"_s);
+        QVERIFY(index.open(QIODevice::WriteOnly));
+        index.write("[Icon Theme]\nName=test\nDirectories=64x64/status\n\n[64x64/status]\nSize=64\nType=Fixed\n");
+        index.close();
+        QImage square(64, 64, QImage::Format_ARGB32);
+        square.fill(Qt::red);
+        QVERIFY(square.save(themes.path() + u"/test/64x64/status/dialog-warning.png"_s));
+        QIcon::setThemeSearchPaths({themes.path()});
+        QIcon::setThemeName(u"test"_s);
+
+        Fixture f;
+        QJsonObject reply = demoSettings();
+        QJsonObject result = reply[u"result"_s].toObject();
+        QJsonObject settings = result[u"settings"_s].toObject();
+        settings[u"motion"_s] = u"none"_s;
+        result[u"settings"_s] = settings;
+        QJsonObject updates = result[u"updates"_s].toObject();
+        updates[u"problem"_s] = QJsonObject{{u"version"_s, u"0.12.0"_s}, {u"kind"_s, u"install"_s}, {u"details"_s, u"it failed"_s}};
+        result[u"updates"_s] = updates;
+        reply[u"result"_s] = result;
+        f.model.replied(u"GetSettings"_s, reply);
+        QVERIFY(f.show());
+        for (int i = 0; i < 5; ++i) {
+            f.click(Qt::Key_Down);
+        }
+        f.click(Qt::Key_Return);
+        QTRY_VERIFY(f.focused(u"row0"_s));
+        const auto middle = [&f](const QString &name) {
+            for (QQuickItem *child : f.item(name)->childItems()) {
+                if (child->property("source").toUrl().toString().endsWith(u"dialog-warning"_s)) {
+                    return f.view.grabWindow().pixelColor(child->mapToScene(QPointF(child->width() / 2, child->height() / 2)).toPoint());
+                }
+            }
+            return QColor();
+        };
+        QTRY_COMPARE(middle(u"section5"_s), QColor(Qt::red));
+        QTRY_COMPARE(middle(u"row0"_s), QColor(Qt::red));
+    }
+
     void everyItemGetsTheFocusAndEverySettingChangesByKeysAlone()
     {
         Fixture f;

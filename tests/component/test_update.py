@@ -372,7 +372,7 @@ def status(world) -> dict:
 
 
 def test_nothing_known_before_the_first_run(world):
-    assert status(world) == {"staged": None, "checked": None, "result": None, "message": None}
+    assert status(world) == dict.fromkeys(("staged", "checked", "result", "message", "problem"))
     (world.data / "state").mkdir()
     (world.data / "state" / "update.json").write_text("{not json")
     assert status(world)["staged"] is None
@@ -388,6 +388,7 @@ def test_a_deferred_release_is_remembered_until_it_is_switched_to(world):
         "checked": "2025-12-06T05:46:40+00:00",
         "result": "deferred",
         "message": "The assistant was busy; 0.2.0 is staged and is switched to on the next run.",
+        "problem": None,
     }
     world.states = []
     assert world.run(clock=lambda: NOW + 60) == "updated"
@@ -442,3 +443,94 @@ def test_current_is_recorded(tmp_path):
     assert world.run() == "current"
     assert status(world)["result"] == "current"
     assert status(world)["message"] == "Plasma Assist 0.1.0 is the latest release."
+
+
+# A release that was found and not installed, for the warning in the settings window.
+
+AGAIN = ". It is tried again at the next check, or when you choose Update now."
+
+
+def spoil(world, kind: str) -> None:
+    if kind == "download":
+        (world.served / update.assets("0.2.0")[0]).unlink()
+    elif kind == "verification":
+        (world.served / update.assets("0.2.0")[0]).write_bytes(b"tampered")
+    elif kind == "services":
+        world.unit = False
+    elif kind == "unhealthy":
+        world.unhealthy = {"0.2.0"}
+    else:
+        world.stage_fails = {"install": 1, "no-build": update.NO_BUILD}[kind]
+
+
+@pytest.mark.parametrize(
+    ("kind", "details"),
+    [
+        ("download", "cannot download plasma_assist-0.2.0-py3-none-any.whl (OSError)" + AGAIN),
+        (
+            "verification",
+            "plasma_assist-0.2.0-py3-none-any.whl does not match the release's SHA256SUMS" + AGAIN,
+        ),
+        ("install", "the installer of 0.2.0 failed; nothing was switched" + AGAIN),
+        ("services", "plasma-assist.service is not installed as a user unit; nothing was switched" + AGAIN),
+        ("no-build", ""),  # update.no_build, which names this computer
+        (
+            "unhealthy",
+            "v0.2.0 was unhealthy; switched back to 0.1.0. It is not tried again; "
+            "a later release is installed by itself.",
+        ),
+    ],
+)
+def test_a_release_that_was_not_installed_is_a_problem_until_an_update_succeeds(world, kind, details):
+    spoil(world, kind)
+    with pytest.raises(UpdateError):
+        world.run(health_wait=1)
+    details = details or update.no_build("0.2.0", "0.1.0")
+    problem = {"version": "0.2.0", "kind": kind, "details": details}
+    assert status(world)["problem"] == problem
+    # The next check finds the same.
+    if kind in ("no-build", "unhealthy"):
+        assert world.run(nightly=True) == "skipped-bad"
+    else:
+        with pytest.raises(UpdateError):
+            world.run(nightly=True)
+    assert status(world)["problem"] == problem
+    # Offline nothing was tried: it is still what went wrong last.
+    page, world.page = world.page, None
+    world.unit = True
+    if kind != "services":  # that one is staged, and switched to
+        with pytest.raises(UpdateError, match="cannot reach"):
+            world.run()
+        assert status(world)["problem"] == problem
+    # A later release that installs ends it.
+    world.stage_fails = 0
+    world.page = page.replace("v0.2.0", "v0.3.0")
+    world.publish("0.3.0", "v0.3.0")
+    assert world.run() == "updated"
+    assert status(world)["problem"] is None
+
+
+def test_offline_alone_is_no_problem(world):
+    world.page = None
+    with pytest.raises(UpdateError):
+        world.run()
+    assert status(world)["problem"] is None
+
+
+def test_a_release_the_person_put_on_the_list_is_no_problem(world):
+    spoil(world, "download")
+    with pytest.raises(UpdateError):
+        world.run()
+    (world.data / "state/bad-versions").write_text("v0.2.0\n")
+    assert world.run() == "skipped-bad"
+    assert status(world)["problem"] is None
+
+
+def test_a_release_that_waits_is_no_problem(world):
+    spoil(world, "install")
+    with pytest.raises(UpdateError):
+        world.run()
+    world.stage_fails = 0
+    world.states = ["listening"] * 1000
+    assert world.run(idle_wait=0) == "deferred"
+    assert status(world)["problem"] is None

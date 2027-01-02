@@ -109,7 +109,8 @@ A release that was staged but could not be switched to (the assistant was busy, 
 failed) is remembered in `~/.local/share/plasma-assist/state/update.json` with the reason, and the
 next run switches to it, even when the release page cannot be reached. The settings window's
 **Updates and reset** section shows the installed version, the release that waits and why, and
-when the last check was and what came of it. Turn automatic updates off with the **Automatic
+when the last check was and what came of it. A release that was found and could not be installed is
+shown there with a warning symbol, the reason and what to do, until an update succeeds. Turn automatic updates off with the **Automatic
 updates** switch there, with `--no-auto-update` when installing, or with
 `systemctl --user disable --now plasma-assist-update.timer`: then only **Update now** updates.
 Installing again leaves them off.

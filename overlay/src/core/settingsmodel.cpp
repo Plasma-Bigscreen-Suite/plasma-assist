@@ -73,6 +73,11 @@ const RowSpec Rows[] = {
     {5, "reset_all", "Reset all settings", "danger", "Every setting back to its default; a muted microphone stays muted"},
 };
 
+constexpr int UpdatesSection = SectionCount - 1;
+// Above the updates' rows while a release could not be installed; its texts are of that release.
+const RowSpec UpdateProblem = {UpdatesSection, "update_problem", "", "info", ""};
+const char *const WarningIcon = "dialog-warning"; // every icon theme has it
+
 enum class Unit { Milliseconds, Seconds, WholeSeconds, Percent, FinePercent, Duration };
 
 struct NumberSpec {
@@ -154,9 +159,13 @@ const QList<Palette> &palettes()
     return list;
 }
 
-// The rows are listed section by section; `row` is always one of the section's.
-const RowSpec &spec(int section, int row)
+// The rows are listed section by section; `row` is always one of the section's. `warned`: there is a
+// release that could not be installed.
+const RowSpec &spec(int section, int row, bool warned)
 {
+    if (warned && section == UpdatesSection && row-- == 0) {
+        return UpdateProblem;
+    }
     int first = 0;
     while (Rows[first].section != section) {
         ++first;
@@ -164,9 +173,9 @@ const RowSpec &spec(int section, int row)
     return Rows[first + row];
 }
 
-int rowCount(int section)
+int rowCount(int section, bool warned)
 {
-    int count = 0;
+    int count = warned && section == UpdatesSection ? 1 : 0;
     for (const RowSpec &each : Rows) {
         count += each.section == section ? 1 : 0;
     }
@@ -243,20 +252,22 @@ QList<QVariantMap> SettingsModel::layout()
 QVariantList SettingsModel::sections() const
 {
     QVariantList list;
+    const bool warning = warned();
     for (const SectionSpec &each : Sections) {
-        list.append(QVariantMap{{u"key"_s, QLatin1String(each.key)}, {u"title"_s, QLatin1String(each.title)}, {u"icon"_s, QLatin1String(each.icon)}});
+        const char *icon = warning && &each == &Sections[UpdatesSection] ? WarningIcon : each.icon;
+        list.append(QVariantMap{{u"key"_s, QLatin1String(each.key)}, {u"title"_s, QLatin1String(each.title)}, {u"icon"_s, QLatin1String(icon)}});
     }
     return list;
 }
 
 QString SettingsModel::rowKey() const
 {
-    return QLatin1String(spec(m_section, m_row).key);
+    return QLatin1String(spec(m_section, m_row, warned()).key);
 }
 
 QString SettingsModel::rowKind() const
 {
-    return QLatin1String(spec(m_section, m_row).kind);
+    return QLatin1String(spec(m_section, m_row, warned()).kind);
 }
 
 QJsonValue SettingsModel::value(const QString &key) const
@@ -402,12 +413,50 @@ QString SettingsModel::updateText(const QString &key) const
     return automatic.isBool() ? label(key, automatic) : u"Unknown"_s;
 }
 
+QJsonObject SettingsModel::updateProblem() const
+{
+    return m_updates.value(u"problem"_s).toObject();
+}
+
+bool SettingsModel::warned() const
+{
+    return !updateProblem().isEmpty();
+}
+
+QString SettingsModel::updateWarning() const
+{
+    // What the updater records (update.py, status()), in words for the television.
+    static const QHash<QString, QString> reasons{{u"programs"_s, u"its on-screen program cannot run on this TV"_s},
+                                                 {u"build"_s, u"its on-screen program could not be built on this TV"_s},
+                                                 {u"no-build"_s, u"it is not made for this TV's system"_s},
+                                                 {u"download"_s, u"it could not be downloaded"_s},
+                                                 {u"verification"_s, u"what was downloaded is not what was released"_s},
+                                                 {u"install"_s, u"its installer failed"_s},
+                                                 {u"services"_s, u"the assistant could not be restarted with it"_s},
+                                                 {u"unhealthy"_s, u"it did not work here, so the version before is back"_s}};
+    const QJsonObject problem = updateProblem();
+    const QString said = u"Update to %1 was not installed"_s.arg(problem.value(u"version"_s).toString());
+    const QString reason = reasons.value(problem.value(u"kind"_s).toString());
+    return reason.isEmpty() ? said : said + u": "_s + reason;
+}
+
 QVariantList SettingsModel::rows() const
 {
     QVariantList list;
-    for (int i = 0; i < rowCount(m_section); ++i) {
-        const RowSpec &each = spec(m_section, i);
+    const bool warning = warned();
+    for (int i = 0; i < rowCount(m_section, warning); ++i) {
+        const RowSpec &each = spec(m_section, i, warning);
         const QString key = QLatin1String(each.key);
+        if (&each == &UpdateProblem) {
+            list.append(QVariantMap{{u"key"_s, key},
+                                    {u"label"_s, updateWarning()},
+                                    {u"kind"_s, QLatin1String(each.kind)},
+                                    {u"hint"_s, sentence(updateProblem().value(u"details"_s).toString())},
+                                    {u"value"_s, QString()},
+                                    {u"icon"_s, QLatin1String(WarningIcon)},
+                                    {u"enabled"_s, true}});
+            continue;
+        }
         const QString kind = QLatin1String(each.kind);
         list.append(QVariantMap{{u"key"_s, key},
                                 {u"label"_s, QLatin1String(each.label)},
@@ -469,7 +518,7 @@ QString SettingsModel::pageTitle() const
         return u"Your own colours"_s;
     }
     const bool sub = m_page == QLatin1String("choices") || m_page == QLatin1String("entry");
-    return sub ? QLatin1String(spec(m_section, m_row).label) : QString();
+    return sub ? QLatin1String(spec(m_section, m_row, warned()).label) : QString();
 }
 
 QString SettingsModel::pageHint() const
@@ -485,7 +534,7 @@ QString SettingsModel::pageHint() const
         return u"Home Assistant: your profile, Security, Long-lived access tokens"_s;
     }
     const bool sub = m_page == QLatin1String("choices") || m_page == QLatin1String("entry");
-    return sub ? QLatin1String(spec(m_section, m_row).help) : QString();
+    return sub ? QLatin1String(spec(m_section, m_row, warned()).help) : QString();
 }
 
 QString SettingsModel::editPlaceholder() const
@@ -700,7 +749,7 @@ void SettingsModel::moveSection(int delta)
 
 void SettingsModel::moveRow(int delta)
 {
-    m_row = std::clamp(m_row + delta, 0, rowCount(m_section) - 1);
+    m_row = std::clamp(m_row + delta, 0, rowCount(m_section, warned()) - 1);
     m_rowOf[m_section] = m_row;
     Q_EMIT changed();
 }
@@ -1101,7 +1150,21 @@ void SettingsModel::applySnapshot(const QJsonObject &result)
     m_defaults = result.value(u"defaults"_s).toObject();
     m_state = result.value(u"state"_s).toObject();
     m_homeAssistant = result.value(u"home_assistant"_s).toObject();
+    const bool wasWarned = warned();
+    const QJsonValue checked = m_updates.value(u"checked"_s);
     m_updates = result.value(u"updates"_s).toObject();
+    if (m_updates.value(u"checked"_s) != checked) {
+        m_message.clear(); // an update run has ended: it is not about to install any more
+    }
+    if (const int by = int(warned()) - int(wasWarned); by != 0) {
+        // The warning came or went above the updates' rows: the focus stays on the row it is on. Who was
+        // not there yet starts at the top.
+        const bool inside = m_section == UpdatesSection && m_page != QLatin1String("sections");
+        if (inside || m_rowOf.contains(UpdatesSection)) {
+            m_rowOf[UpdatesSection] = std::max(0, (inside ? m_row : m_rowOf.value(UpdatesSection)) + by);
+            m_row = m_rowOf.value(m_section);
+        }
+    }
     if (m_state.value(u"home_assistant"_s)[u"connected"_s].toBool() && !wasConnected) {
         Q_EMIT request(u"Pipelines"_s, {});
     }

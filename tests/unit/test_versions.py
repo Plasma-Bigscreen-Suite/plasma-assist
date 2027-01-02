@@ -1,6 +1,6 @@
 import pytest
 
-from plasma_assist.core.versions import newer, tag_of
+from plasma_assist.core.versions import newer, tag_of, unsolved
 
 PAGE = "https://github.com/Plasma-Bigscreen-Suite/plasma-assist/releases/tag/"
 
@@ -63,3 +63,20 @@ def test_a_redirect_that_is_not_a_release(page):
 def test_a_tag_that_is_not_a_version():
     with pytest.raises(ValueError, match="not a release version"):
         tag_of(PAGE + "latest")
+
+
+@pytest.mark.parametrize(
+    ("problem", "stands"),
+    [
+        ({"version": "0.2.0", "kind": "build"}, True),
+        ({"version": "0.1.0", "kind": "build"}, False),
+        ({"version": "0.0.9", "kind": "build"}, False),
+        ({"version": "soon"}, False),
+        ({"version": 2}, False),
+        ({}, False),
+        ("broken", False),
+        (None, False),
+    ],
+)
+def test_a_problem_with_a_release_ends_when_it_is_installed(problem, stands):
+    assert unsolved(problem, "0.1.0") == (problem if stands else None)

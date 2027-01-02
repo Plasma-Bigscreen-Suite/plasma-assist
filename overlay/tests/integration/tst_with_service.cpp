@@ -202,6 +202,40 @@ private Q_SLOTS:
                                   QStringLiteral("The overlay is not running: it is not installed"), 20000);
     }
 
+    // The real updater, on the service's own data folder, refuses a release and later installs one.
+    void theSettingsWindowSaysThatAnUpdateWasRefusedUntilOneSucceeds()
+    {
+        const auto update = [this](const QString &outcome) {
+            QProcess run;
+            run.setProcessEnvironment(m_environment);
+            run.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+            run.start(qEnvironmentVariable("ASSIST_PYTHON"),
+                      {QStringLiteral("-m"), QStringLiteral("tests.fake_update"), m_home.path() + QStringLiteral("/data/plasma-assist"), outcome});
+            return run.waitForFinished(30000) && run.exitCode() == 0 ? run.readAllStandardOutput().trimmed() : QByteArray("failed");
+        };
+        const auto first = [](const SettingsModel &model, const char *what) {
+            return model.rows().value(0).toMap().value(QLatin1String(what)).toString();
+        };
+        SettingsModel model;
+        SettingsClient client(QDBusConnection::sessionBus(), &model);
+        for (int i = 0; i < 5; ++i) {
+            QVERIFY(model.key(Qt::Key_Down));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!model.status().value(0).toMap().value(QStringLiteral("value")).toString().contains(QStringLiteral("Unknown")), 20000);
+        QCOMPARE(first(model, "key"), QStringLiteral("installed"));
+
+        QCOMPARE(update(QStringLiteral("refused")), QByteArray("skipped-bad"));
+        client.call(QStringLiteral("GetSettings"), {});
+        QTRY_COMPARE_WITH_TIMEOUT(first(model, "label"), QStringLiteral("Update to 99.0.0 was not installed: its on-screen program cannot run on this TV"),
+                                  10000);
+        QVERIFY(first(model, "icon").startsWith(QStringLiteral("dialog-warning")));
+        QVERIFY(first(model, "hint").endsWith(QStringLiteral("install the tools once: as root: dnf install cmake gcc-c++ make")));
+
+        QCOMPARE(update(QStringLiteral("updated")), QByteArray("updated"));
+        client.call(QStringLiteral("GetSettings"), {});
+        QTRY_COMPARE_WITH_TIMEOUT(first(model, "key"), QStringLiteral("installed"), 10000);
+    }
+
     // Last: it stops the service.
     void theSettingsWindowOpensOnceAndClosesWithTheService()
     {

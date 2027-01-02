@@ -24,6 +24,10 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(fake.images.size(), 5, 20000);
         QCOMPARE(fake.images.value(QStringLiteral("glow-0")).picture.width(), 3840);
         QTRY_VERIFY(fake.count(QStringLiteral("Update")) > 10);
+        // How fast it is here, at the size of a television.
+        const int before = fake.count(QStringLiteral("Update"), QStringLiteral("glow-0"));
+        QTest::qWait(2000);
+        qInfo("%.1f pictures of the glow a second, of 24", (fake.count(QStringLiteral("Update"), QStringLiteral("glow-0")) - before) / 2.0);
         // The film ends during the turn, and another one begins.
         fake.end();
         QTest::qWait(300);

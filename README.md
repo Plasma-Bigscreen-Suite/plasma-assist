@@ -140,6 +140,22 @@ when it is put back, with the programs' names only.
 speech recogniser (sherpa-onnx, about 128 MB with its model) that shows your words while you
 speak. Home Assistant's own transcript replaces them when you stop.
 
+**A phone as the microphone.** With Couchloom Cast on the television, a paired phone that you allowed
+there can speak or type to the assistant, also on a television without a microphone. It is the same
+assistant: the turn shows on the television with the phone's name and is answered there, or runs
+silently with the answer only on the phone. The person at the television wins: `cancel` and Back end a
+phone's turn, and the assistant button takes over with a turn of its own. While any turn runs a phone is
+told that the assistant is busy. See
+[privacy.md](docs/privacy.md#a-phone-as-the-microphone).
+
+What plays is not paused for a phone's turn, so "pause" and "next" find it playing, and a film you
+pause that way stays paused. It is turned down instead (`ducking`): while the phone listens and until
+the answer has been spoken, or for a typed request only while the answer is spoken. With `ducking` off
+it is paused for the spoken answer alone (`pause_playback`), and then the bridge is asked for the sound
+output as above. Otherwise it is not, so over a film that sends its sound to the receiver untouched
+the spoken answer to a phone may not be heard; it is shown on the television and on the phone. Players
+still paused for a turn at the television whose answer is on screen play again when a phone takes over.
+
 ### A Bigscreen Remote button
 
 [Bigscreen Remote](https://github.com/Plasma-Bigscreen-Suite/bigscreen-remote) offers these as

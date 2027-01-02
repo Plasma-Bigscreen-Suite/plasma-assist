@@ -49,11 +49,25 @@ no longer this turn's. When idle the caller starts a turn, as `activate`.
 
 The microphone is needed only while a turn takes audio (`hearing`): it is closed while thinking
 and answering, so the next turn opens it afresh.
+
+A turn handed over by Couchloom Cast (`open`, remote.py) has an `Origin`: a phone's microphone or a
+typed request. It continues the conversation its caller names and leaves the television's own alone,
+never opens a follow-up turn, and a held one asks for its run at once (the phone knows already that
+its button is held). What its caller is told is read from `progress`.
+
+Media players are not paused for such a turn. Its request is often about what plays ("pause", "next"),
+and Home Assistant does that only to a player that plays; and a player that the request paused must
+stay paused, which a pause and a resume of our own around it could undo. Other sound, the players'
+too, is turned down instead: from the start while a phone listens, so that its microphone hears the
+person and not the television, and for a typed request only when the answer is spoken. With `ducking`
+off, the players that play then are paused for the spoken answer (`pause_playback`). What an earlier
+exchange at the television had paused plays again before the turn starts.
 """
 
 from dataclasses import dataclass, field
 
-from . import events
+from . import events, remote
+from .remote import LOCAL, Origin
 from .settings import AUTO, Settings
 
 IDLE = "idle"
@@ -107,6 +121,8 @@ class StartRun:
     conversation_id: str | None
     # Push-to-talk: Home Assistant must not end the audio when it hears silence.
     hold: bool = False
+    # A typed request: the run starts with the agent, and takes no audio.
+    text: str | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +210,17 @@ class _Turn:
     heard: bool = False
     # The answer was spoken to its end.
     spoken: bool = False
+    # A turn from Couchloom Cast: where it comes from, the words typed, the conversation it is in.
+    origin: Origin = LOCAL
+    text: str | None = None
+    conversation_id: str | None = None
+    # What was heard: a guess of the local recogniser until `final`.
+    transcript: str = ""
+    final: bool = False
+    result: events.IntentDone | None = None
+    failure: str | None = None
+    # The request had reached the agent when the turn failed, or may have.
+    sent: bool = False
 
 
 @dataclass
@@ -265,6 +292,39 @@ class Session:
         """Whether a question Home Assistant asked back waits for a press of the button."""
         return self.reply_until is not None
 
+    @property
+    def origin(self) -> Origin:
+        """Where the turn in progress comes from."""
+        return self._turn.origin if self._turn else LOCAL
+
+    @property
+    def showing(self) -> bool:
+        """Whether the turn is over but for its answer (or error) being read: nothing runs or is
+        spoken any more, so a turn from Couchloom Cast may take its place."""
+        turn = self._turn
+        if turn is None:
+            return False
+        return self.state == ERROR or (
+            self.state in (RESPONDING, EXECUTING) and turn.run_ended and not turn.playing
+        )
+
+    @property
+    def progress(self) -> remote.Progress | None:
+        """How far the turn in progress is, for the caller that handed it over."""
+        turn = self._turn
+        if turn is None:
+            return None
+        return remote.Progress(
+            state=LISTENING if self.state in (WAKE, LISTENING) else self.state,
+            transcript=turn.transcript,
+            final=turn.final,
+            answer=turn.answer,
+            result=turn.result,
+            follow_up=turn.result is not None and turn.result.continue_conversation and turn.heard,
+            failure=turn.failure,
+            sent=turn.sent,
+        )
+
     def conversation(self, now: float) -> bool:
         """Whether the next turn continues the last conversation."""
         return self.conversation_id is not None and now < self.conversation_until
@@ -281,6 +341,45 @@ class Session:
         if self.state != IDLE:
             return []
         return self._begin(source, now, held=mode == HOLD)
+
+    def open(self, request: remote.OpenRequest, now: float) -> list[Effect]:
+        """Couchloom Cast hands a turn over, when idle or while the last answer is only shown
+        (`showing`), which it replaces: what is ducked then stays so, what is paused plays again."""
+        if self._turn is not None:
+            self.hand_over(now)
+        effects = self.give_back() if self._paused else []
+        self.turns += 1
+        self.reply_until = None
+        self._origin = remote.SOURCE
+        self._turn = _Turn(
+            self.turns,
+            remote.SOURCE,
+            held=request.mode == HOLD,
+            since=now,
+            origin=request.origin,
+            text=request.text,
+            conversation_id=request.conversation_id,
+        )
+        if request.text is None:
+            effects += self._duck()
+        return [*effects, *self._request_run(now)]
+
+    def end_audio(self, now: float) -> list[Effect]:
+        """The caller of a turn that listens has no more audio."""
+        return self._release(now) if self.state == LISTENING else []
+
+    def hand_over(self, now: float) -> list[Effect]:
+        """The turn stops where it is and another takes its place at once: other programs stay
+        paused and ducked for that one. `give_back` puts them back if it does not start after all."""
+        turn = self._turn
+        if turn is None:
+            return []
+        done = "done" if self.showing else "cancelled"
+        self.last_outcome = "error" if self.state == ERROR else done
+        effects = self._stop(turn, now)
+        self._turn = None
+        self._enter(IDLE, None)
+        return effects
 
     def finish(self, now: float) -> tuple[str, list[Effect]]:
         """The button of a held turn was let go: what was heard is sent, and Home Assistant
@@ -322,7 +421,7 @@ class Session:
         self.deadline = None
         self.conversation_id = None
         self.conversation_until = 0.0
-        return True, self._give_back()
+        return True, self.give_back()
 
     def end(self, now: float) -> tuple[bool, list[Effect]]:
         """Back while the assistant is on screen: the turn stops (its run is cancelled, its voice
@@ -366,6 +465,11 @@ class Session:
                 return self._settle(now)
             return self._fail(update.code, now)
         if isinstance(update, events.RunStarted):
+            if turn.text is not None and not turn.run_started:
+                turn.run_started = turn.heard = turn.final = True
+                turn.transcript = turn.text
+                self._enter(PROCESSING, now + self.settings.response_timeout)
+                return [Caption(turn.text, True)]
             if self.state != WAKE or turn.run_started:
                 return []
             turn.run_started = True
@@ -389,6 +493,7 @@ class Session:
         if isinstance(update, events.Transcript):
             effects = self._end_audio(now) if self.state == LISTENING else []
             turn.heard = turn.heard or bool(update.text.strip())
+            turn.transcript, turn.final = update.text, True
             return [*effects, Caption(update.text, True)]
         if isinstance(update, events.ResponseDelta):
             if self.state not in (LISTENING, PROCESSING, RESPONDING):
@@ -400,10 +505,11 @@ class Session:
         if isinstance(update, events.IntentDone):
             effects = self._end_audio(now) if self.state == LISTENING else []
             turn.answer = update.text or turn.answer
+            turn.result = update
             turn.answered = bool(turn.answer)
             # Home Assistant's own decision, and only about words the person said in this turn.
-            turn.follow_up = update.continue_conversation and turn.heard
-            if update.conversation_id:
+            turn.follow_up = update.continue_conversation and turn.heard and not turn.origin.remote
+            if update.conversation_id and not turn.origin.remote:
                 self.conversation_id = update.conversation_id
                 self.conversation_until = now + self.settings.conversation_window
             self._enter(EXECUTING if update.action else RESPONDING, now + self.settings.response_timeout)
@@ -412,7 +518,10 @@ class Session:
             if self.state not in (RESPONDING, EXECUTING) or not self.settings.tts or turn.playing:
                 return []
             turn.playing = True
-            return [Play(update.url)]
+            effects = []
+            if turn.origin.remote:
+                effects = self._duck() if self.settings.ducking or self._ducked else self._pause()
+            return [*effects, Play(update.url)]
         if isinstance(update, events.RunEnded):
             turn.run_ended = True
             if self.state in (RESPONDING, EXECUTING):
@@ -425,6 +534,8 @@ class Session:
         """A guess of the local recogniser while the person speaks."""
         if self.state != LISTENING or not text:
             return []
+        if self._turn is not None:
+            self._turn.transcript = text
         return [Caption(text, False)]
 
     def playback_finished(self, now: float, ok: bool = True) -> list[Effect]:
@@ -454,7 +565,7 @@ class Session:
             # conversation within its window): the exchange is over.
             self.reply_until = None
             self.deadline = None
-            return self._give_back()
+            return self.give_back()
         if self.state == WAKE:
             turn = self._turn
             if turn is not None and not turn.run_requested:
@@ -494,16 +605,21 @@ class Session:
     def _give_way(self) -> list[Effect]:
         """Other programs give way to a new turn: players pause first, then the rest is ducked. A
         reply to a question asked back finds them so already, and does not do it again."""
-        effects: list[Effect] = []
-        if self.settings.pause_playback and not self._paused:
-            self._paused = True
-            effects.append(Pause())
-        if self.settings.ducking and not self._ducked:
-            self._ducked = True
-            effects.append(Duck())
-        return effects
+        return [*self._pause(), *self._duck()]
 
-    def _give_back(self) -> list[Effect]:
+    def _pause(self) -> list[Effect]:
+        if self._paused or not self.settings.pause_playback:
+            return []
+        self._paused = True
+        return [Pause()]
+
+    def _duck(self) -> list[Effect]:
+        if self._ducked or not self.settings.ducking:
+            return []
+        self._ducked = True
+        return [Duck()]
+
+    def give_back(self) -> list[Effect]:
         """The exchange is over: the volumes come back up first, so a player plays again at its
         own volume, then the players paused for it play again."""
         effects: list[Effect] = []
@@ -541,8 +657,11 @@ class Session:
         assert turn is not None
         turn.run_requested = True
         conversation = self.conversation_id if self.conversation(now) else None
-        self._enter(WAKE, now + START_TIMEOUT)
-        return [StartRun(turn.number, conversation, hold=turn.held)]
+        if turn.origin.remote:
+            conversation = turn.conversation_id
+        # A typed request has nothing to listen to.
+        self._enter(WAKE if turn.text is None else PROCESSING, now + START_TIMEOUT)
+        return [StartRun(turn.number, conversation, hold=turn.held, text=turn.text)]
 
     def _release(self, now: float) -> list[Effect]:
         """The end of the audio of a turn that listens (or of a held one in any state)."""
@@ -584,10 +703,21 @@ class Session:
     def _fail(self, code: str, now: float) -> list[Effect]:
         turn = self._turn
         assert turn is not None
+        turn.failure = code
+        turn.sent = self._reached_agent(turn, code)
         effects = self._stop(turn, now)
         self.last_outcome = "error"
         self._enter(ERROR, now + ERROR_HOLD)
         return [*effects, Say(events.message_for(code))]
+
+    @staticmethod
+    def _reached_agent(turn: _Turn, code: str) -> bool:
+        """Whether the agent had the request when the turn failed. In doubt it had: what it was asked
+        may have been done."""
+        if turn.text is not None:
+            # A run that was refused never started; one that was not answered may have.
+            return turn.run_started or code in ("connection-lost", "timeout")
+        return turn.final or (turn.audio_ended and not code.startswith("stt-"))
 
     def _stop(self, turn: _Turn, now: float) -> list[Effect]:
         """Undo what the turn started that is still going."""
@@ -614,7 +744,7 @@ class Session:
         if asked_back and self.settings.follow_up == AUTO:
             if not self._may_follow_up:
                 # Nobody at the television started this, or no turn could start: no microphone.
-                return [*effects, *self._give_back()]
+                return [*effects, *self.give_back()]
             # Home Assistant asked a question back: listen again, in the same conversation. The
             # other programs stay ducked and paused, so the new turn does not duck or pause them a
             # second time.
@@ -627,4 +757,4 @@ class Session:
             self.reply_until = min(now + self.settings.reply_window, self.conversation_until)
             self.deadline = self.reply_until
             return effects
-        return [*effects, *self._give_back()]
+        return [*effects, *self.give_back()]

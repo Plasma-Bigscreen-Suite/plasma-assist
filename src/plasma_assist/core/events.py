@@ -184,6 +184,8 @@ MESSAGES = {
     "not-configured": "Home Assistant is not set up yet.",
     "microphone": "The microphone is not available.",
     "muted": "The microphone is muted.",
+    # The input from Couchloom Cast (remote.py).
+    "overflow": "The sound came faster than it could be sent.",
     "wake-word-timeout": "I didn't hear the wake word.",
     # Never shown: another device took this wake-up, so the turn ends without a word.
     "duplicate_wake_up_detected": "",

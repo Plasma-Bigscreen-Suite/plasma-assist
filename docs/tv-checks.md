@@ -66,4 +66,25 @@ running on the television.
     integration, through Glance) once, and the assistant says nothing.
 17. A command without an area ("turn on the lights") now goes to the television's area.
 
+## A phone's turn
+
+Needs a Couchloom Cast with voice on the television and a paired phone that is allowed to use the
+assistant, to speak and to type.
+
+18. Start a video. On the phone press the microphone button and say "turn on the lights".
+    - The panel shows on the television with the phone's name; the video goes on, turned down; the
+      answer is spoken on the television and shown on the phone; then the video is as loud as before.
+    - Say "pause", then "next song" with music playing: each is done, and the video stays paused.
+19. The same with the answer set to silent: nothing shows or sounds on the television and the video goes
+    on; the light changes; the phone shows the answer.
+20. Type a request on the phone: the panel shows it as the question.
+21. While the phone listens, press Back on the remote: the panel goes and the phone says that the turn
+    was stopped at the television.
+22. While the phone listens, press the assistant button on the remote: the phone's turn ends and the
+    television listens itself.
+23. `plasma-assist mute`, then step 18 again: it works. `plasma-assist unmute`.
+24. Lock the screen while the phone listens: the turn ends, and the phone cannot start another.
+25. `journalctl --user -u plasma-assist.service -g "from cast"` shows one line per turn, without a word of
+    what was said.
+
 Write the result of each step, with the date and the release, in the README's validation log.

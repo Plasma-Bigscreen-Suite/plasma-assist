@@ -20,6 +20,10 @@ itself at the first pause, the run also asks for `input.no_vad`: Home Assistant'
 `wake_word` stage. If a Home Assistant refuses it (`invalid_format`), the run is asked for again
 without it: the turn still works, and Home Assistant may then end it at a long pause.
 
+A typed request (`text`) is a run that starts at `intent` with `input: {"text": ...}` and takes no
+audio: `run-start` then has no `stt_binary_handler_id`, and the first event after it is
+`intent-start` (read in websocket_api.py of Home Assistant 2025.12.0 and 2026.12.0).
+
 A rejected token is not tried again until the credentials change or `poke()` is called: Home
 Assistant counts failed logins and can ban the address.
 
@@ -134,6 +138,8 @@ class Run:
             return
         self.finished = True
         self._connection.runs.pop(self.id, None)
+        # Home Assistant sends nothing more for it: whoever follows `events` is let go here.
+        self._queue.put_nowait(("run-end", None))
         try:
             await self._connection.command({"type": "unsubscribe_events", "subscription": self.id})
         except HomeAssistantError as error:
@@ -496,6 +502,7 @@ class Client:
         wake_word_phrase: str | None = None,
         buffer_seconds: float = 0,
         hold: bool = False,
+        text: str | None = None,
     ) -> Run:
         connection = self._require()
         audio_input: dict[str, Any] = {"sample_rate": SAMPLE_RATE}
@@ -505,7 +512,9 @@ class Client:
             "end_stage": end_stage,
             "input": audio_input,
         }
-        if start_stage == "wake_word":
+        if text is not None:
+            message["input"] = {"text": text}
+        elif start_stage == "wake_word":
             # Listen until the wake word, however long the room stays quiet; Home Assistant keeps
             # this much audio from before the detection for speech to text.
             audio_input.update(timeout=0, audio_seconds_to_buffer=buffer_seconds)

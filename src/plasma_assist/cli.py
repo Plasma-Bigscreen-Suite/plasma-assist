@@ -249,9 +249,19 @@ async def run_service() -> int:
 
     from .adapters import bridge, pipewire
     from .adapters.cards import HomeAssistantCards
-    from .adapters.dbus_api import CALLER, AlreadyRunning, AssistObject, LocalObject, serve
+    from .adapters.dbus_api import (
+        CALLER,
+        CAST,
+        AlreadyRunning,
+        AssistObject,
+        InputObject,
+        LocalObject,
+        owner,
+        serve,
+    )
     from .adapters.glance import GlanceClient
     from .adapters.homeassistant import Client
+    from .adapters.input_stream import open_stream
     from .adapters.interruptions import Interruptions
     from .adapters.lock import ScreenSaverLock
     from .adapters.logind import watch_wake
@@ -265,7 +275,8 @@ async def run_service() -> int:
     store = files.SettingsFile()
     keys = files.CredentialsFile()
     settings = store.load()
-    bus = await MessageBus().connect()
+    # Descriptors: Couchloom Cast hands over a phone's audio as a socket.
+    bus = await MessageBus(negotiate_unix_fd=True).connect()
     holder: list[Service] = []
 
     async def execute(request: str) -> str:
@@ -277,9 +288,10 @@ async def run_service() -> int:
 
     assist = AssistObject(__version__, execute)
     local = LocalObject()
+    source = InputObject()
     try:
         # The name first: it is the single-instance lock, and the bridge looks for it.
-        await serve(bus, assist, local, gone)
+        await serve(bus, assist, local, gone, source)
     except AlreadyRunning as error:
         log.error("%s", error)
         bus.disconnect()
@@ -320,6 +332,16 @@ async def run_service() -> int:
         check=lambda target, token: Client(lambda: None).check(target, token),
         microphones=pipewire.sources,
     )
+
+    async def open_input(request: str, descriptor: int) -> str:
+        caller = CALLER.get()
+
+        async def trusted() -> bool:
+            return caller is not None and caller == await owner(bus, CAST)
+
+        return await open_stream(service.remote.open, request, descriptor, trusted)
+
+    source.open = open_input
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):

@@ -184,6 +184,15 @@ async def test_cancel_mid_run(fake, connected):
     assert len(fake.received.audio[run.id]) == 2
 
 
+async def test_who_follows_a_cancelled_run_is_let_go(fake, connected):
+    fake.behaviour.hold = True
+    run = await connected.run("intent", "intent", text="turn off the light")
+    following = asyncio.create_task(collect(run))
+    await until(lambda: fake.received.runs)
+    await run.cancel()
+    assert (await asyncio.wait_for(following, 5))[-1] == ("run-end", None)
+
+
 async def test_cancel_after_home_assistant_ended_the_run(fake, connected, caplog):
     fake.behaviour.vad_bytes = 2
     run = await connected.run("stt", "tts")
@@ -731,3 +740,24 @@ async def test_a_held_run_refused_for_another_reason_is_not_asked_again(fake, co
     assert error.value.code == "stt-provider-missing"
     assert fake.received.runs == []
     assert connected._connection.runs == {}
+
+
+async def test_a_typed_request_is_a_run_that_starts_at_intent(fake, connected):
+    run = await connected.run("intent", "intent", text="turn off the light", conversation_id="c1")
+    kinds = [kind async for kind, _ in run.events()]
+    assert kinds == ["run-start", "intent-start", "intent-end", "run-end"]
+    (sent,) = fake.received.runs
+    assert sent["input"] == {"text": "turn off the light"}
+    assert (sent["start_stage"], sent["conversation_id"]) == ("intent", "c1")
+    # No audio goes to a run that has no handler for it.
+    await run.send_audio(b"\x00\x00")
+    await run.end_audio()
+    assert run.frames_sent == 0
+
+
+@pytest.mark.parametrize("wrong", [{"sample_rate": 16000}, {"text": 7}])
+async def test_the_fake_refuses_other_input_for_a_typed_request(fake, connected, wrong):
+    message = {"type": "assist_pipeline/run", "start_stage": "intent", "end_stage": "intent", "input": wrong}
+    with pytest.raises(HomeAssistantError) as error:
+        await connected.command(message)
+    assert error.value.code == "invalid_format"

@@ -27,8 +27,9 @@ jobs:
       name: python
       # The television runs Python 3.12.
       python-version: "3.12"
-      # tests/conftest.py starts a private session bus with dbus-daemon.
-      apt-packages: dbus dbus-daemon
+      # tests/conftest.py starts a private session bus with dbus-daemon; xdg-dbus-proxy is what a
+      # Flatpak talks to the bus through (test_descriptor_passing.py).
+      apt-packages: dbus dbus-daemon xdg-dbus-proxy
       # What a television gets, then the tests' tools.
       install: >-
         pip install --require-hashes --only-binary :all:
@@ -65,7 +66,7 @@ jobs:
     with:
       name: py315
       python-version: "3.15"
-      apt-packages: dbus dbus-daemon
+      apt-packages: dbus dbus-daemon xdg-dbus-proxy
       install: >-
         pip install --require-hashes --only-binary :all:
         -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt

@@ -12,6 +12,10 @@ refuses it there, as a stricter schema would). What it simplifies: voice activit
 audio heard", speech to text returns a scripted text, the conversation agent a scripted answer
 (`script` gives one per run, in order; the last one repeats).
 
+A typed request: a run that starts at `intent` takes `input: {"text": ...}` and nothing else, has no
+binary handler, and goes from `run-start` straight to `intent-start` (websocket_api.py and pipeline.py
+of 2025.12.0 and 2026.12.0).
+
 For cards: `get_states` (websocket_api/commands.py) answers `states`; `call_service` with
 `return_response` answers `{"context", "response"}` as Home Assistant does for a service that
 returns data, here `weather.get_forecasts` (weather/services.py: `{entity_id: {"forecast": [...]}}`
@@ -41,6 +45,8 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import WSMsgType, web
+from dbus_fast import Message, MessageType
+from dbus_fast.aio import MessageBus
 
 STAGES = ("wake_word", "stt", "intent", "tts")
 RUN_KEYS = {
@@ -70,6 +76,7 @@ STREAMED_BODY = b"ID3" + bytes(range(256)) * 64
 STREAMED_PIECE = 1000
 TIMERS = "bigscreen_bridge/timers/subscribe"
 TELEVISION = "4f1d0c3a9b8e4d7f8a6b5c4d3e2f1a0b"
+NOT_PLAYING = "No device is playing"
 NO_TIMERS = "Sorry, timers are not supported on this device"
 
 
@@ -111,6 +118,18 @@ class Behaviour:
     # One turn per run, in order, each a dict of the fields above that change (transcript, answer,
     # action, continue_conversation, targets); the last one repeats.
     script: list[dict[str, Any]] = field(default_factory=list)
+    # The conversation id the agent gives a new conversation (None: one per run).
+    conversation: str | None = None
+    # Error codes of a run that fails at speech to text, or at the agent.
+    stt_error: str | None = None
+    intent_error: str | None = None
+    # Seconds before `run-start`: a Home Assistant that is slow to start a run.
+    start_delay: float = 0.0
+    # A request about what plays: this MPRIS call goes to the player with this bus name, if it plays.
+    # Else the agent answers NOT_PLAYING: HassMediaPause and HassMediaNext match only a player that
+    # plays (media_player/intent.py), which the bridge reports from its PlaybackStatus.
+    media_player: str | None = None
+    media_call: str = "Pause"
     # get_states.
     states: list[dict[str, Any]] = field(default_factory=list)
     # weather.get_forecasts: entity id -> hourly forecast.
@@ -466,6 +485,12 @@ class _Connection:
                 return "required key not provided @ data['input']['sample_rate']"
             if set(audio_input) - allowed:
                 return "extra keys not allowed in input"
+        elif message["start_stage"] == "intent":
+            # PipelineStage.INTENT: {Required("input"): {"text": str}}
+            if not isinstance(audio_input, dict) or set(audio_input) != {"text"}:
+                return "expected {'text': str} in input"
+            if not isinstance(audio_input["text"], str):
+                return "expected str @ data['input']['text']"
         conversation = message.get("conversation_id")
         if conversation is not None and not isinstance(conversation, str):
             return "conversation_id must be a string"
@@ -478,8 +503,10 @@ class _Connection:
         self, message: dict[str, Any], handler_id: int, queue: asyncio.Queue[bytes], behaviour: Behaviour
     ) -> None:
         run_id = message["id"]
-        conversation = message.get("conversation_id") or f"01conversation{run_id}"
+        conversation = message.get("conversation_id") or behaviour.conversation or f"01conversation{run_id}"
+        typed = message["start_stage"] == "intent"
         try:
+            await asyncio.sleep(behaviour.start_delay)
             await self.event(
                 run_id,
                 "run-start",
@@ -488,7 +515,7 @@ class _Connection:
                     "language": "en",
                     "conversation_id": conversation,
                     "runner_data": {
-                        "stt_binary_handler_id": handler_id,
+                        "stt_binary_handler_id": None if typed else handler_id,
                         "timeout": message.get("timeout", 300),
                     },
                     "tts_output": {
@@ -514,11 +541,12 @@ class _Connection:
                 output = {"wake_word_id": "okay_nabu", "wake_word_phrase": "Okay Nabu", "timestamp": 500}
                 await self.event(run_id, "wake_word-end", {"wake_word_output": output})
                 heard = 0
-            await self.event(run_id, "stt-start", {"engine": "stt.fake", "metadata": {}})
-            ended = False
+            if not typed:
+                await self.event(run_id, "stt-start", {"engine": "stt.fake", "metadata": {}})
+            ended = typed
             # Without VAD only the end frame ends the audio, however much of it comes.
             vad = not message["input"].get("no_vad", False)
-            while not vad or heard < behaviour.vad_bytes:
+            while not typed and (not vad or heard < behaviour.vad_bytes):
                 chunk = await queue.get()
                 if not chunk:
                     ended = True
@@ -537,10 +565,22 @@ class _Connection:
                 await self.event(run_id, "run-end", None)
                 await self.event(run_id, "error", {"code": "timeout", "message": "Timeout running pipeline"})
                 return
-            await self.event(run_id, "stt-end", {"stt_output": {"text": behaviour.transcript}})
+            if behaviour.stt_error and not typed:
+                await self.event(
+                    run_id, "error", {"code": behaviour.stt_error, "message": "scripted failure"}
+                )
+                await self.event(run_id, "run-end", None)
+                return
+            if not typed:
+                await self.event(run_id, "stt-end", {"stt_output": {"text": behaviour.transcript}})
             await self.event(
                 run_id, "intent-start", {"engine": "conversation.home_assistant", "intent_input": ""}
             )
+            if behaviour.intent_error:
+                code = behaviour.intent_error
+                await self.event(run_id, "error", {"code": code, "message": "scripted failure"})
+                await self.event(run_id, "run-end", None)
+                return
             if behaviour.deltas:
                 await self.event(run_id, "intent-progress", {"chat_log_delta": {"role": "assistant"}})
                 for delta in behaviour.deltas:
@@ -548,6 +588,8 @@ class _Connection:
             answer = behaviour.answer
             if behaviour.timer is not None and not await self.start_timer(message, behaviour.timer):
                 answer = NO_TIMERS
+            if behaviour.media_player and not await media(behaviour.media_player, behaviour.media_call):
+                answer = NOT_PLAYING
             response = {
                 "speech": {"plain": {"speech": answer, "extra_data": None}},
                 "card": {},
@@ -593,6 +635,28 @@ class _Connection:
         finally:
             self.handlers[handler_id - 1] = None
             self.tasks.pop(run_id, None)
+
+
+async def media(name: str, member: str) -> bool:  # pragma: no cover - only in the program below
+    """What the bridge does for a media action: whether the player played, and was called."""
+    bus = await MessageBus().connect()
+
+    async def call(interface: str, member: str, signature: str = "", body: list[Any] | None = None) -> Any:
+        path = "/org/mpris/MediaPlayer2"
+        reply = await bus.call(Message(name, path, interface, member, signature=signature, body=body or []))
+        assert reply.message_type == MessageType.METHOD_RETURN, reply.body
+        return reply.body
+
+    try:
+        player = "org.mpris.MediaPlayer2.Player"
+        properties = "org.freedesktop.DBus.Properties"
+        (status,) = await call(properties, "Get", "ss", [player, "PlaybackStatus"])
+        if status.value != "Playing":
+            return False
+        await call(player, member)
+        return True
+    finally:
+        bus.disconnect()
 
 
 async def main(path: str) -> None:  # pragma: no cover - the integration tests run it as a program

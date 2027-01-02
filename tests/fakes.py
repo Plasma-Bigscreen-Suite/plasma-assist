@@ -110,6 +110,7 @@ class FakeHomeAssistant:
         wake_word_phrase=None,
         buffer_seconds=0,
         hold=False,
+        text=None,
     ):
         self.requests.append(
             {
@@ -123,6 +124,8 @@ class FakeHomeAssistant:
         )
         if hold:
             self.requests[-1]["hold"] = True
+        if text is not None:
+            self.requests[-1]["text"] = text
         if self.refuse:
             raise Unreachable(self.refuse)
         run = FakeRun(len(self.runs) + 1)
@@ -441,6 +444,7 @@ class RecordingPublisher:
     presents: list[bool] = field(default_factory=list)
     expansions: list[str] = field(default_factory=list)
     expandables: list[bool] = field(default_factory=list)
+    origins: list[str] = field(default_factory=list)
     clock: Any = None
 
     def presented(self, on: bool) -> None:
@@ -451,6 +455,9 @@ class RecordingPublisher:
 
     def expandable(self, on: bool) -> None:
         self.expandables.append(on)
+
+    def origin(self, label: str) -> None:
+        self.origins.append(label)
 
     def state(self, state: str) -> None:
         self.states.append(state)

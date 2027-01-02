@@ -31,7 +31,7 @@ jobs:
         files.kde.org
       name: python
       python-version: "3.12"
-      apt-packages: dbus dbus-daemon
+      apt-packages: dbus dbus-daemon xdg-dbus-proxy
       install: >-
         pip install --require-hashes --only-binary :all:
         -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt
@@ -62,7 +62,7 @@ jobs:
       blackhole-hosts: *neon
       name: py315
       python-version: "3.15"
-      apt-packages: dbus dbus-daemon
+      apt-packages: dbus dbus-daemon xdg-dbus-proxy
       install: >-
         pip install --require-hashes --only-binary :all:
         -r src/plasma_assist/requirements/tv.txt -r src/plasma_assist/requirements/wakeword.txt

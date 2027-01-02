@@ -182,6 +182,7 @@ runtime_qt() {
 unsuitable() {
     said=$(misfit "$1")
     [ -z "$said" ] || { echo "$said"; return; }
+    [ -f "$1/BUILD-INFO" ] || return 0
     for library in "qt Qt" "layer-shell-qt LayerShellQt"; do
         needed=$(sed -n "s/^${library% *} \([0-9][0-9.]*\)\$/\1/p" "$1/BUILD-INFO" 2>/dev/null)
         [ -n "$needed" ] || continue

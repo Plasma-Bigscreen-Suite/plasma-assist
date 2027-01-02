@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,10 @@ class Television(Base):
 
     def works(self, version: str) -> None:
         assert self.runs(version), self.log()
+        # It is read before it is started.
+        deadline = time.monotonic() + 60
+        while not self.shows() and time.monotonic() < deadline:
+            time.sleep(0.5)
         assert self.shows(), self.log()
 
 
@@ -173,9 +178,13 @@ def test_a_release_that_does_not_start_is_undone(tv):
 
 def test_the_service_does_not_start_one_that_was_installed(tv, tmp_path):
     """By an earlier release, while there was an emulator."""
+    tv.program().unlink()
     shutil.copy(unpacked(tmp_path), tv.program())
     tv.run("systemctl", "--user", "restart", "plasma-assist.service")
     assert tv.runs("99.1.0"), tv.log()
+    deadline = time.monotonic() + 60
+    while "the overlay is not started" not in tv.log() and time.monotonic() < deadline:
+        time.sleep(0.5)
     assert "the overlay is not started (plasma-assist-overlay: it is for x86_64" in tv.log()
     # Installing again repairs it.
     tv.publish_this("99.1.1")

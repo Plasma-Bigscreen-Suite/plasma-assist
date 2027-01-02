@@ -406,6 +406,17 @@ def test_without_python_nothing_happens(home):
     assert result.returncode == 1 and "needs python3" in result.stderr
 
 
+def test_an_overlay_that_does_not_say_what_it_was_built_with(home, tmp_path):
+    """Its files were compared, and it starts."""
+    archive = tmp_path / "plain.tar.gz"
+    home.overlay()
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(home.tmp / "overlay-tree/bin", arcname="./bin")
+    result = home.run("packaging/install.sh", "--overlay", str(archive))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home.release() / "bin/plasma-assist-overlay").is_file()
+
+
 def test_a_failed_self_test_builds_the_overlay(home):
     result = home.install(STUB_SELF_TEST_EXIT="1")
     calls = home.calls()

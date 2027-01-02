@@ -3,6 +3,8 @@
 #include "core/assistmodel.h"
 #include "core/demo.h"
 #include "service/assistclient.h"
+#include "service/displayclient.h"
+#include "service/filmview.h"
 #include "service/layerwindow.h"
 
 #include <QCommandLineParser>
@@ -123,7 +125,7 @@ bool OverlayViews::load(QString *errors)
     return errors->isEmpty();
 }
 
-void OverlayViews::follow(QSize screen)
+void OverlayViews::place(QSize screen)
 {
     m_appearance->setScreen(screen);
     configureLayer(m_main.get(), LayerRole::Fullscreen);
@@ -131,27 +133,104 @@ void OverlayViews::follow(QSize screen)
     // Sized now, not at the first resize event of the platform: the panel's place depends on it.
     m_main->rootObject()->setSize(QSizeF(screen));
     configureLayer(m_dot.get(), LayerRole::Dot, m_appearance->scale(), m_appearance->margin());
+}
+
+void OverlayViews::showMain()
+{
+    if (m_onDesktop && m_model->visible()) {
+        m_hide.stop();
+        m_main->setVisible(true);
+    } else if (m_main->isVisible() && !m_hide.isActive()) {
+        m_hide.start();
+    }
+}
+
+void OverlayViews::showDot()
+{
+    m_dot->setVisible(m_onDesktop && m_model->dotVisible());
+}
+
+void OverlayViews::follow(QSize screen)
+{
+    place(screen);
     // Shown at once; hidden once the panel has left (it slides or fades out first).
     m_hide.setSingleShot(true);
     m_hide.setInterval(m_appearance->exitDuration());
     QObject::connect(&m_hide, &QTimer::timeout, m_main.get(), [this] {
         m_main->setVisible(false);
     });
-    const auto showMain = [this] {
-        if (m_model->visible()) {
-            m_hide.stop();
-            m_main->setVisible(true);
-        } else if (m_main->isVisible() && !m_hide.isActive()) {
-            m_hide.start();
-        }
-    };
-    const auto showDot = [this] {
-        m_dot->setVisible(m_model->dotVisible());
-    };
-    QObject::connect(m_model, &AssistModel::visibleChanged, m_main.get(), showMain);
-    QObject::connect(m_model, &AssistModel::dotVisibleChanged, m_dot.get(), showDot);
+    QObject::connect(m_model, &AssistModel::visibleChanged, m_main.get(), [this] {
+        showMain();
+    });
+    QObject::connect(m_model, &AssistModel::dotVisibleChanged, m_dot.get(), [this] {
+        showDot();
+    });
     showMain();
     showDot();
+}
+
+void OverlayViews::leaveDesktop()
+{
+    m_onDesktop = false;
+    m_hide.stop();
+    m_main->setVisible(false);
+    m_dot->setVisible(false);
+}
+
+void OverlayViews::returnToDesktop(QSize screen)
+{
+    if (m_onDesktop || screen.isEmpty()) {
+        return;
+    }
+    m_onDesktop = true;
+    // The screen of before is gone, even when this is the same television.
+    m_main->setScreen(QGuiApplication::primaryScreen());
+    m_dot->setScreen(QGuiApplication::primaryScreen());
+    place(screen);
+    showMain();
+    showDot();
+}
+
+Stage::Stage(OverlayViews *views, DisplayClient *display, AssistModel *model, const Appearance &appearance, bool shaderAvailable, const QString &root)
+    : m_views(views)
+    , m_display(display)
+    , m_model(model)
+    , m_appearance(appearance)
+    , m_shaderAvailable(shaderAvailable)
+    , m_root(root)
+{
+    connect(m_display, &DisplayClient::changed, this, &Stage::choose);
+    // The display may be free before the desktop has its screen back.
+    connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, &Stage::returnToDesktop);
+}
+
+Stage::~Stage() = default;
+
+void Stage::choose()
+{
+    if (m_display->film() != m_film) {
+        m_film = m_display->film();
+        m_filmView.reset();
+        if (m_film) {
+            m_filmView = std::make_unique<FilmView>(m_model, m_appearance, m_shaderAvailable, m_root, *m_film, m_display);
+            if (!m_filmView->load()) {
+                m_filmView.reset();
+            }
+        }
+    }
+    if (m_display->inUse()) {
+        m_views->leaveDesktop();
+    } else {
+        returnToDesktop();
+    }
+}
+
+void Stage::returnToDesktop()
+{
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    if (screen && !m_display->inUse()) {
+        m_views->returnToDesktop(screen->size());
+    }
 }
 
 std::optional<int> answerWithoutWindows(const QStringList &arguments)
@@ -194,6 +273,12 @@ int runOverlay(QGuiApplication &app, const QStringList &arguments, const QString
     quitOnSignals(app);
     views.follow(app.primaryScreen()->size());
 
+    std::unique_ptr<DisplayClient> display;
+    std::unique_ptr<Stage> stage;
+    if (QDBusConnection::sessionBus().isConnected()) { // the scripted turn needs no bus
+        display = std::make_unique<DisplayClient>(QDBusConnection::sessionBus());
+        stage = std::make_unique<Stage>(&views, display.get(), &model, options.appearance, shaderAvailable, root);
+    }
     std::unique_ptr<AssistClient> client;
     DemoScript script;
     QElapsedTimer clock;

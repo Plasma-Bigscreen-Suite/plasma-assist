@@ -141,15 +141,21 @@ jobs:
         tst_assistmodel
         tst_appearance
         tst_demo
+        tst_film
         tst_settingsmodel
       expected-component: |
         tst_assistclient
         tst_layerwindow
         tst_views
+        tst_displayclient
+        tst_filmview
+        tst_filmview_gl_1
+        tst_filmview_gl_2_25
         tst_settingsviews
         tst_settingsclient
       expected-integration: |
         tst_process
+        tst_film_process
         tst_with_service
         tst_settings_process
 

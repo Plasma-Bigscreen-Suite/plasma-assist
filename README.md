@@ -202,6 +202,22 @@ whole file. Only a press, with `tap` alone, is the older single action:
 tap = { dbus = { service = "org.bigscreen.Assist", path = "/org/bigscreen/Assist", interface = "org.bigscreen.Assist", method = "Execute", args = ['{"id": "{id}", "command": "activate", "source": "remote"}'] } }
 ```
 
+### Over a Dolby Vision film
+
+A Dolby Vision film has the television to itself: the desktop is not visible while it plays. Its
+player shows images of other programs over the film (`org.bigscreen.ExclusiveDisplay.Overlays` on
+the session bus), and the overlay uses that: the same panel, glow and microphone dot, drawn by the same views
+without a window, at the desktop's size and scale. They change as often as the film's player
+allows; above 30 Hz the motion is `reduced`. When the display comes back during a turn, the turn goes
+on in the normal overlay. Without that service, nothing of this happens.
+
+- The bridge is asked to leave the film's picture up while the turn has the sound output
+  (`"display":"keep"`; a bridge that does not know it is asked again without it).
+- A film that sends its sound to the receiver untouched, and does not close the sound output, would
+  drown out the voice: the answer is then shown, with "Couldn't play the answer", and not spoken.
+- The film's player has the remote. The assistant button and Back's `back` command keep working, as
+  the remote sends them over D-Bus; cards (`expand`) need the desktop, which Glance asks for.
+
 ### Back
 
 The overlay never takes the keyboard: it is a layer-shell surface with an empty input region, so
@@ -351,6 +367,10 @@ microphone, speakers or display):
   checked on the rendered pixels too), the question kept while the answer streams in, the slide
   and the fade, and that the surface asks for no keyboard. Offscreen pictures:
   [docs/screenshots](docs/screenshots).
+- The overlay in a film's picture, against a fake `org.bigscreen.ExclusiveDisplay`: that what the
+  player gets equals a grab of the real window (within 2 of 255 a channel; with the software renderer
+  and with OpenGL, at 1920x1080 and at 3840x2160 with a scale of 2.25), the rate and the limits, renewal, what
+  is refused, and the display coming back during a turn.
 - Back and cards: every `back` result, the card closed on Glance itself, a card for a turn that
   is over never opened, at the service level with fakes and with the real service program, the
   fake Home Assistant (a weather question with its forecast, a question asked back and answered
@@ -385,6 +405,8 @@ Not yet checked on the television itself:
   Stremio, Chromium, mpv) through MPRIS.
 - That the voice is heard over HDMI after the real bridge had Stremio close the sound output of a
   film with Dolby Atmos.
+- The overlay and the voice during a real Dolby Vision film, with decoded sound and with
+  passthrough: [docs/tv-checks.md](docs/tv-checks.md).
 - The installer, the nightly update and a rollback, run for real.
 
 ### Shared Qt settings controls

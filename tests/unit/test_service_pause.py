@@ -1008,3 +1008,50 @@ async def test_commands_are_carried_out_while_the_bridge_has_not_answered(comman
     w.sound.gate.set()
     await settle(60)
     assert w.sound.ended() == ["i1"] and w.player.played == []
+
+
+# While a film has the television to itself.
+
+
+async def test_a_film_that_has_the_television_keeps_its_picture_for_the_turn():
+    w = await with_bridge()
+    await answered(w)
+    w.player.finish()
+    await w.clock.advance(20)
+    w.display.sound = "pcm"
+    await answered(w)
+    assert w.sound.kept_display == [False, True]
+    assert len(w.player.played) == 2  # mixed into the film's sound
+
+
+@pytest.mark.parametrize(
+    "film, output, spoken",
+    [
+        ("passthrough", "free", True),
+        ("passthrough", "unknown", True),
+        ("passthrough", "busy", False),
+        ("passthrough", None, False),
+        ("pcm", "busy", True),
+        ("pcm", None, True),
+        ("", "busy", True),
+        (None, "busy", True),
+    ],
+)
+async def test_an_answer_a_film_would_drown_out_is_shown_and_not_spoken(film, output, spoken):
+    w = await with_bridge()
+    w.display.sound, w.sound.output = film, output
+    await answered(w)
+    assert w.publisher.responses[-1] == "It is 21 degrees"
+    assert w.player.played == ([b"ID3 answer"] if spoken else [])
+    assert w.publisher.playbacks == ([] if spoken else ["failed"])
+    w.player.finish()
+    await w.clock.advance(60)
+    assert w.state == "idle"
+    assert w.order[-1] == ("release" if output else "resume")
+
+
+async def test_without_the_bridge_an_answer_over_passthrough_is_shown_only():
+    w = await world()
+    w.display.sound = "passthrough"
+    await answered(w)
+    assert w.player.played == [] and w.publisher.playbacks == ["failed"]

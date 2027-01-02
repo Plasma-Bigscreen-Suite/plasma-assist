@@ -31,6 +31,7 @@ add_library(assistcore STATIC
     src/core/assistmodel.cpp
     src/core/appearance.cpp
     src/core/demo.cpp
+    src/core/film.cpp
     src/core/settingsmodel.cpp
 )
 target_include_directories(assistcore PUBLIC src)
@@ -41,6 +42,9 @@ assist_flags(assistcore)
 add_library(assistservice STATIC
     src/service/assistclient.cpp
     src/service/layerwindow.cpp
+    src/service/displayclient.cpp
+    src/service/offscreenview.cpp
+    src/service/filmview.cpp
     src/service/app.cpp
 )
 target_link_libraries(assistservice PUBLIC assistcore Qt6::Quick Qt6::DBus LayerShellQt::Interface)

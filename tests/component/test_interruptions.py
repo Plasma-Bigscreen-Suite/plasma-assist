@@ -18,6 +18,7 @@ from tests.helpers import until
 
 FULL = '{"release_audio":true,"resume":true}'
 RELEASE = '{"release_audio":true}'
+KEEP = '{"release_audio":true,"resume":true,"display":"keep"}'
 REASON = "assist_speech"
 
 
@@ -87,6 +88,25 @@ async def test_invalid_args_retries_without_resume_once(fake, sound):
     fake.refuse = ErrorType.INVALID_ARGS.value
     assert await sound.take(REASON) is None
     assert [options for _, _, options in fake.begun] == [FULL, RELEASE]
+
+
+async def test_a_film_may_keep_the_display(fake, sound):
+    hold = await sound.take(REASON, keep_display=True)
+    assert hold is not None and hold.output == "free"
+    assert [options for _, _, options in fake.begun] == [KEEP]
+
+
+async def test_a_bridge_that_does_not_know_the_display_is_asked_without_it(fake, sound):
+    fake.no_display = True
+    assert await sound.take(REASON, keep_display=True) is not None
+    assert [options for _, _, options in fake.begun] == [KEEP, FULL]
+    fake.begun.clear()
+    fake.no_resume = True
+    assert await sound.take(REASON, keep_display=True) is not None
+    assert [options for _, _, options in fake.begun] == [KEEP, FULL, RELEASE]
+    fake.begun.clear()
+    assert await sound.take(REASON, wanted=lambda: False, keep_display=True) is None
+    assert [options for _, _, options in fake.begun] == [KEEP]
 
 
 async def test_timeout_sends_no_second_begin(fake, sound):

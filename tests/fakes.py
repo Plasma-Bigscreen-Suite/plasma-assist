@@ -275,6 +275,7 @@ class FakeSound:
         self.list_fails = False  # `reconcile` learns nothing, and is still to be done
         self.answer: Any = None
         self.reasons: list[str] = []
+        self.kept_display: list[bool] = []  # whether each `take` left a film's picture up
         self.active: list[str] = []
         self.held: set[str] = set()
         self.released: list[str] = []
@@ -295,7 +296,8 @@ class FakeSound:
         self.held.clear()
         self.changed()
 
-    async def take(self, reason: str, late=None, wanted=lambda: True) -> Hold | None:
+    async def take(self, reason: str, late=None, wanted=lambda: True, keep_display=False) -> Hold | None:
+        self.kept_display.append(keep_display)
         self.wanted = wanted
         self.reasons.append(reason)
         self.order.append("take")
@@ -347,6 +349,16 @@ class FakeSound:
         twice = [i for n, i in enumerate(self.releases) if i in self.releases[:n]]
         assert twice == list(again), f"released again: {twice}"
         return self.released
+
+
+class FakeDisplay:
+    """The television. `sound` None: no film has it."""
+
+    def __init__(self) -> None:
+        self.sound: str | None = None
+
+    async def film_sound(self) -> str | None:
+        return self.sound
 
 
 class FakeLock:
@@ -658,6 +670,7 @@ class World:
         self.media = FakeMediaPlayers(self.order)
         # `sound`: with the bridge's interruptions; else the service is given none.
         self.sound = FakeSound(self.order)
+        self.display = FakeDisplay()
         self.lock = FakeLock()
         self.overlay = FakeOverlay()
         self.window = FakeWindow()
@@ -687,6 +700,7 @@ class World:
             ducker=self.ducker,
             media=self.media,
             sound=self.sound if sound else None,
+            display=self.display,
             lock=self.lock,
             overlay=self.overlay,
             publisher=self.publisher,

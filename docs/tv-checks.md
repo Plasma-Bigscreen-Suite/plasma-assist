@@ -66,4 +66,23 @@ running on the television.
     integration, through Glance) once, and the assistant says nothing.
 17. A command without an area ("turn on the lights") now goes to the television's area.
 
+## A Dolby Vision film
+
+Needs the player that gives `org.bigscreen.ExclusiveDisplay`, and the bridge.
+
+18. Start a Dolby Vision film with decoded sound (PCM). Press the assistant button and ask for the
+    weather.
+    - The film pauses with its picture up; the television stays in Dolby Vision. The glow, the panel
+      and the waveform look as they do over a normal film: size, place, font, colours.
+    - The answer is heard and read; then everything goes and the film plays on.
+19. The same with a 50 or 60 Hz film: the panel fades in instead of sliding, the film does not
+    stutter.
+20. The same with passthrough (Dolby Atmos). The answer is heard; or, if the player keeps the sound
+    output, it is shown with "Couldn't play the answer". The film's sound comes back.
+21. Ask, and press Home while the answer is still on the screen.
+    - The desktop comes back and shows the same question and answer.
+22. `systemctl --user kill -s STOP plasma-assist.service` while the panel is in the film: it is
+    gone within ten seconds. Then `-s CONT`.
+23. `journalctl --user -u plasma-assist.service -g "no picture of|does not show"` shows nothing.
+
 Write the result of each step, with the date and the release, in the README's validation log.

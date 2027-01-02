@@ -48,6 +48,7 @@ done
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/plasma-assist
 config=${XDG_CONFIG_HOME:-$HOME/.config}/plasma-assist
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 releases=$data/releases
 case "$data" in
     *'|'*|*'&'*|*'\'*) echo "Cannot install under $data" >&2; exit 1 ;;
@@ -56,6 +57,10 @@ esac
 command -v python3 >/dev/null 2>&1 || { echo "install.sh needs python3" >&2; exit 1; }
 python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
     echo "Plasma Assist needs Python 3.12 or newer" >&2; exit 1; }
+# shellcheck source=packaging/services.sh
+. "$here/services.sh"
+# What a staged release will run under is found out when it is switched to (activate.sh).
+[ "$stage_only" -eq 1 ] || choose_services
 
 if [ -n "$wheel" ]; then
     name=$(basename -- "$wheel")
@@ -552,7 +557,9 @@ It needs a 64-bit Intel or AMD, ARM or RISC-V system and Python 3.12 to 3.15. No
     # pip and uv write the venv's own Python into its scripts' first lines: the staging folder's,
     # which is renamed below. Point them at the release's, or no script runs after the switch.
     for script in "$staging"/venv/bin/*; do
-        if [ -f "$script" ] && [ ! -L "$script" ] && grep -qsIF "$staging/venv/" "$script"; then
+        # Not in a program: uv's Python may be one.
+        if [ -f "$script" ] && [ ! -L "$script" ] && [ "$(head -c 4 "$script" | tail -c 3)" != ELF ] &&
+            grep -qsF "$staging/venv/" "$script"; then
             sed -i "s|$staging/venv/|$release/venv/|g" "$script"
         fi
     done
@@ -575,7 +582,15 @@ fi
 # --no-auto-update. Only an installation from nothing turns it on. After --no-start the timer is off
 # too, but so is the service.
 switched_off() {
-    [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/plasma-assist-update.timer" ] || return 1
+    case "$services" in
+        systemd) ;;
+        suite)
+            suite_knows plasma-assist-update.timer || return 1
+            case "$answer" in *'"enabled":false'*) return 0 ;; *) return 1 ;; esac
+            ;;
+        *) return 1 ;;
+    esac
+    [ -f "$units/plasma-assist-update.timer" ] || return 1
     case "$(systemctl --user is-enabled plasma-assist-update.timer 2>/dev/null)" in
         disabled|masked*) ;;
         *) return 1 ;;
@@ -584,22 +599,48 @@ switched_off() {
 }
 stays_off=0
 if [ "$start" -eq 1 ] && [ "$auto_update" -eq 1 ] && switched_off; then stays_off=1; fi
-sh "$release/share/plasma-assist/packaging/activate.sh" "$release"
+PLASMA_ASSIST_SERVICES=$services sh "$release/share/plasma-assist/packaging/activate.sh" "$release"
 
+# The suite starts the services itself when this script has ended, and sees whether they stay up.
+[ "$called" -eq 0 ] || exit 0
+if [ "$services" = none ]; then
+    echo "It was installed WITHOUT its services: nothing here starts it at login or updates it at night,"
+    echo "because no systemd user manager answers and the suite's command (bigscreen-suite) cannot do it."
+    echo "  To have both, install the suite, which can run services without systemd, then run this again:"
+    echo "    curl -fsSL https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite/releases/latest/download/get.sh | sh"
+    echo "  When this system does use systemd, run this again from a terminal in your desktop session."
+    echo "  Until then, in your session: PLASMA_ASSIST_OVERLAY=$data/current/bin/plasma-assist-overlay \\"
+    echo "    PLASMA_ASSIST_SETTINGS=$data/current/bin/plasma-assist-settings $data/current/venv/bin/plasma-assist-voice"
+    echo "  and to update: $HOME/.local/bin/plasma-assist update"
+    exit 0
+fi
+if [ "$services" = suite ]; then
+    timer_on="bigscreen-suite service auto-update plasma-assist-update.timer on"
+    timer_off="bigscreen-suite service auto-update plasma-assist-update.timer off"
+    service_on="bigscreen-suite service enable plasma-assist.service && bigscreen-suite service start plasma-assist.service"
+    control() { run_suite service "$@"; }
+else
+    timer_on="systemctl --user enable --now plasma-assist-update.timer"
+    timer_off="systemctl --user disable --now plasma-assist-update.timer"
+    service_on="systemctl --user enable --now plasma-assist"
+    control() {
+        if [ "${2##*.}" = timer ]; then systemctl --user "$1" --now "$2"; else systemctl --user "$@"; fi
+    }
+fi
 if [ "$start" -eq 1 ]; then
     if [ "$stays_off" -eq 1 ]; then
         echo "Its nightly update is switched off and stays off. To turn it on, use Assist Settings or:"
-        echo "    systemctl --user enable --now plasma-assist-update.timer"
+        echo "    $timer_on"
     elif [ "$auto_update" -eq 1 ]; then
-        systemctl --user enable --now plasma-assist-update.timer
+        control enable plasma-assist-update.timer
         echo "Plasma Assist installs new versions by itself, at night, when it is idle. Turn that off with:"
-        echo "    systemctl --user disable --now plasma-assist-update.timer"
+        echo "    $timer_off"
     else
-        systemctl --user disable --now plasma-assist-update.timer 2>/dev/null || true
+        control disable plasma-assist-update.timer 2>/dev/null || true
     fi
-    systemctl --user enable plasma-assist.service
-    systemctl --user restart plasma-assist.service
+    control enable plasma-assist.service
+    control restart plasma-assist.service
     echo "Started. Next: plasma-assist setup"
 else
-    echo "Installed. Start it with: systemctl --user enable --now plasma-assist"
+    echo "Installed. Start it with: $service_on"
 fi

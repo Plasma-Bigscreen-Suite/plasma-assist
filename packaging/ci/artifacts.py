@@ -3,8 +3,8 @@ are in DIST (the suite's docs/contracts.md, section 18), read from the built fil
 
     python3 packaging/ci/artifacts.py --suite bigscreen-suite-X.Y.Z.pyz --version X.Y.Z [--cpu-level L] DIST
 
-The files are read, and the result, requirements.json and capabilities.toml checked, by the suite's own
-code (suite.sh gets it), so what passes here is what it accepts.
+The files are read, and the result, services.json.in, requirements.json and capabilities.toml checked,
+by the suite's own code (suite.sh gets it), so what passes here is what it accepts.
 """
 
 import argparse
@@ -12,6 +12,7 @@ import hashlib
 import json
 import sys
 import tarfile
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -78,8 +79,16 @@ def describe(probe, archive: Path, cpu_level: str) -> dict:
 def check(text: str) -> None:
     """The files of the contract, by the code that reads them on a television."""
     from bigscreen_suite import instructions, programs, requirements
+    from bigscreen_suite.services import spec
 
     programs.builds(text, NAME)
+    with tempfile.TemporaryDirectory() as folder:
+        services = Path(folder) / "services.json"
+        text = (PACKAGING / "services.json.in").read_text()
+        services.write_text(text.replace("@DATA@", "/home/tv/data").replace("@BACKEND@", "suite"))
+        names = [service.name for service in spec.shipped(services, NAME)]
+    if names != [NAME, f"{NAME}-update"]:
+        fail(f"services.json.in describes {names}")
     needs = requirements.check(json.loads((PACKAGING / "requirements.json").read_text()))
     if needs["component"] != NAME:
         fail(f"requirements.json is about {needs['component']}")

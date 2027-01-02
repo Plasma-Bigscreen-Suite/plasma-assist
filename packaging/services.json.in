@@ -1,0 +1,16 @@
+{"schema": 1, "backend": "@BACKEND@", "services": [
+  {"name": "plasma-assist",
+   "description": "Plasma Assist: talk to Home Assistant from the TV",
+   "program": ["@DATA@/current/venv/bin/plasma-assist-voice"],
+   "environment": {"PLASMA_ASSIST_OVERLAY": "@DATA@/current/bin/plasma-assist-overlay",
+                   "PLASMA_ASSIST_SETTINGS": "@DATA@/current/bin/plasma-assist-settings"},
+   "after": ["session", "pipewire"],
+   "bus_name": "org.bigscreen.Assist",
+   "restart": {"when": "on-failure", "delay": 2, "limit": 5, "within": 60}},
+  {"name": "plasma-assist-update",
+   "description": "Plasma Assist: install a newer release when the assistant is idle",
+   "program": ["@DATA@/current/venv/bin/plasma-assist", "update"],
+   "environment": {"PLASMA_ASSIST_NIGHTLY": "1"},
+   "restart": {"when": "on-failure", "delay": 300, "limit": 4, "within": 3600},
+   "schedule": {"at": "04:40", "spread": 1800, "after_session": 120}}
+]}

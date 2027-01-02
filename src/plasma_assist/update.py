@@ -20,6 +20,7 @@ was installed here (adapters/tools.py) or the person asks.
 Every side effect is passed in, so the steps can be tested without a network or a service.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -31,7 +32,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 from typing import Any
 
 from .adapters import tools
@@ -40,7 +41,11 @@ from .core.versions import REPOSITORY, newer, tag_of
 LATEST = f"https://github.com/{REPOSITORY}/releases/latest"
 DOWNLOAD = f"https://github.com/{REPOSITORY}/releases/download"
 UNIT = "plasma-assist.service"
+UPDATE_UNIT = "plasma-assist-update.service"
+TIMER = "plasma-assist-update.timer"
+SERVICES = "services.json"  # written by activate.sh where systemd does not run the services
 POLL = 5.0
+SUITE_WAIT = 60.0  # for one answer of bigscreen-suite
 STATUS = Path("state") / "update.json"
 # install.sh's exit status when the release's libraries have no build for this computer. It has also
 # written "vX.Y.Z no-build" into state/bad-versions, so the release is not downloaded every night.
@@ -129,6 +134,35 @@ def programs(data: Path, version: str) -> str:
     if lacking := first_line(about / "NO_OVERLAY"):
         return f" It works by voice without visuals ({lacking}); run its installer again to have them."
     return ""
+
+
+def described(data: Path) -> bool:
+    """Whether something else than systemd runs the services of this installation, or nothing."""
+    return (data / SERVICES).is_file()
+
+
+def suite_command() -> str:
+    """Where the suite puts its command, and nowhere else."""
+    return str(Path.home() / ".local" / "bin" / "bigscreen-suite")
+
+
+def manager(data: Path, runner: Callable[..., CompletedProcess]) -> list[str] | None:
+    """What to put before `restart plasma-assist.service`; None when nothing here restarts it. Raises
+    UpdateError when what did run it does not know it."""
+    if not described(data):
+        systemctl = ["systemctl", "--user"]
+        if runner([*systemctl, "cat", UNIT], capture_output=True).returncode != 0:
+            raise UpdateError(f"{UNIT} is not installed as a user unit; nothing was switched")
+        return systemctl
+    suite = [suite_command(), "service"]
+    with contextlib.suppress(OSError, TimeoutExpired):
+        # 0: it is up, 3: it is not.
+        if runner([*suite, "status", UNIT], capture_output=True, timeout=SUITE_WAIT).returncode in (0, 3):
+            return suite
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        if json.loads((data / SERVICES).read_text()).get("backend") == "none":
+            return None
+    raise UpdateError(f"bigscreen-suite does not answer for {UNIT}; nothing was switched")
 
 
 def verify(folder: Path, names: tuple[str, ...]) -> None:
@@ -297,17 +331,17 @@ def _run(
         sleep(POLL)
         waited += POLL
 
-    if runner(["systemctl", "--user", "cat", UNIT], capture_output=True).returncode != 0:
-        raise UpdateError(f"{UNIT} is not installed as a user unit; nothing was switched")
+    services = manager(data, runner)
     old = Path(os.readlink(data / "current"))
 
     def switch(to: Path, expected: str) -> bool:
         activate = to / "share" / "plasma-assist" / "packaging" / "activate.sh"
         if runner(["sh", str(activate), str(to)]).returncode != 0:
             return False
-        if not running:
+        if not running or services is None:
             return True
-        runner(["systemctl", "--user", "restart", UNIT])
+        with contextlib.suppress(TimeoutExpired):  # then it does not answer either
+            runner([*services, "restart", UNIT], **({"timeout": SUITE_WAIT} if described(data) else {}))
         waited = 0.0
         while True:
             state = answer({"command": "get_state"})
@@ -320,7 +354,8 @@ def _run(
 
     if switch(release, version):
         staged.clear()
-        say(f"Updated Plasma Assist from {installed} to {version}.{programs(data, version)}")
+        later = " It runs when the assistant is started again." if running and services is None else ""
+        say(f"Updated Plasma Assist from {installed} to {version}.{later}{programs(data, version)}")
         return "updated"
 
     staged.clear()

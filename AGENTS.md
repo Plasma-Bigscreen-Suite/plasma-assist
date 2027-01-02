@@ -37,6 +37,8 @@ shows it on a layer-shell surface that never takes focus. Contracts: `docs/contr
   it there first. `packaging/activate.sh` reads those of every release that is kept, as an earlier one
   starts them unread. An update never replaces a working program with none; one that runs works.
 - An overlay that is built on a television looks like the release's: without the shader tools none is.
+- systemd or the suite runs the services (`packaging/services.sh`): a change to a unit goes into
+  `packaging/services.json.in` too. What an existing installation uses stays.
 - CI and releases never depend on KDE neon's servers (`forbid-hosts` in `ci.yml`); only the
   scheduled `neon-live.yml` does. Release programs are built on Ubuntu 24.04 and need nothing newer
   than the television has (`elf-floor` in `ci.yml`).

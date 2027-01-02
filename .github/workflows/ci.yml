@@ -255,8 +255,21 @@ jobs:
       timeout-minutes: 60
       expected-integration: tests.platforms.test_aarch64
 
+  # The same on Alpine Linux: musl, busybox and no systemd. The suite runs the services.
+  alpine:
+    needs: package
+    permissions:
+      contents: read
+    uses: shreyasajj/ci/.github/workflows/cpp.yml@021921762b5995c1e1d10d162758a841d0246fd1 # v1.12.0
+    with:
+      name: alpine
+      download-artifacts: package-files
+      integration: sh tests/platforms/run.sh alpine "$CI_INPUTS_DIR" "$CI_RESULTS_DIR"
+      timeout-minutes: 60
+      expected-integration: tests.platforms.test_alpine
+
   report:
-    needs: [ci, py315, overlay, contract, package, aarch64]
+    needs: [ci, py315, overlay, contract, package, aarch64, alpine]
     if: always()
     permissions:
       contents: read

@@ -361,6 +361,10 @@ def test_the_run_of_the_update_unit_is_the_nightly_one(monkeypatch):
     assert cli.nightly() is False
     monkeypatch.setenv("SYSTEMD_EXEC_PID", str(os.getpid()))
     assert cli.nightly() is True
+    # The suite's job.
+    monkeypatch.delenv("SYSTEMD_EXEC_PID")
+    monkeypatch.setenv("PLASMA_ASSIST_NIGHTLY", "1")
+    assert cli.nightly() is True
 
 
 def test_update_runs_tools_through_subprocess(home, monkeypatch):

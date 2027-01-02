@@ -26,8 +26,9 @@ plasma-assist setup
 
 `get.sh` downloads the latest release, checks every file against the release's `SHA256SUMS`, and
 runs its installer. That puts each release in `~/.local/share/plasma-assist/releases/`, starts
-the assistant as a user service (`plasma-assist.service`), and registers the `plasma-assist://`
-links. Needs Python 3.12 or newer, PipeWire and, for the overlay, Qt 6 with LayerShellQt (as in
+the assistant as a user service (`plasma-assist.service`) of systemd, or without systemd through the
+[suite](https://github.com/Plasma-Bigscreen-Suite/plasma-bigscreen-suite), and registers the
+`plasma-assist://` links. Needs Python 3.12 or newer, PipeWire and, for the overlay, Qt 6 with LayerShellQt (as in
 Plasma 6).
 
 **The overlay and the settings window** are compiled, and the release's are for 64-bit Intel and AMD.
@@ -57,6 +58,12 @@ Options go after `sh -s --`: `--no-auto-update`, `--no-start`. Remove it again w
 settings and credentials in `~/.config/plasma-assist` are kept. If stopping an installed service
 or timer fails, the uninstaller keeps the installed files and reports the failed unit. Correct
 the user-service error and run the same uninstall command again.
+
+**Without systemd** the suite's command runs the service and the nightly update, with what the system has
+(dinit, runit or the desktop's autostart); install the suite first. Where the commands here say
+`systemctl --user`, use `bigscreen-suite service`, such as `bigscreen-suite service restart
+plasma-assist.service`. With neither, the installer says that it installed the assistant without its
+services, and how to start it by hand. An installation that systemd runs stays with systemd.
 
 **Updates.** The updater looks for a newer release, downloads it, checks it against the release's
 checksums and stages it beside the running one. It switches to it only while the assistant is
@@ -395,6 +402,8 @@ microphone, speakers or display):
 - That a program for another processor is never started, on installation, update, rollback and start of
   the service: with a program that writes down being started, and with the real release on Fedora 45 on
   aarch64, where the kernel reports every attempt (`tests/platforms`).
+- Installation, update, rollback and uninstallation on Alpine Linux (musl, busybox), with the services
+  run by the suite, and without it (`tests/platforms`).
 - The release build (wheel, overlay, source, checksums) on the television's toolchain.
 
 Not yet checked on the television itself:

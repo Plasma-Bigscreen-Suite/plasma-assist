@@ -236,6 +236,7 @@ async def test_get_settings_says_how_updates_stand(world):
         "checked": None,
         "result": None,
         "message": None,
+        "problem": None,
         "automatic": True,
     }
     world.updates.staged = {"version": "9.0.0", "reason": "busy"}
@@ -248,6 +249,17 @@ async def test_get_settings_says_how_updates_stand(world):
     world.updates.automatic_on = True
     result = answer(await local(world).get_settings())["result"]
     assert result["updates"]["automatic"] is None
+
+
+async def test_get_settings_says_which_release_was_not_installed(world):
+    problem = {"version": "9999.0.0", "kind": "programs", "details": "no compiler"}
+    world.updates.problem = problem
+    result = answer(await local(world).get_settings())["result"]
+    assert result["updates"]["problem"] == problem
+    # Installed by hand since: the record does not know, and it is no problem any more.
+    world.updates.problem = {**problem, "version": world.service.version}
+    result = answer(await local(world).get_settings())["result"]
+    assert result["updates"]["problem"] is None
 
 
 async def test_update_now_starts_the_update_unit(world):

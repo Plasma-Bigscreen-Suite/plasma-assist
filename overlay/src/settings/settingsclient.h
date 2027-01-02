@@ -2,6 +2,7 @@
 
 #include <QDBusConnection>
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
 
 class SettingsModel;
@@ -26,6 +27,8 @@ public:
     SettingsClient(const QDBusConnection &bus, SettingsModel *model, QObject *parent = nullptr);
 
     void call(const QString &method, const QVariantList &arguments);
+    // How often the record is read after Update now, until that run has ended (for tests).
+    void setWatchInterval(int ms) { m_watch.setInterval(ms); }
 
 Q_SIGNALS:
     void raiseRequested();
@@ -40,4 +43,7 @@ private:
     SettingsModel *m_model;
     QDBusServiceWatcher *m_service;
     QDBusServiceWatcher *m_bridge;
+    // Nothing tells when an update that changed nothing has ended: its record is read until it does.
+    QTimer m_watch;
+    QString m_checked;
 };

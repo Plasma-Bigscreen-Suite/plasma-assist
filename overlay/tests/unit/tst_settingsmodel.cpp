@@ -96,6 +96,18 @@ QJsonObject snapshot(const QJsonObject &changes = {}, const QJsonObject &now = s
          {u"updates"_s, updates()}});
 }
 
+// An update that did not take effect, as the service tells it.
+QJsonObject withProblem(const QString &kind)
+{
+    QJsonObject reply = snapshot();
+    QJsonObject result = reply[u"result"_s].toObject();
+    QJsonObject known = updates();
+    known[u"problem"_s] = QJsonObject{{u"version"_s, u"1.3.0"_s}, {u"kind"_s, kind}, {u"details"_s, u"no compiler. Install one."_s}};
+    result[u"updates"_s] = known;
+    reply[u"result"_s] = result;
+    return reply;
+}
+
 QJsonObject json(const QVariant &text)
 {
     return QJsonDocument::fromJson(text.toString().toUtf8()).object();
@@ -1021,6 +1033,119 @@ private Q_SLOTS:
                  failed ? u"Could not be switched to; tried again at the next check"_s : u"A newer release waits here while something is showing"_s);
         h.keys({Qt::Key_Down});
         QCOMPARE(h.row().value(u"hint"_s).toString(), u"Every night, and each time the TV starts or wakes"_s);
+    }
+
+    void aReleaseThatWasNotInstalledIsToldAboveTheUpdates_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<QString>("label");
+        const auto add = [](const char *kind, const char *reason) {
+            QTest::newRow(kind) << QString::fromLatin1(kind) << u"Update to 1.3.0 was not installed"_s + QString::fromLatin1(reason);
+        };
+        add("programs", ": its on-screen program cannot run on this TV");
+        add("build", ": its on-screen program could not be built on this TV");
+        add("no-build", ": it is not made for this TV's system");
+        add("download", ": it could not be downloaded");
+        add("verification", ": what was downloaded is not what was released");
+        add("install", ": its installer failed");
+        add("services", ": the assistant could not be restarted with it");
+        add("unhealthy", ": it did not work here, so the version before is back");
+        // From a service that is newer than this window.
+        add("something new", "");
+    }
+
+    void aReleaseThatWasNotInstalledIsToldAboveTheUpdates()
+    {
+        QFETCH(QString, kind);
+        QFETCH(QString, label);
+        Harness h(withProblem(kind));
+        const QVariantMap section = h.model.sections().at(5).toMap();
+        QCOMPARE(section.value(u"title"_s).toString(), u"Updates and reset"_s);
+        QVERIFY(section.value(u"icon"_s).toString().startsWith(u"dialog-warning"_s));
+        QVERIFY(!h.model.sections().at(4).toMap().value(u"icon"_s).toString().contains(u"warning"_s));
+        h.go(5, 0);
+        QCOMPARE(h.model.rows().size(), 7);
+        QCOMPARE(h.row().value(u"label"_s).toString(), label);
+        // What the updater recorded, with what to do about it.
+        QCOMPARE(h.row().value(u"hint"_s).toString(), u"No compiler. Install one."_s);
+        QVERIFY(h.row().value(u"icon"_s).toString().startsWith(u"dialog-warning"_s));
+        QCOMPARE(h.value(), QString());
+        // Only shown.
+        QCOMPARE(h.model.hint(), u"Up/Down: move   Left or Back: sections"_s);
+        QVERIFY(h.model.key(Qt::Key_Return));
+        QCOMPARE(h.model.page(), u"rows"_s);
+        QVERIFY(h.sent.isEmpty());
+        // The rows under it work as ever.
+        h.keys({Qt::Key_Down});
+        QCOMPARE(h.value(), u"1.2.3"_s);
+        QVERIFY(!h.row().contains(u"icon"_s));
+        h.go(5, 5);
+        h.keys({Qt::Key_Return});
+        QCOMPARE(h.methods(), QStringList{u"UpdateNow"_s});
+        h.go(5, 12);
+        QCOMPARE(h.model.row(), 6);
+        h.keys({Qt::Key_Return});
+        QCOMPARE(h.model.pageTitle(), u"Reset all settings?"_s);
+    }
+
+    void withoutAProblemNothingIsAdded()
+    {
+        Harness h;
+        QCOMPARE(h.model.sections().at(5).toMap().value(u"icon"_s).toString(), u"system-software-update|update-none|edit-reset"_s);
+        for (const QJsonValue &nothing : {QJsonValue(), QJsonValue(u"broken"_s), QJsonValue(QJsonObject())}) {
+            QJsonObject reply = withProblem(QString());
+            QJsonObject result = reply[u"result"_s].toObject();
+            QJsonObject updates = result[u"updates"_s].toObject();
+            updates[u"problem"_s] = nothing;
+            result[u"updates"_s] = updates;
+            reply[u"result"_s] = result;
+            h.model.replied(u"GetSettings"_s, reply);
+            h.go(5, 0);
+            QCOMPARE(h.model.rows().size(), 6);
+            QCOMPARE(h.row().value(u"key"_s).toString(), u"installed"_s);
+        }
+    }
+
+    void theFocusStaysOnItsRowWhenTheWarningComesAndGoes()
+    {
+        Harness h;
+        const auto key = [&h] {
+            return h.row().value(u"key"_s).toString();
+        };
+        h.go(5, 4);
+        QCOMPARE(key(), u"update_now"_s);
+        h.model.replied(u"UpdateNow"_s, ok());
+        QVERIFY(!h.model.message().isEmpty());
+        // That run ended, and did not install it.
+        QJsonObject reply = withProblem(u"programs"_s);
+        QJsonObject result = reply[u"result"_s].toObject();
+        QJsonObject updates = result[u"updates"_s].toObject();
+        updates[u"checked"_s] = u"2026-12-06T10:00:00+00:00"_s;
+        result[u"updates"_s] = updates;
+        reply[u"result"_s] = result;
+        h.model.replied(u"GetSettings"_s, reply);
+        QCOMPARE(key(), u"update_now"_s);
+        QCOMPARE(h.model.row(), 5);
+        QCOMPARE(h.model.message(), QString());
+        // Also while another section is open.
+        h.keys({Qt::Key_Escape, Qt::Key_Up});
+        h.model.replied(u"GetSettings"_s, snapshot());
+        QCOMPARE(h.model.row(), 0);
+        h.keys({Qt::Key_Down, Qt::Key_Right});
+        QCOMPARE(key(), u"update_now"_s);
+        // On the warning itself when it goes: the first row.
+        h.model.replied(u"GetSettings"_s, reply);
+        h.go(5, 0);
+        QCOMPARE(key(), u"update_problem"_s);
+        h.model.replied(u"GetSettings"_s, snapshot());
+        QCOMPARE(key(), u"installed"_s);
+        // Who was not there yet starts on the warning.
+        Harness other(reply);
+        for (int i = 0; i < 5; ++i) {
+            other.keys({Qt::Key_Down});
+        }
+        other.keys({Qt::Key_Right});
+        QCOMPARE(other.row().value(u"key"_s).toString(), u"update_problem"_s);
     }
 
     void theMicrophoneTestRunsWhileOkIsHeld()

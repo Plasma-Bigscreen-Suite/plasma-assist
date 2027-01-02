@@ -17,6 +17,10 @@ minutes. One whose build failed is not built again every night: only when the pe
 release is there. One that lacked something to build with is not even downloaded again, until something
 was installed here (adapters/tools.py) or the person asks.
 
+A release that was found and not installed is also in the record by itself (`problem`), for the warning in
+the settings window, until an update succeeds. A release page that cannot be reached is no such problem,
+and changes nothing about one.
+
 Every side effect is passed in, so the steps can be tested without a network or a service.
 """
 
@@ -57,17 +61,25 @@ FAILED_BUILD = Path("state") / "build-failed"
 # A release whose programs could not be built for want of a tool or a development package: its version,
 # what was here then (tools.fingerprint), and the reason.
 MISSING_TOOLS = Path("state") / "missing-tools"
+# What is said of a release that is tried again by itself.
+AGAIN = "It is tried again at the next check, or when you choose Update now."
 
 
 class UpdateError(Exception):
-    """The update did not happen; the message says why and what is running."""
+    """The update did not happen; the message says why and what is running. `kind` and `details` (what went
+    wrong and what to do; the message and AGAIN when empty) are what the record says of the release."""
+
+    def __init__(self, message: str, kind: str = "install", details: str = "") -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.details = details or f"{message}. {AGAIN}"
 
 
 class NoPrograms(UpdateError):
     """The release would take away programs that work, and its own cannot be had here (`reason`)."""
 
     def __init__(self, message: str, reason: str) -> None:
-        super().__init__(message)
+        super().__init__(message, "programs", reason)
         self.reason = reason
 
 
@@ -152,7 +164,7 @@ def manager(data: Path, runner: Callable[..., CompletedProcess]) -> list[str] | 
     if not described(data):
         systemctl = ["systemctl", "--user"]
         if runner([*systemctl, "cat", UNIT], capture_output=True).returncode != 0:
-            raise UpdateError(f"{UNIT} is not installed as a user unit; nothing was switched")
+            raise UpdateError(f"{UNIT} is not installed as a user unit; nothing was switched", "services")
         return systemctl
     suite = [suite_command(), "service"]
     with contextlib.suppress(OSError, TimeoutExpired):
@@ -162,7 +174,7 @@ def manager(data: Path, runner: Callable[..., CompletedProcess]) -> list[str] | 
     with contextlib.suppress(OSError, ValueError, AttributeError):
         if json.loads((data / SERVICES).read_text()).get("backend") == "none":
             return None
-    raise UpdateError(f"bigscreen-suite does not answer for {UNIT}; nothing was switched")
+    raise UpdateError(f"bigscreen-suite does not answer for {UNIT}; nothing was switched", "services")
 
 
 def verify(folder: Path, names: tuple[str, ...]) -> None:
@@ -173,10 +185,10 @@ def verify(folder: Path, names: tuple[str, ...]) -> None:
         sums[name.strip()] = digest.strip().lower()
     for name in names:
         if name not in sums:
-            raise UpdateError(f"the release's SHA256SUMS does not list {name}")
+            raise UpdateError(f"the release's SHA256SUMS does not list {name}", "verification")
         digest = hashlib.sha256((folder / name).read_bytes()).hexdigest()
         if digest != sums[name]:
-            raise UpdateError(f"{name} does not match the release's SHA256SUMS")
+            raise UpdateError(f"{name} does not match the release's SHA256SUMS", "verification")
 
 
 def run(
@@ -203,35 +215,46 @@ def run(
     `nightly`: nobody asked for this run. `surroundings`: what there is here to build with."""
     said: list[str] = []
     staged: list[str] = []  # the version staged and not switched to, once known
+    found: dict[str, Any] = {}  # the newer release, and what went wrong with it: as in `problem`
 
     def tell(text: str) -> None:
         said.append(text)
         say(text)
 
-    def record(result: str, message: str, reason: str | None) -> None:
+    def record(result: str, message: str, reason: str | None, problem: dict[str, Any] | None) -> None:
         checked = datetime.datetime.fromtimestamp(clock(), datetime.UTC).isoformat(timespec="seconds")
         waiting = {"version": staged[0], "reason": reason} if staged and reason else None
         path = data / STATUS
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps({"staged": waiting, "checked": checked, "result": result, "message": message})
+        text = json.dumps({"staged": waiting, "checked": checked, "result": result, "message": message,
+                           "problem": problem})  # fmt: skip
         path.with_suffix(".tmp").write_text(text + "\n")
         path.with_suffix(".tmp").replace(path)
 
-    previous = status(data)["staged"]
+    previous = status(data)
     try:
         result = _run(installed, latest, fetch, runner, call, data, sleep, tell, idle_wait, health_wait,
-                      previous, staged, nightly, surroundings)  # fmt: skip
+                      previous, staged, found, nightly, surroundings)  # fmt: skip
     except UpdateError as error:
-        record("failed", str(error), "failed")
+        if found:
+            found.update(kind=error.kind, details=error.details)
+        # Without a release nothing was tried: what was wrong with the last one still is.
+        record("failed", str(error), "failed", found or previous["problem"])
         raise
-    record(result, said[-1], "busy" if result == "deferred" else None)
+    record(result, said[-1], "busy" if result == "deferred" else None, found if "kind" in found else None)
     return result
 
 
 def status(data: Path) -> dict[str, Any]:
     """What the last run did: {"staged": {"version", "reason": "busy" or "failed"} or None,
-    "checked": ISO time, "result", "message"}; None for what is not known."""
-    known: dict[str, Any] = {"staged": None, "checked": None, "result": None, "message": None}
+    "checked": ISO time, "result", "message", "problem"}; None for what is not known.
+
+    "problem": None, or the newer release that was not installed: {"version", "kind", "details"}. Kinds:
+    "programs" (its compiled programs do not run here and cannot be built), "build" (building them failed),
+    "no-build" (its libraries have no build for this computer), "download", "verification" (checksums),
+    "install" (its installer failed), "services" (nothing here restarts the service), "unhealthy" (it did
+    not work and was taken back)."""
+    known: dict[str, Any] = dict.fromkeys(("staged", "checked", "result", "message", "problem"))
     try:
         saved = json.loads((data / STATUS).read_text())
     except (OSError, ValueError):
@@ -252,8 +275,9 @@ def _run(
     say: Callable[[str], None],
     idle_wait: float,
     health_wait: float,
-    previous: dict[str, Any] | None,
+    previous: dict[str, Any],
     staged: list[str],
+    found: dict[str, Any],
     nightly: bool,
     surroundings: Callable[[], str],
 ) -> str:
@@ -265,7 +289,7 @@ def _run(
     except OSError as error:
         # Offline (the network is often not up right after the computer starts or wakes): a
         # release staged before is still switched to.
-        waiting = previous["version"] if isinstance(previous, dict) else None
+        waiting = previous["staged"]["version"] if isinstance(previous["staged"], dict) else None
         if not (
             isinstance(waiting, str)
             and newer(waiting, installed)
@@ -284,10 +308,16 @@ def _run(
     if not newer(version, installed):
         say(f"Plasma Assist {installed} is the latest release.{programs(data, installed)}")
         return "current"
+    found["version"] = version
     if f"{tag} no-build" in marks.splitlines():
         say(no_build(version, installed))
+        found.update(kind="no-build", details=no_build(version, installed))
         return "skipped-bad"
     if tag in known_bad:
+        # Only what went wrong here: the person may have put it on the list (README.md).
+        before = previous["problem"]
+        if isinstance(before, dict) and (before.get("version"), before.get("kind")) == (version, "unhealthy"):
+            found.update(before)
         say(f"Plasma Assist {tag} failed here before; staying on {installed}.")
         return "skipped-bad"
 
@@ -296,14 +326,18 @@ def _run(
         say(f"Plasma Assist {version} is already staged.")
     else:
         here = surroundings()
-        if nightly and (reason := failed_build(data, version) or missing_tools(data, version, here)):
+        failed = failed_build(data, version)
+        if nightly and (reason := failed or missing_tools(data, version, here)):
             say(no_programs(version, installed, reason))
+            found.update(kind="build" if failed else "programs", details=reason)
             return "skipped-bad"
         try:
             stage(tag, version, fetch=fetch, runner=runner, data=data, say=say, installed=installed,
                   nightly=nightly)  # fmt: skip
         except NoPrograms as error:
-            if not failed_build(data, version):
+            if failed := failed_build(data, version):
+                error.kind, error.details = "build", failed
+            else:
                 record = data / MISSING_TOOLS
                 record.parent.mkdir(parents=True, exist_ok=True)
                 record.write_text(f"{version}\n{here}\n{error.reason}\n")
@@ -311,6 +345,7 @@ def _run(
                 raise
             # Nobody waits for it, and trying again in five minutes changes nothing.
             say(str(error))
+            found.update(kind=error.kind, details=error.details)
             return "skipped-bad"
         (data / MISSING_TOOLS).unlink(missing_ok=True)
     staged.append(version)
@@ -364,11 +399,12 @@ def _run(
     with bad.open("a") as file:
         file.write(f"{tag}\n")
     shutil.rmtree(release, ignore_errors=True)
+    what = f"{tag} was unhealthy; switched back to {installed}"
     if not healthy_again:
-        raise UpdateError(
-            f"{tag} was unhealthy; switched back to {installed}, which did not report healthy either"
-        )
-    raise UpdateError(f"{tag} was unhealthy; switched back to {installed}")
+        what += ", which did not report healthy either"
+    raise UpdateError(
+        what, "unhealthy", f"{what}. It is not tried again; a later release is installed by itself."
+    )
 
 
 def stage(
@@ -393,7 +429,7 @@ def stage(
             try:
                 fetch(f"{DOWNLOAD}/{tag}/{name}", work / name)
             except OSError as error:
-                raise UpdateError(f"cannot download {name} ({type(error).__name__})") from None
+                raise UpdateError(f"cannot download {name} ({type(error).__name__})", "download") from None
         verify(work, names)
         with tarfile.open(work / source) as archive:
             archive.extractall(work / "source", filter="data")
@@ -409,7 +445,8 @@ def stage(
             shutil.rmtree(data / "releases" / f"{version}.new", ignore_errors=True)
             shutil.rmtree(data / "releases" / version, ignore_errors=True)
             if code == NO_BUILD:
-                raise UpdateError(no_build(version, installed))
+                message = no_build(version, installed)
+                raise UpdateError(message, "no-build", message)
             if code == NO_PROGRAMS and (reason := first_line(report)):
                 raise NoPrograms(no_programs(version, installed, reason), reason)
             raise UpdateError(f"the installer of {version} failed; nothing was switched")

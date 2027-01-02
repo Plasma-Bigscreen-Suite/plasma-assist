@@ -411,6 +411,7 @@ class FakeUpdates:
 
     def __init__(self) -> None:
         self.staged: dict[str, Any] | None = None
+        self.problem: dict[str, Any] | None = None
         self.automatic_on = True
         self.starts = 0
         self.asked = False
@@ -418,7 +419,8 @@ class FakeUpdates:
         self.switches: list[bool] = []
 
     def status(self) -> dict[str, Any]:
-        return {"staged": self.staged, "checked": None, "result": None, "message": None}
+        known = {"staged": self.staged, "checked": None, "result": None, "message": None}
+        return {**known, "problem": self.problem}
 
     async def automatic(self) -> bool:
         if self.broken:

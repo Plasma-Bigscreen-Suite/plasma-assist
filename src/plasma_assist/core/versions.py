@@ -1,6 +1,8 @@
 """Release versions: which of two is newer, and which tag the latest-release redirect names."""
 
+import contextlib
 import re
+from typing import Any
 
 REPOSITORY = "Plasma-Bigscreen-Suite/plasma-assist"
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?")
@@ -23,6 +25,15 @@ def _key(version: str) -> tuple:
 def newer(one: str, other: str) -> bool:
     """Whether version `one` comes after version `other` ("v" prefixes allowed)."""
     return _key(one) > _key(other)
+
+
+def unsolved(problem: Any, installed: str) -> dict[str, Any] | None:
+    """What the update record says went wrong with a release (update.status), unless that release or a later
+    one is installed by now, by hand."""
+    with contextlib.suppress(KeyError, TypeError, ValueError, AttributeError):
+        if newer(problem["version"], installed):
+            return problem
+    return None
 
 
 def tag_of(redirect_url: str) -> str:

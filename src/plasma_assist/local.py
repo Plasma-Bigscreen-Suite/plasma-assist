@@ -21,6 +21,7 @@ from .core import credentials
 from .core.credentials import Target
 from .core.protocol import Refusal
 from .core.settings import Settings
+from .core.versions import unsolved
 from .ports import HomeAssistant
 from .service import Service
 
@@ -127,7 +128,10 @@ class Local:
             automatic: bool | None = await updates.automatic()
         except OSError:
             automatic = None  # systemd did not answer: not known
-        return {"installed": self.service.version, **updates.status(), "automatic": automatic}
+        known = updates.status()
+        installed = self.service.version
+        known["problem"] = unsolved(known["problem"], installed)
+        return {"installed": installed, **known, "automatic": automatic}
 
     async def pipelines(self) -> str:
         return await self._answer(self._pipelines())

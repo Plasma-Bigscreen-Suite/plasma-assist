@@ -73,7 +73,7 @@ gives way when it would leave the rows too little room.
 | Microphone | Mute the microphone (`muted`), Device (`microphone`), Test microphone (hold OK), Try it now |
 | Listening | Assistant button (what pressing and holding the remote's button do), Wait for speech (`listen_timeout`), Longest hold (`max_hold`), Wait for the answer (`response_timeout`), Follow-up time (`conversation_window`), Turn other sound down (`ducking`), Turned down to (`ducking_level`), Pause what is playing (`pause_playback`), Answering a question (`follow_up`), Time to answer (`reply_window`) |
 | Look | Colours (`colors`: a palette, or typed), Glow strength (`intensity`), Text size (`text_scale`), Motion (`motion`), Edge margin (`overscan`), Live captions (`captions`), with a preview |
-| Updates and reset | Installed version, Waiting to be installed (and why), Last check (when, and what came of it), Automatic updates (the nightly timer, through systemd or the suite), Update now, Reset all settings |
+| Updates and reset | The release that could not be installed, when there is one (below), Installed version, Waiting to be installed (and why), Last check (when, and what came of it), Automatic updates (the nightly timer, through systemd or the suite), Update now, Reset all settings |
 
 A change is checked like the file (the same rules), saved and applied at once: the overlay starts
 again with a new look, the microphone or the wake word restarts with a new device, phrase or
@@ -84,6 +84,23 @@ voice assistant. A refused change says why and shows what is really set.
   address. Plain `http://` gets the same checks and warning as in setup.
 - **Test microphone** shows how loud the microphone hears you while OK is held; nothing is
   recorded or sent, and the microphone closes 2 s after the window stops asking.
+- **A release that could not be installed** is told with a warning symbol, on "Updates and reset" in
+  the list of sections and on a row above the others: which release, why, and what to do. The
+  installed version keeps working. It goes away when an update succeeds or that release is installed
+  by hand. The window only shows what the updater wrote down (`problem` in `state/update.json`, the
+  same words as in the updater's output) and changes nothing by itself. A release page that could not
+  be reached is no warning; "Last check" says it. The reasons:
+
+  | "Update to X was not installed: …" | `kind` |
+  | --- | --- |
+  | its on-screen program cannot run on this TV | `programs` |
+  | its on-screen program could not be built on this TV | `build` |
+  | it is not made for this TV's system | `no-build` |
+  | it could not be downloaded | `download` |
+  | what was downloaded is not what was released | `verification` |
+  | its installer failed | `install` |
+  | the assistant could not be restarted with it | `services` |
+  | it did not work here, so the version before is back | `unhealthy` |
 - **Forget Home Assistant** and **Reset all settings** ask first, with Cancel selected. Reset
   all puts every setting back to its default except `muted`: a muted microphone stays muted.
 - `plasma-assist-settings --screenshot FOLDER` renders every page at 1920x1080 with made-up

@@ -109,7 +109,7 @@ def test_an_installation_with_nothing_to_build_with(tv):
         assert "The assistant works by voice without visuals" in output
         assert not (tv.data / "current/bin").exists()
         assert tv.runs("99.0.0"), tv.log()
-    Path.home().joinpath("said.txt").write_text(output)
+    Path(os.environ["SAID"]).write_text(output)
 
 
 def test_installing_again_builds_the_overlay_that_is_missing(tv):

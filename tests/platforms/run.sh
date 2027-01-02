@@ -17,7 +17,7 @@ image=fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817
 tests() {
     name=$1
     shift
-    runuser -u tv -- env HOME=/home/tv TRAP_LOG=/var/tmp/x86-exec.log INPUTS=/inputs PYTHONDONTWRITEBYTECODE=1 \
+    runuser -u tv -- env HOME=/home/tv SAID=/home/tv/said.txt TRAP_LOG=/var/tmp/x86-exec.log INPUTS=/inputs PYTHONDONTWRITEBYTECODE=1 \
         /opt/tests/bin/python -m pytest -p no:cacheprovider -v --junitxml "/results/$name.xml" \
         tests/platforms/test_aarch64.py "$@"
 }

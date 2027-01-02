@@ -16,7 +16,7 @@ main() {
     repo=Plasma-Bigscreen-Suite/plasma-assist
     tag=${PLASMA_ASSIST_VERSION:-}
 
-    for tool in curl tar sha256sum; do
+    for tool in curl tar python3; do
         command -v "$tool" >/dev/null 2>&1 || { echo "get.sh needs $tool" >&2; exit 1; }
     done
 
@@ -45,12 +45,27 @@ main() {
             echo "Cannot download $asset of release $tag." >&2; exit 1; }
     done
 
-    checked=$(cd "$work" && sha256sum -c --ignore-missing SHA256SUMS 2>/dev/null) || {
-        echo "The downloaded files do not match the release's checksums. Nothing was installed." >&2; exit 1; }
-    if [ "$(printf '%s\n' "$checked" | grep -c ': OK$')" -ne 3 ]; then
-        echo "The release's checksums do not cover all three files. Nothing was installed." >&2
-        exit 1
-    fi
+    # With Python, which the assistant needs anyway: sha256sum's options differ between systems.
+    # -I: never a module of the directory this runs in.
+    checked=0
+    python3 -I - "$work" "$wheel" "$overlay" "$source" <<'PY' || checked=$?
+import hashlib, os, sys
+folder, *names = sys.argv[1:]
+with open(os.path.join(folder, "SHA256SUMS")) as stream:
+    lines = [line.split() for line in stream]
+listed = {line[1].lstrip("*"): line[0].lower() for line in lines if len(line) == 2}
+if not set(names) <= set(listed):
+    sys.exit(3)
+for name in names:
+    with open(os.path.join(folder, name), "rb") as stream:
+        if hashlib.sha256(stream.read()).hexdigest() != listed[name]:
+            sys.exit(1)
+PY
+    case "$checked" in
+        0) ;;
+        3) echo "The release's checksums do not cover all three files. Nothing was installed." >&2; exit 1 ;;
+        *) echo "The downloaded files do not match the release's checksums. Nothing was installed." >&2; exit 1 ;;
+    esac
 
     mkdir "$work/source"
     tar -xzf "$work/$source" -C "$work/source" --strip-components=1

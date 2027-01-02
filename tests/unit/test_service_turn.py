@@ -260,6 +260,9 @@ async def test_get_state_shape():
         "expanded",
         "expandable",
         "remote_input",
+        "features",
+        "sound",
+        "unavailable",
     }
     assert state["state"] == "processing"
     assert (state["presented"], state["expanded"], state["expandable"]) == (True, None, None)

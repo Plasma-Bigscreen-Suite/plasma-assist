@@ -1,0 +1,199 @@
+{
+ "schema": 1,
+ "component": "plasma-assist",
+ "requires": [
+  {
+   "id": "python",
+   "code": "python.too-old",
+   "fact": "python.version",
+   "min": "3.12",
+   "why": "it needs Python 3.12 or newer",
+   "remedy": {
+    "kind": "package",
+    "capabilities": [
+     "python"
+    ]
+   }
+  },
+  {
+   "id": "libraries",
+   "code": "python.no-wheel",
+   "fact": "cpu.machine",
+   "in": [
+    "x86_64",
+    "aarch64",
+    "riscv64"
+   ],
+   "why": "its D-Bus library (dbus-fast) is published for 64-bit Intel and AMD, ARM and RISC-V processors only, and nothing is compiled on the television",
+   "remedy": {
+    "kind": "text",
+    "text": "There is no build for this processor. Use a 64-bit system; an installed earlier release keeps working."
+   }
+  },
+  {
+   "id": "venv",
+   "code": "python.no-venv",
+   "fact": "python.venv",
+   "is": true,
+   "when": "install",
+   "why": "its Python environment is made with python3 -m venv",
+   "remedy": {
+    "kind": "package",
+    "capabilities": [
+     "python-venv"
+    ]
+   }
+  },
+  {
+   "id": "pipewire-tools",
+   "code": "media.no-pipewire-tools",
+   "all": [
+    {
+     "fact": "media.tools.pw_record",
+     "is": true
+    },
+    {
+     "fact": "media.tools.pw_play",
+     "is": true
+    },
+    {
+     "fact": "media.tools.wpctl",
+     "is": true
+    }
+   ],
+   "why": "it records and plays with pw-record, pw-play and wpctl",
+   "remedy": {
+    "kind": "package",
+    "capabilities": [
+     "pipewire-tools",
+     "wireplumber"
+    ]
+   }
+  },
+  {
+   "id": "session-bus",
+   "code": "dbus.no-session-bus",
+   "fact": "dbus.reachable",
+   "is": true,
+   "why": "it is reached over the session's D-Bus, which does not answer",
+   "remedy": {
+    "kind": "text",
+    "text": "Log in to the Plasma Bigscreen session once, then try again."
+   }
+  },
+  {
+   "id": "service",
+   "code": "service.no-user-manager",
+   "fact": "init.user_manager",
+   "is": "systemd",
+   "why": "it runs as a systemd user service, and no systemd user manager answers",
+   "remedy": {
+    "kind": "text",
+    "text": "Releases so far need systemd. Without it, start the component's program from your session yourself."
+   }
+  }
+ ],
+ "features": [
+  {
+   "id": "wake-word",
+   "title": "the wake word",
+   "without": "The remote's Assist button and typed requests work.",
+   "requires": [
+    {
+     "id": "wheel",
+     "code": "python.no-wheel",
+     "all": [
+      {
+       "fact": "libc.kind",
+       "is": "glibc"
+      },
+      {
+       "fact": "cpu.machine",
+       "in": [
+        "x86_64",
+        "aarch64"
+       ]
+      }
+     ],
+     "why": "the wake word library (pymicro-wakeword) is published for 64-bit Intel, AMD and ARM processors with glibc only",
+     "remedy": {
+      "kind": "text",
+      "text": "There is no build for this processor or C library yet."
+     }
+    },
+    {
+     "id": "glibc",
+     "code": "python.no-wheel",
+     "any": [
+      {
+       "not": {
+        "fact": "libc.kind",
+        "is": "glibc"
+       }
+      },
+      {
+       "fact": "libc.version",
+       "min": "2.35"
+      }
+     ],
+     "why": "the wake word library (pymicro-wakeword) is published for glibc 2.35 or newer",
+     "remedy": {
+      "kind": "system-update"
+     }
+    }
+   ]
+  },
+  {
+   "id": "captions",
+   "title": "live captions",
+   "without": "Home Assistant's final text still shows.",
+   "requires": [
+    {
+     "id": "wheel",
+     "code": "python.no-wheel",
+     "all": [
+      {
+       "fact": "libc.kind",
+       "is": "glibc"
+      },
+      {
+       "fact": "cpu.machine",
+       "in": [
+        "x86_64",
+        "aarch64"
+       ]
+      }
+     ],
+     "why": "the live caption library (sherpa-onnx) is published for 64-bit Intel, AMD and ARM processors with glibc only",
+     "remedy": {
+      "kind": "text",
+      "text": "There is no build for this processor or C library yet."
+     }
+    }
+   ]
+  },
+  {
+   "id": "visuals",
+   "title": "the picture on screen while it listens",
+   "without": "It works by voice without visuals.",
+   "requires": [
+    {
+     "id": "layer-shell",
+     "code": "kde.layershellqt-missing",
+     "fact": "kde.layershellqt.present",
+     "is": true,
+     "why": "it draws over other windows with LayerShellQt 6",
+     "remedy": {
+      "kind": "package",
+      "capabilities": [
+       "layer-shell-qt"
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "runtime": {
+  "binary": true
+ }
+}

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -175,6 +176,85 @@ async def test_player_stopped_on_purpose_is_not_a_failure(stubs, monkeypatch):
     await until(lambda: player._process is not None)
     await player.stop()
     await asyncio.wait_for(playing, 5)
+
+
+@pytest.fixture
+def slow_spawn(monkeypatch):
+    """pw-play takes a moment to start: `spawned` has every process, `starting` is set meanwhile."""
+
+    slow = SimpleNamespace(starting=asyncio.Event(), spawned=[])
+    spawn = asyncio.create_subprocess_exec
+
+    async def delayed(*argv, **options):
+        if argv[0] != "pw-play":
+            return await spawn(*argv, **options)
+        slow.starting.set()
+        await asyncio.sleep(0.3)
+        process = await spawn(*argv, **options)
+        slow.spawned.append(process)
+        return process
+
+    monkeypatch.setattr(pipewire.asyncio, "create_subprocess_exec", delayed)
+    return slow
+
+
+async def test_player_stop_while_it_starts_waits_until_it_is_stopped(
+    stubs, monkeypatch, slow_spawn, tmp_path
+):
+    monkeypatch.setenv("STUB_PLAY_SECONDS", "30")
+    player = Player()
+    playing = asyncio.create_task(player.play(b"x"))
+    await slow_spawn.starting.wait()
+    await player.stop()
+    (process,) = slow_spawn.spawned
+    assert process.returncode is not None
+    await asyncio.wait_for(playing, 5)  # stopped on purpose: not a failure
+    assert list((tmp_path / "plasma-assist").iterdir()) == []
+
+
+async def test_player_stop_before_it_starts_starts_nothing(stubs, slow_spawn):
+    player = Player()
+    playing = asyncio.create_task(player.play(b"x"))
+    await asyncio.sleep(0)  # the answer is being written to its file
+    await player.stop()
+    await asyncio.wait_for(playing, 5)
+    assert slow_spawn.spawned == []
+    await player.play(b"y")  # the next answer is heard
+    assert len(slow_spawn.spawned) == 1
+
+
+async def test_cancel_during_spawn_stops_the_voice_before_end(stubs, monkeypatch, slow_spawn):
+    """The real player in the service: the sound output is given back only once pw-play, still being
+    started when the turn was cancelled, is gone."""
+    from tests.fakes import World
+    from tests.unit.test_service_pause import answered
+
+    monkeypatch.setenv("STUB_PLAY_SECONDS", "30")
+    w = World(sound=True)
+    player = w.service.player = Player()
+    stop, release = player.stop, w.sound.release
+
+    async def logged_stop() -> None:
+        await stop()
+        w.order.append("stop confirmed")
+
+    async def logged_release(hold) -> None:
+        assert [process.returncode is not None for process in slow_spawn.spawned] == [True]
+        await release(hold)
+
+    player.stop = logged_stop  # type: ignore[method-assign]
+    w.sound.release = logged_release  # type: ignore[method-assign]
+    await w.start()
+    try:
+        await answered(w)
+        await asyncio.wait_for(slow_spawn.starting.wait(), 5)
+        await w.execute("cancel")
+        await until(lambda: "release" in w.order)
+        assert w.order.index("stop confirmed") < w.order.index("release")
+        assert w.sound.ended() == ["i1"]
+    finally:
+        World.started.remove(w)
+        await w.service.stop()
 
 
 def node(node_id, name, media_class="Stream/Output/Audio"):

@@ -1,11 +1,13 @@
 """Local recognisers: the wake word (microWakeWord through `pymicro-wakeword`) and live captions
-(a streaming Zipformer through `sherpa-onnx`). Both are optional extras; without them the service
-runs with the remote button only, or without captions.
+(a streaming Zipformer through `sherpa-onnx`). Both are optional extras; without them, or where
+they do not load, the service runs with the remote button only, or without captions.
 
 Neither sends anything anywhere. The caption model is not shipped: `plasma-assist setup --captions`
 downloads it from sherpa-onnx's own releases and checks its SHA-256."""
 
+import base64
 import hashlib
+import importlib.metadata
 import logging
 import shutil
 import tarfile
@@ -17,7 +19,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..ports import Unavailable
+
 log = logging.getLogger(__name__)
+
+
+def _check_model(name: str) -> None:
+    """The library crashes the whole process on a damaged model, so compare it with what the package
+    says it installed. Raises ValueError, or OSError when it cannot be read."""
+    files = importlib.metadata.files("pymicro-wakeword") or []
+    for file in files:
+        if file.name == f"{name}.tflite" and file.hash:
+            digest = hashlib.new(file.hash.mode, file.locate().read_bytes()).digest()
+            if base64.urlsafe_b64encode(digest).rstrip(b"=").decode() == file.hash.value:
+                return
+    raise ValueError(f"the model {name} is not the one that was installed")
 
 
 class MicroWakeWord:
@@ -27,6 +43,7 @@ class MicroWakeWord:
         from pymicro_wakeword import MicroWakeWord as Detector
         from pymicro_wakeword import MicroWakeWordFeatures, Model
 
+        _check_model(model)
         self._detector = Detector.from_builtin(Model(model))
         self._features = MicroWakeWordFeatures()
         self.phrase: str = self._detector.wake_word
@@ -44,13 +61,37 @@ class MicroWakeWord:
         self._features.reset()
 
 
-def wake_word(model: str) -> MicroWakeWord | None:
-    """The detector, or None when the `wakeword` extra is not installed."""
+def missing(part: str) -> str | None:
+    """Why the optional part `part` (the name of its extra) cannot be used with this Python, processor
+    or C library; None when its library loads."""
+    try:
+        if part == "wakeword":
+            MicroWakeWord("okay_nabu")  # its own library is only loaded for a model
+        else:
+            import sherpa_onnx  # noqa: F401
+    except Exception as error:  # not installed, or a library of its own that does not load here
+        return f"{type(error).__name__}: {error}"
+    return None
+
+
+def _unavailable(what: str, library: str, error: Exception) -> Unavailable:
+    """Log what happened, and say in a word what get_state tells of it. The service runs on without."""
+    if isinstance(error, ModuleNotFoundError) and error.name == library:
+        reason = "not_installed"
+    elif isinstance(error, ImportError) or (isinstance(error, OSError) and error.errno is None):
+        reason = "does_not_load"  # ctypes raises an OSError without a number; a file that is missing has one
+    else:
+        reason = "bad_model"
+    log.warning("no %s (%s): %s: %s", what, reason, type(error).__name__, error, exc_info=error)
+    return Unavailable(reason)
+
+
+def wake_word(model: str) -> MicroWakeWord:
+    """The detector. Raises Unavailable when the `wakeword` extra or the model cannot be used."""
     try:
         return MicroWakeWord(model)
-    except ImportError:
-        log.warning("pymicro-wakeword is not installed: the local wake word is not available")
-        return None
+    except Exception as error:
+        raise _unavailable("local wake word", "pymicro_wakeword", error) from None
 
 
 @dataclass(frozen=True)
@@ -178,11 +219,11 @@ class SherpaCaptions:
 
 
 def captions(folder: Path) -> SherpaCaptions | None:
-    """The caption engine, or None when the extra or the model is missing."""
+    """The caption engine; None when its model was never set up. Raises Unavailable when the model is
+    there and it or the `partials` extra cannot be used."""
     if not all((folder / name).is_file() for name in CAPTIONS.names()):
         return None
     try:
         return SherpaCaptions(folder)
-    except ImportError:
-        log.warning("sherpa-onnx is not installed: live captions are off")
-        return None
+    except Exception as error:
+        raise _unavailable("live captions", "sherpa_onnx", error) from None

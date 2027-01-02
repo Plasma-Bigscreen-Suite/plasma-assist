@@ -5,9 +5,9 @@ import asyncio
 import json
 
 import pytest
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
-from dbus_next.service import ServiceInterface, method, signal
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import ServiceInterface, method, signal
 
 from plasma_assist.adapters import logind, systemd
 from tests.helpers import until

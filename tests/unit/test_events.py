@@ -85,6 +85,14 @@ def test_intent_end():
     assert interpret("intent-end", {}) == IntentDone("", False, None, False)
 
 
+@pytest.mark.parametrize("value", ["false", "true", 1, "yes", [True], None])
+def test_only_true_itself_continues_the_conversation(value):
+    """The microphone opens on it, so nothing that merely counts as true will do."""
+    output = {"conversation_id": "01JC", "continue_conversation": value}
+    done = interpret("intent-end", {"intent_output": output})
+    assert done.continue_conversation is False
+
+
 def test_intent_end_names_the_entities_the_answer_is_about():
     # HassGetWeather (homeassistant/components/weather/intent.py): one entity target, no forecast.
     weather = {"type": "entity", "name": "Home", "id": "weather.home"}

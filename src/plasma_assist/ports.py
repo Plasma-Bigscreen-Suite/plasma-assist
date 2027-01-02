@@ -2,6 +2,7 @@
 use fakes (tests/fakes.py) or the real adapters against fake peers."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .core import events
@@ -102,7 +103,8 @@ class Player(Protocol):
     async def play(self, audio: bytes) -> None:
         """Play the audio and return when it is done or stopped."""
 
-    async def stop(self) -> None: ...
+    async def stop(self) -> None:
+        """Silence; returns once nothing plays, also when the audio was only about to start."""
 
 
 class Ducker(Protocol):
@@ -132,11 +134,67 @@ class MediaPlayers(Protocol):
         """The process ids of the players it paused."""
 
     async def resume(self) -> None:
-        """Play again the players it paused that do not play now (Paused or Stopped), if the
-        same program still owns them."""
+        """Play again the players it paused that were left as they were: the same program, still
+        paused, on the same track."""
 
     async def recover(self) -> None:
         """Play again what an earlier run of the service paused and never played again."""
+
+
+@dataclass(frozen=True)
+class Hold:
+    """The sound output, held through the bridge until it is released."""
+
+    interruption_id: str
+    options: bool  # False: a bridge that only pauses, and cannot say what became of the output
+    output: str  # "free", "busy" (a player still has it) or "unknown"
+    players: tuple[dict[str, Any], ...]  # what the bridge said of each player
+
+
+class Interruptions(Protocol):
+    """The bridge's interruptions: other programs' players pause and give the sound output up,
+    until the hold is released. Never raises."""
+
+    @property
+    def present(self) -> bool:
+        """Whether the bridge is worth asking: it is on the bus now, or `watch` could not tell."""
+
+    @property
+    def unclear(self) -> bool:
+        """Whether the bridge may hold something nobody here knows of: a `take` had no clear answer,
+        or `reconcile` could not ask. To be reconciled once the exchange that asked is over, never
+        before: what it holds may be what keeps the players paused."""
+
+    async def watch(self, changed: Callable[[], None] | None = None) -> None:
+        """Start following whether the bridge is there. `changed` is called when it came, went or was
+        replaced: every hold given out before is gone."""
+
+    async def take(
+        self,
+        reason: str,
+        late: Callable[[Hold], None] | None = None,
+        wanted: Callable[[], bool] = lambda: True,
+    ) -> Hold | None:
+        """Ask for the sound output; None without the bridge, or when it refused or did not answer
+        in time. `late` is given the hold of an answer that comes after that, to keep or to
+        release; without it that hold is released. An older bridge is asked a second time, in its own
+        way, only while `wanted` says so."""
+
+    async def release(self, hold: Hold) -> None:
+        """Give it back: the bridge plays its players again. A second time does nothing."""
+
+    async def reconcile(self, held: set[str]) -> None:
+        """End what the bridge holds in the assistant's name and is neither in `held` nor a hold
+        given out here and not released."""
+
+
+class Unavailable(Exception):
+    """A local recogniser cannot be used here. `reason` is for get_state: `not_installed`,
+    `does_not_load` (its library, on this computer) or `bad_model` (the library loads, the model does not)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class WakeWord(Protocol):

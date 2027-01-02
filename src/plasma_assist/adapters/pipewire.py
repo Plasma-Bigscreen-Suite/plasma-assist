@@ -202,6 +202,8 @@ class Player:
         runtime = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
         self.directory = directory or Path(runtime) / "plasma-assist"
         self._process: asyncio.subprocess.Process | None = None
+        # An answer that is about to be heard: set once it is, or never will be.
+        self._starting: asyncio.Event | None = None
 
     def _write(self, audio: bytes) -> Path:
         self.directory.mkdir(mode=0o700, exist_ok=True)
@@ -211,8 +213,17 @@ class Player:
         return Path(name)
 
     async def play(self, audio: bytes) -> None:
+        starting = self._starting = asyncio.Event()
+        try:
+            await self._play(audio, starting)
+        finally:
+            starting.set()
+
+    async def _play(self, audio: bytes, starting: asyncio.Event) -> None:
         path = await asyncio.to_thread(self._write, audio)
         try:
+            if self._starting is not starting:
+                return  # stopped before it began
             try:
                 process = await asyncio.create_subprocess_exec(
                     self.program,
@@ -225,6 +236,10 @@ class Player:
                 )
             except OSError as error:
                 raise PlaybackFailed(f"{self.program} cannot be started: {error.strerror}") from None
+            if self._starting is not starting:
+                await _end(process)  # stopped while pw-play was being started
+                return
+            self._starting = None
             self._process = process
             try:
                 code = await process.wait()
@@ -239,8 +254,11 @@ class Player:
             await asyncio.to_thread(path.unlink, missing_ok=True)
 
     async def stop(self) -> None:
-        process = self._process
-        self._process = None
+        """Returns once nothing plays, also when pw-play was only being started."""
+        starting, self._starting = self._starting, None
+        process, self._process = self._process, None
+        if starting is not None:
+            await starting.wait()
         if process is not None:
             await _end(process)
 

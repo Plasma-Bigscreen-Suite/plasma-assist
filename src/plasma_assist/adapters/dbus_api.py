@@ -7,10 +7,10 @@ has a card) for the remote's button conditions too; `Streaming`, `Expanded`, `Le
 `Transcript` and `Response` for the overlay only. `org.bigscreen.Assist.Local` on the same object is for the
 settings window (contracts.md, section 3 has Ambient's): the bridge does not forward it.
 `org.bigscreen.Assist.Input` is for Couchloom Cast (section 4): `Open` hands over a turn, with a socket.
-dbus-next reads the D-Bus types from the annotations, which are
+dbus-fast reads the D-Bus types from the annotations, which are
 strings such as "s": hence the lint exceptions for this file.
 
-Who called: a held turn belongs to the connection that asked for it (service.py). dbus-next does
+Who called: a held turn belongs to the connection that asked for it (service.py). dbus-fast does
 not hand a method the message it came in, so a message handler, which the bus runs for every
 message just before the method's task is created, puts the sender in CALLER; the task copies the
 context when it is created, so each `Execute` and each `Open` reads its own sender. The
@@ -22,10 +22,10 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-from dbus_next import ErrorType, Message, MessageType, NameFlag, RequestNameReply
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
-from dbus_next.service import PropertyAccess, ServiceInterface, dbus_property, method, signal
+from dbus_fast import ErrorType, Message, MessageType, NameFlag, RequestNameReply
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
+from dbus_fast.service import PropertyAccess, ServiceInterface, dbus_property, method, signal
 
 from ..core import protocol
 from ..core.protocol import Refusal
@@ -280,7 +280,7 @@ class InputObject(ServiceInterface):
 
 
 def refuse_descriptors(message: Message) -> Message | None:
-    """Close the descriptors of a message that is not a proper `Open`: dbus-next hands them to nobody,
+    """Close the descriptors of a message that is not a proper `Open`: dbus-fast hands them to nobody,
     and they would stay open. An `Open` that names anything but its one descriptor is answered here."""
     if not message.unix_fds and message.member != "Open":
         return None

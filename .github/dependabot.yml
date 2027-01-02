@@ -17,6 +17,21 @@ updates:
     commit-message:
       prefix: fix(deps)
 
+  # The locks a television's libraries come from, each with its .in file. Ecosystem `uv`: it makes them
+  # with the command they name. CI compares the two (packaging/ci/locks.py).
+  - package-ecosystem: uv
+    directory: /src/plasma_assist/requirements
+    schedule:
+      interval: weekly
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
+    groups:
+      locks:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
   - package-ecosystem: pip
     directory: /
     schedule:

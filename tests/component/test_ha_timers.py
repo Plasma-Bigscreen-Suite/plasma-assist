@@ -6,8 +6,8 @@ import json
 import logging
 
 import pytest
-from dbus_next.aio import MessageBus
-from dbus_next.service import ServiceInterface, method
+from dbus_fast.aio import MessageBus
+from dbus_fast.service import ServiceInterface, method
 
 from plasma_assist.adapters import bridge
 from plasma_assist.adapters.homeassistant import TIMERS

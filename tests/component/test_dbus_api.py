@@ -2,10 +2,13 @@
 
 import asyncio
 import json
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
 
 import pytest
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
+from dbus_fast import Message
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
 
 from plasma_assist.adapters import client
 from plasma_assist.adapters.dbus_api import (
@@ -303,7 +306,7 @@ async def test_each_call_knows_its_caller_and_closed_connections_are_reported():
     names = {first.unique_name, second.unique_name}
 
     async def ask(caller: MessageBus, request_id: str) -> None:
-        from dbus_next import Message
+        from dbus_fast import Message
 
         await caller.call(
             Message(
@@ -325,3 +328,26 @@ async def test_each_call_knows_its_caller_and_closed_connections_are_reported():
     second.disconnect()
     bus.disconnect()
     await bus.wait_for_disconnect()
+
+
+def members(xml: str) -> set[tuple]:
+    """Every method, signal and property of an introspection, with its types and names in order."""
+    return {
+        (interface.get("name"), member.tag, *sorted(member.items()), *(tuple(arg.items()) for arg in member))
+        for interface in ElementTree.fromstring(xml)
+        for member in interface
+    }
+
+
+async def test_nothing_of_the_interfaces_was_lost_since_dbus_next():
+    """What v0.10.0, the last release with dbus-next, answered to Introspect: clients bind to it."""
+    bus = await MessageBus().connect()
+    await serve(bus, AssistObject("1.2.3", echo), LocalObject())
+    other = await MessageBus().connect()
+    call = Message(NAME, PATH, "org.freedesktop.DBus.Introspectable", "Introspect")
+    reply = await other.call(call)
+    recorded = Path(__file__).parents[1] / "fixtures" / "introspection-0.10.0.xml"
+    before = members(recorded.read_text())
+    assert len(before) == 38 and before <= members(reply.body[0])
+    bus.disconnect()
+    other.disconnect()

@@ -15,11 +15,14 @@ import pytest
 ROOT = Path(__file__).parents[2]
 STUB = ROOT / "tests" / "fixtures" / "install" / "stub-tool.sh"
 VERSION = "0.1.0"
-STUBBED = ("python3", "uv", "systemctl", "cmake", "curl", "update-desktop-database", "xdg-mime")
+STUBBED = (
+    "python3", "uv", "systemctl", "cmake", "c++", "make", "dnf", "nproc", "uname", "curl",
+    "update-desktop-database", "xdg-mime",
+)  # fmt: skip
 BASIC = (
     "sh", "sed", "grep", "head", "basename", "dirname", "readlink", "ln", "mv", "cp", "rm", "mkdir",
     "mktemp", "tar", "gzip", "chmod", "cat", "printf", "echo", "env", "true", "touch", "tail",
-    "find",
+    "find", "awk", "od", "tr", "nice", "sleep", "ls", "date",
 )  # fmt: skip
 LOCKS = ROOT / "src" / "plasma_assist" / "requirements"
 LOCKED = "--require-hashes --only-binary :all: -r"
@@ -403,20 +406,32 @@ def test_without_python_nothing_happens(home):
     assert result.returncode == 1 and "needs python3" in result.stderr
 
 
+def test_an_overlay_that_does_not_say_what_it_was_built_with(home, tmp_path):
+    """Its files were compared, and it starts."""
+    archive = tmp_path / "plain.tar.gz"
+    home.overlay()
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(home.tmp / "overlay-tree/bin", arcname="./bin")
+    result = home.run("packaging/install.sh", "--overlay", str(archive))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home.release() / "bin/plasma-assist-overlay").is_file()
+
+
 def test_a_failed_self_test_builds_the_overlay(home):
     result = home.install(STUB_SELF_TEST_EXIT="1")
     calls = home.calls()
     configure = next(call for call in calls if call.startswith("cmake -S"))
     assert configure.startswith(f"cmake -S {ROOT}/overlay -B ")
-    assert "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DASSIST_VERSION=0.1.0" in configure
-    assert any(
-        call.startswith("cmake --install ") and call.endswith(f"--prefix {home.release()}.new")
-        for call in calls
-    )
+    assert "-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DASSIST_NEEDS_SHADER=ON" in configure
+    assert configure.endswith(" -DASSIST_VERSION=0.1.0")
+    # Beside the release: what does not start never gets into it.
+    [installed] = [call for call in calls if call.startswith("cmake --install ")]
+    assert f" --prefix {home.data}/install." in installed
+    assert f"cmake --build {installed.split()[2]} -j 8" in calls  # a person waits: all processors
     assert "built-overlay --self-test" in calls
     assert "Built the overlay for this computer" in result.stdout
     assert "built-overlay" in (home.release() / "bin" / "plasma-assist-overlay").read_text()
-    assert not list(home.tmp.glob("plasma-assist-build.*"))
+    assert not list(home.data.glob("install.*"))
 
 
 def test_without_an_overlay_tarball_it_is_built(home):
@@ -430,9 +445,158 @@ def test_a_failed_self_test_and_no_cmake_installs_voice_only(home):
     (home.stubs / "cmake").unlink()
     result = home.install(STUB_SELF_TEST_EXIT="1")
     assert not (home.release() / "bin").exists()
-    assert "The overlay could not be installed (the release's overlay does not run" in result.stdout
+    assert (
+        "The overlay could not be installed (the release's overlay does not start here, and " in result.stdout
+    )
     assert "The assistant works by voice without visuals." in result.stdout
     assert "systemctl --user restart plasma-assist.service" in home.calls()
+
+
+@pytest.mark.parametrize("tool", ["cmake", "c++", "make"])
+def test_running_it_again_with_the_tools_there_restores_the_overlay(home, tool):
+    """As `bigscreen-suite doctor` advises for a television that lost it."""
+    (home.stubs / tool).unlink()
+    result = home.install(STUB_SELF_TEST_EXIT="1")
+    assert (
+        "as root: dnf install cmake gcc-c++ make" in result.stdout
+        and "run this installer again" in result.stdout
+    )
+    assert not (home.release() / "bin").exists()
+    home.stub(tool)
+    home.log.unlink()
+    result = home.install(STUB_SELF_TEST_EXIT="1")
+    assert "Its overlay is missing or does not run here; installing that again." in result.stdout
+    assert "built-overlay" in (home.release() / "bin/plasma-assist-overlay").read_text()
+    about = home.release() / "share/plasma-assist"
+    assert (about / "BUILT_HERE").is_file() and not (about / "NO_OVERLAY").exists()
+    # The rest of the release stays as it is, and the service is started with the overlay.
+    assert not any(call.startswith("uv") for call in home.calls())
+    assert home.calls()[-1] == "systemctl --user restart plasma-assist.service"
+
+
+def test_running_it_again_brings_the_releases_own_overlay_and_settings_window(home):
+    home.install()
+    shutil.rmtree(home.release() / "bin")
+    result = home.run("packaging/install.sh", "--overlay", str(home.overlay(settings=True)))
+    assert result.returncode == 0, result.stderr
+    assert (home.release() / "bin/plasma-assist-settings").is_file() and home.settings_desktop.is_file()
+    assert not any(call.startswith("cmake") for call in home.calls())
+
+
+def test_a_new_environment_keeps_the_overlay_that_was_built_here(home):
+    """A system update replaced Python, and the tools are gone: the overlay still runs."""
+    home.install(STUB_SELF_TEST_EXIT="1")
+    (home.stubs / "cmake").unlink()
+    (home.release() / "venv/bin/python").write_text("#!/bin/sh\nexit 1\n")
+    result = home.install(STUB_SELF_TEST_EXIT="1")
+    assert "does not load on this Python; installing it again" in result.stdout
+    assert "built-overlay" in (home.release() / "bin/plasma-assist-overlay").read_text()
+    assert (home.release() / "share/plasma-assist/BUILT_HERE").is_file()
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_a_release_without_an_overlay_never_replaces_one_that_has_it(home, tmp_path, tools):
+    home.install(STUB_SELF_TEST_EXIT="1")  # built here: it starts
+    if not tools:
+        (home.stubs / "cmake").unlink()
+    wheel = tmp_path / "plasma_assist-0.2.0-py3-none-any.whl"
+    wheel.write_text("wheel")
+    home.log.unlink()
+    argv = ("packaging/install.sh", "--wheel", str(wheel), "--overlay", str(home.overlay()))
+    result = home.run(*argv, STUB_SELF_TEST_EXIT="1", STUB_BUILD_EXIT="1")
+    assert result.returncode == 4
+    assert "0.2.0 cannot be installed: the release's overlay does not start here, and " in result.stderr
+    assert "so 0.1.0 stays; nothing was switched" in result.stderr and "dnf install cmake" in result.stderr
+    assert os.readlink(home.data / "current") == str(home.release())
+    assert [path.name for path in (home.data / "releases").iterdir()] == [VERSION]
+    assert not any(call.startswith("systemctl") for call in home.calls())
+    # A television whose overlay does not run any more loses nothing.
+    (home.release() / "bin/plasma-assist-overlay").write_text("#!/bin/sh\nexit 1\n")
+    result = home.run(*argv, STUB_SELF_TEST_EXIT="1", STUB_BUILD_EXIT="1")
+    assert result.returncode == 0, result.stderr
+    assert "works by voice without visuals" in result.stdout
+    assert os.readlink(home.data / "current") == str(home.release("0.2.0"))
+
+
+def test_a_release_whose_settings_window_does_not_start_never_replaces_one_whose_does(home, tmp_path):
+    assert home.run("packaging/install.sh", "--overlay", str(home.overlay(settings=True))).returncode == 0
+    (home.release() / "bin/plasma-assist-settings").write_text("#!/bin/sh\nexit 0\n")
+    wheel = tmp_path / "plasma_assist-0.2.0-py3-none-any.whl"
+    wheel.write_text("wheel")
+    report = tmp_path / "report"
+    result = home.run(
+        "packaging/install.sh", "--wheel", str(wheel), "--overlay", str(home.overlay(settings=True)),
+        "--stage-only", STUB_SETTINGS_SELF_TEST_EXIT="1", PLASMA_ASSIST_REPORT=str(report),
+    )  # fmt: skip
+    assert result.returncode == 4
+    assert report.read_text().startswith("its settings window does not start here")
+    assert [path.name for path in (home.data / "releases").iterdir()] == [VERSION]
+
+
+@pytest.mark.parametrize("state", ["disabled", "masked"])
+def test_a_switched_off_update_timer_stays_off(home, state):
+    home.install()
+    home.log.unlink()
+    result = home.install(STUB_TIMER=state)
+    assert not any("timer" in call and "is-enabled" not in call for call in home.calls())
+    assert "switched off and stays off" in result.stdout
+    assert "systemctl --user enable --now plasma-assist-update.timer" in result.stdout
+    assert home.calls()[-1] == "systemctl --user restart plasma-assist.service"
+
+
+def test_what_to_install_is_worded_for_the_system_that_is_here(home):
+    (home.stubs / "cmake").unlink()
+    (home.stubs / "dnf").unlink()
+    for tool, words in {
+        "": "install these with your system's package manager, or build them from source:\n    CMake:\n",
+        "nix": "nix profile install nixpkgs#cmake nixpkgs#gcc",
+        "emerge": "as root: emerge --ask dev-build/cmake",
+        "xbps-install": "as root: xbps-install -S cmake",
+        "pacman": "as root: pacman -S --needed cmake gcc",
+        "apt": "as root: apt install cmake g++ make qt6-base-dev",
+        "apk": "as root: apk add cmake g++",
+        "zypper": "as root: zypper install cmake gcc-c++",
+        "transactional-update": "as root: transactional-update pkg install cmake",
+        "ostree": "add these packages to your image definition, rebuild the image and switch to it: cmake",
+        "rpm-ostree": "as root: rpm-ostree install cmake",
+        "nixos-rebuild": "then run nixos-rebuild switch: cmake",
+    }.items():
+        if tool == "ostree":
+            (home.tmp / "run").mkdir()
+            (home.tmp / "run/ostree-booted").touch()
+        elif tool:
+            home.stub(tool)
+        assert f"{words}" in home.install(STUB_SELF_TEST_EXIT="1", PLASMA_ASSIST_ROOT=str(home.tmp)).stdout
+
+
+@pytest.mark.parametrize(
+    ("tool", "package"),
+    {
+        "apt": "qt6-shadertools-dev",
+        "dnf": "qt6-qtshadertools-devel",
+        "zypper": "qt6-shadertools-devel",
+        "apk": "qt6-qtshadertools-dev",
+        "pacman": "qt6-shadertools",
+        "xbps-install": "qt6-shadertools-devel",
+        "emerge": "dev-qt/qtshadertools",
+        "nix": "nixpkgs#kdePackages.qtshadertools",
+    }.items(),
+)
+def test_what_to_install_has_what_the_edge_glow_is_drawn_with(home, tool, package):
+    """Else an overlay that is built here looks simpler than the release's."""
+    (home.stubs / "cmake").unlink()
+    (home.stubs / "dnf").unlink()
+    home.stub(tool)
+    said = home.install(STUB_SELF_TEST_EXIT="1").stdout
+    assert f" {package} " in next(line for line in said.splitlines() if "layer" in line)
+
+
+def test_a_missing_development_package_is_found_out_before_anything_is_fetched(home):
+    result = home.install(STUB_SELF_TEST_EXIT="1", STUB_CMAKE_EXIT="1")
+    assert "development packages of Qt, its shader tools and LayerShellQt installed?" in result.stdout
+    assert "as root: dnf install cmake" in result.stdout
+    calls = [call.split()[0] for call in home.calls()]
+    assert calls.index("cmake") < calls.index("uv")
 
 
 def test_a_failed_build_installs_voice_only(home):
@@ -746,6 +910,51 @@ def test_get_installs_the_latest_release(home, tmp_path):
     assert not list(tmp_path.glob("plasma-assist.*"))
 
 
+def test_get_downloads_no_programs_where_the_release_has_none(home, tmp_path):
+    release = Release(home, tmp_path)
+    assert release.run(STUB_MACHINE="aarch64").returncode == 0
+    [install] = release.installs()
+    assert install.endswith(f"/{release.wheel} --overlay ")
+    assert not any(release.overlay in call for call in home.calls())
+
+
+def test_get_uses_the_archive_the_suite_chose(home, tmp_path):
+    release = Release(home, tmp_path)
+    chosen = tmp_path / "chosen" / "plasma-assist-9.9.9-aarch64-glibc.tar.gz"
+    chosen.parent.mkdir()
+    chosen.write_bytes(b"chosen")
+    # Checked again, against what the release says of a file of this name.
+    result = release.run(BIGSCREEN_ARTIFACT=str(chosen))
+    assert result.returncode == 1 and "do not cover all of the files" in result.stderr
+    shutil.copy(chosen, release.served)
+    release.sums(release.wheel, release.source, chosen.name)
+    assert release.run(BIGSCREEN_ARTIFACT=str(chosen)).returncode == 0
+    [install] = release.installs()
+    assert install.endswith(f"/{chosen.name}")
+    assert not any(chosen.name in call for call in home.calls() if call.startswith("curl"))
+    chosen.write_bytes(b"changed")
+    result = release.run(BIGSCREEN_ARTIFACT=str(chosen))
+    assert result.returncode == 1 and "do not match" in result.stderr
+
+
+@pytest.mark.parametrize("name", ["SHA256SUMS", "wheel", "source", "plasma-assist-9.9.8-x86_64.tar.gz"])
+def test_get_takes_nothing_but_the_archive_from_the_suite(home, tmp_path, name):
+    """Else its checksums could come from there too, and what is checked with them."""
+    release = Release(home, tmp_path)
+    mine = tmp_path / "mine" / {"wheel": release.wheel, "source": release.source}.get(name, name)
+    mine.parent.mkdir()
+    (release.served / release.wheel).write_text("tampered")
+    release.sums()
+    shutil.copy(release.served / "SHA256SUMS", mine)
+    result = release.run(BIGSCREEN_ARTIFACT=str(mine))
+    assert result.returncode == 1
+    assert f"is not an overlay archive of release v9.9.9: {mine}" in result.stderr
+    assert not release.installs() and not list(tmp_path.glob("plasma-assist.*"))
+    # The checksums are always the release's.
+    release.run(BIGSCREEN_ARTIFACT=str(release.served / release.overlay))
+    assert any(call.endswith("/v9.9.9/SHA256SUMS") for call in home.calls())
+
+
 def test_get_passes_its_options_on_and_takes_a_chosen_version(home, tmp_path):
     release = Release(home, tmp_path, tag="v1.2.3")
     result = release.run("--no-auto-update", STUB_LATEST="", PLASMA_ASSIST_VERSION="v1.2.3")
@@ -769,7 +978,7 @@ def test_get_needs_all_three_files_in_the_checksums(home, tmp_path):
     release = Release(home, tmp_path)
     release.sums(release.wheel, release.source)
     result = release.run()
-    assert result.returncode == 1 and "all three" in result.stderr
+    assert result.returncode == 1 and "all of the files" in result.stderr
     assert not release.installs()
 
 

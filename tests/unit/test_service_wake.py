@@ -259,6 +259,18 @@ async def test_why_a_recogniser_cannot_be_used_is_in_the_state():
     assert state["unavailable"] == {"captions": "bad_model"} and state["wake_word"]["mode"] == "local"
 
 
+async def test_why_there_is_no_overlay_is_in_the_state():
+    w = World(LOCAL)
+    await w.start()
+    assert w.service.get_state()["unavailable"] == {}
+    before = w.publisher.changes
+    w.overlay.fail("libQt6Core.so.6 is not installed")
+    assert w.service.get_state()["unavailable"] == {"overlay": "libQt6Core.so.6 is not installed"}
+    assert w.publisher.changes == before + 1  # the settings window reads it again
+    w.overlay.fail(None)
+    assert w.service.get_state()["unavailable"] == {}
+
+
 async def test_local_mode_without_the_extra_does_nothing():
     w = await world(LOCAL, detector=False)
     await w.audio(chunk(0, wake=True))

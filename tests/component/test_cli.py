@@ -4,6 +4,7 @@ Home Assistant. The command runs its own event loop, so the fakes run on a loop 
 import asyncio
 import io
 import json
+import os
 import stat
 import threading
 from pathlib import Path
@@ -350,6 +351,16 @@ def test_update_when_current(home, monkeypatch, capsys):
     monkeypatch.setattr(github, "latest", lambda url: page)
     assert cli.main(["update"]) == 0
     assert "is the latest release" in capsys.readouterr().out
+
+
+def test_the_run_of_the_update_unit_is_the_nightly_one(monkeypatch):
+    monkeypatch.delenv("SYSTEMD_EXEC_PID", raising=False)
+    assert cli.nightly() is False
+    # A terminal has systemd's variable from what it was started by.
+    monkeypatch.setenv("SYSTEMD_EXEC_PID", "1")
+    assert cli.nightly() is False
+    monkeypatch.setenv("SYSTEMD_EXEC_PID", str(os.getpid()))
+    assert cli.nightly() is True
 
 
 def test_update_runs_tools_through_subprocess(home, monkeypatch):

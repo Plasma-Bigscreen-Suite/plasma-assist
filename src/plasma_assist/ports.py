@@ -271,6 +271,12 @@ class Cards(Protocol):
 
 
 class Overlay(Protocol):
+    # Why there is no overlay although one should run; None when nothing is known to be wrong.
+    problem: str | None
+
+    def watch(self, on_change: Callable[[], None]) -> None:
+        """`on_change` is called when `problem` changes."""
+
     async def start(self, appearance: dict[str, Any]) -> None: ...
 
     async def stop(self) -> None: ...
@@ -302,5 +308,6 @@ class Updates(Protocol):
     async def set_automatic(self, on: bool) -> None:
         """Enable or disable the timer. OSError when systemd refuses."""
 
-    async def start(self) -> None:
-        """Start one update run now. OSError when systemd refuses."""
+    async def start(self, *, asked: bool = False) -> None:
+        """Start one update run now. `asked`: by the person, so that a release whose programs could not
+        be built here is tried again. OSError when systemd refuses."""

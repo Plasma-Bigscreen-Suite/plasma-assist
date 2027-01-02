@@ -367,6 +367,15 @@ class FakeOverlay:
     def __init__(self) -> None:
         self.appearance: dict[str, Any] | None = None
         self.stopped = False
+        self.problem: str | None = None
+        self.on_change = None
+
+    def watch(self, on_change) -> None:
+        self.on_change = on_change
+
+    def fail(self, reason: str | None) -> None:
+        self.problem = reason
+        self.on_change()
 
     async def start(self, appearance) -> None:
         self.appearance = appearance
@@ -404,6 +413,7 @@ class FakeUpdates:
         self.staged: dict[str, Any] | None = None
         self.automatic_on = True
         self.starts = 0
+        self.asked = False
         self.broken = False
         self.switches: list[bool] = []
 
@@ -421,10 +431,11 @@ class FakeUpdates:
         self.switches.append(on)
         self.automatic_on = on
 
-    async def start(self) -> None:
+    async def start(self, *, asked: bool = False) -> None:
         if self.broken:
             raise OSError("systemd")
         self.starts += 1
+        self.asked = asked
 
 
 @dataclass

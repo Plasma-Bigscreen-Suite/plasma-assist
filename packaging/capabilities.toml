@@ -1,0 +1,111 @@
+# What building the overlay and the settings window needs, and the package that has it in each family of package names:
+# the part of the suite's capabilities.toml (docs/contracts.md, section 17) that this component
+# uses, in the same form. install.sh prints from it and installs nothing; nothing here decides
+# whether they can run. CI compares the entries the suite has too with the suite's.
+#
+# install.sh reads this file with sed: one `key = "value"` a line, nothing nested.
+schema = 1
+
+[capabilities.cmake]
+title = "CMake"
+source = "https://cmake.org/download/"
+[capabilities.cmake.packages]
+deb = "cmake"
+rpm-fedora = "cmake"
+rpm-suse = "cmake"
+apk = "cmake"
+pacman = "cmake"
+xbps = "cmake"
+portage = "dev-build/cmake"
+nix = "cmake"
+
+[capabilities.cxx-compiler]
+title = "a C++ compiler (c++)"
+source = "https://gcc.gnu.org/"
+[capabilities.cxx-compiler.packages]
+deb = "g++"
+rpm-fedora = "gcc-c++"
+rpm-suse = "gcc-c++"
+apk = "g++"
+pacman = "gcc"
+xbps = "gcc"
+portage = "sys-devel/gcc"
+nix = "gcc"
+
+[capabilities.make]
+title = "make"
+source = "https://www.gnu.org/software/make/"
+[capabilities.make.packages]
+deb = "make"
+rpm-fedora = "make"
+rpm-suse = "make"
+apk = "make"
+pacman = "make"
+xbps = "make"
+portage = "dev-build/make"
+nix = "gnumake"
+
+[capabilities.qt6-base-dev]
+title = "Qt 6 Base for development (CMake package Qt6)"
+source = "https://download.qt.io/official_releases/qt/"
+[capabilities.qt6-base-dev.packages]
+deb = "qt6-base-dev"
+rpm-fedora = "qt6-qtbase-devel"
+rpm-suse = "qt6-base-devel"
+apk = "qt6-qtbase-dev"
+pacman = "qt6-base"
+xbps = "qt6-base-devel"
+portage = "dev-qt/qtbase"
+nix = "kdePackages.qtbase"
+
+[capabilities.qt6-declarative-dev]
+title = "Qt 6 Declarative for development (CMake package Qt6Quick)"
+source = "https://download.qt.io/official_releases/qt/"
+[capabilities.qt6-declarative-dev.packages]
+deb = "qt6-declarative-dev"
+rpm-fedora = "qt6-qtdeclarative-devel"
+rpm-suse = "qt6-declarative-devel"
+apk = "qt6-qtdeclarative-dev"
+pacman = "qt6-declarative"
+xbps = "qt6-declarative-devel"
+portage = "dev-qt/qtdeclarative"
+nix = "kdePackages.qtdeclarative"
+
+[capabilities.qt6-shadertools-dev]
+title = "Qt 6 Shader Tools for development (CMake package Qt6ShaderTools)"
+source = "https://download.qt.io/official_releases/qt/"
+[capabilities.qt6-shadertools-dev.packages]
+deb = "qt6-shadertools-dev"
+rpm-fedora = "qt6-qtshadertools-devel"
+rpm-suse = "qt6-shadertools-devel"
+apk = "qt6-qtshadertools-dev"
+pacman = "qt6-shadertools"
+xbps = "qt6-shadertools-devel"
+portage = "dev-qt/qtshadertools"
+nix = "kdePackages.qtshadertools"
+
+[capabilities.qt6-wayland-dev]
+title = "Qt 6 Wayland for development (CMake package Qt6WaylandClient)"
+source = "https://download.qt.io/official_releases/qt/"
+[capabilities.qt6-wayland-dev.packages]
+deb = "qt6-wayland-dev"
+rpm-fedora = "qt6-qtwayland-devel"
+rpm-suse = "qt6-waylandclient-devel"
+apk = "qt6-qtwayland-dev"
+pacman = "qt6-wayland"
+xbps = "qt6-wayland-devel"
+portage = "dev-qt/qtwayland"
+nix = "kdePackages.qtwayland"
+
+[capabilities.layer-shell-qt-dev]
+title = "LayerShellQt for development (CMake package LayerShellQt)"
+source = "https://invent.kde.org/plasma/layer-shell-qt"
+[capabilities.layer-shell-qt-dev.packages]
+deb = "liblayershellqtinterface-dev"
+rpm-fedora = "layer-shell-qt-devel"
+rpm-suse = "layer-shell-qt6-devel"
+apk = "layer-shell-qt-dev"
+pacman = "layer-shell-qt"
+xbps = "layer-shell-qt-devel"
+portage = "kde-plasma/layer-shell-qt"
+nix = "kdePackages.layer-shell-qt"

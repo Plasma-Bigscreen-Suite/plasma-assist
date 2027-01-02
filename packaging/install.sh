@@ -13,6 +13,16 @@
 # Nothing here needs root. Each release goes into its own folder; the switch to it is one symlink.
 # Re-running never touches settings.json or credentials.json.
 # Exit status 3: the libraries have no build for this computer, so trying again changes nothing.
+# Exit status 4: this release would take away an overlay that works, as its programs cannot be had here.
+# Trying again changes that only when something else is installed here; a build that failed is in
+# state/build-failed.
+#
+# The overlay and the settings window are compiled. Whether the release's fit this computer is read from
+# the files (fits.awk) before any of them is run; when they do not, they are built here from the source
+# this script came with. Without them the assistant works by voice, but a release that has none never
+# replaces one whose programs work. Into the file PLASMA_ASSIST_REPORT names, if any, goes one line: why
+# this release cannot be installed. The updater writes it into its record. In the release's
+# share/plasma-assist, BUILT_HERE or NO_OVERLAY says why its programs were built here or are missing.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -30,7 +40,7 @@ while [ $# -gt 0 ]; do
         --no-start) start=0 ;;
         --no-auto-update) auto_update=0 ;;
         --uninstall) exec sh "$here/uninstall.sh" ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -117,11 +127,337 @@ problem() {
     fi
 }
 
+# The compiled programs: the overlay and the settings window.
+rules=$here/fits.awk
+# shellcheck source=packaging/programs.sh
+. "$here/programs.sh"
+# True when the dot-separated version $1 is at least $2.
+ver_ge() {
+    a=$1
+    b=$2
+    while [ -n "$a$b" ]; do
+        x=${a%%.*}
+        y=${b%%.*}
+        if [ "$a" = "$x" ]; then a=; else a=${a#*.}; fi
+        if [ "$b" = "$y" ]; then b=; else b=${b#*.}; fi
+        x=$(printf '%s' "$x" | tr -cd '0-9')
+        y=$(printf '%s' "$y" | tr -cd '0-9')
+        [ "${x:-0}" -gt "${y:-0}" ] && return 0
+        [ "${x:-0}" -lt "${y:-0}" ] && return 1
+    done
+    return 0
+}
+# The version of an installed library, from the file its soname points to (libQt6Core.so.6 ->
+# libQt6Core.so.6.12.1); empty when that is not known. Only glibc has the cache that is asked, and
+# musl's program of the same name makes links instead.
+runtime_version() {
+    [ -e "${PLASMA_ASSIST_ROOT:-}/etc/ld.so.cache" ] || return 0
+    path=$(PATH=$PATH:/sbin:/usr/sbin ldconfig -p 2>/dev/null | awk -v lib="$1" '$1 == lib { print $NF; exit }')
+    [ -n "$path" ] || return 0
+    real=$(readlink -f "$path")
+    case "$real" in *.so.*) printf '%s\n' "${real##*.so.}" ;; esac
+}
+# The Qt the programs will run with.
+runtime_qt() {
+    runtime_version libQt6Core.so.6 | grep . && return 0
+    ! have qtpaths6 || { qtpaths6 --qt-version 2>/dev/null && return 0; }
+    # Qt's tools have other names or are not installed: the newest version its library defines.
+    minor=$(fits --highest libQt6Core.so.6 Qt_6. 2>/dev/null) && echo "6.$minor"
+    return 0
+}
+# Why the release's own programs in $1 do not fit: what their files say, and the versions they were built
+# with (BUILD-INFO). Nearly all of Qt's symbols are named Qt_6, whichever release brought them, and
+# LayerShellQt's have no versions at all.
+unsuitable() {
+    said=$(misfit "$1")
+    [ -z "$said" ] || { echo "$said"; return; }
+    [ -f "$1/BUILD-INFO" ] || return 0
+    for library in "qt Qt" "layer-shell-qt LayerShellQt"; do
+        needed=$(sed -n "s/^${library% *} \([0-9][0-9.]*\)\$/\1/p" "$1/BUILD-INFO" 2>/dev/null)
+        [ -n "$needed" ] || continue
+        case "$library" in
+            qt*) found=$(runtime_qt) ;;
+            *) found=$(runtime_version libLayerShellQtInterface.so.6) ;;
+        esac
+        # Unknown: then the library is there (misfit), and the self-test decides.
+        [ -z "$found" ] || ver_ge "$found" "$needed" ||
+            { echo "they were built with ${library#* } $needed and this system has $found"; return; }
+    done
+}
+# Runs a step of the build. For an update: with only what is left of the processors, and all of the steps
+# together for two hours at most, until $deadline.
+deadline=
+gently() {
+    [ "$stage_only" -eq 1 ] && [ -n "$deadline" ] || { "$@"; return; }
+    left=$((deadline - $(date +%s)))
+    [ "$left" -gt 0 ] || return 124
+    ! have nice || set -- nice -n 19 "$@"
+    python3 -I "$here/limited.py" "$left" "$@"
+}
+# Whether program $2 of $1 starts here; only after misfit had nothing to say. Every symbol is looked up
+# at once: fits.awk compares versions only.
+starts() {
+    gently env LD_BIND_NOW=1 QT_QPA_PLATFORM=offscreen "$1/bin/$2" --self-test >/dev/null 2>&1
+}
+# Whether the release in $1 has program $2 and it works here.
+works() { [ -x "$1/bin/$2" ] && [ -z "$(misfit "$1")" ] && starts "$1" "$2"; }
+# The same for an installed release whose program would be taken away: also one that only starts when its
+# symbols are looked up as they are used, and one that runs at this moment, whatever fits.awk reads.
+proven() {
+    [ -x "$1/bin/$2" ] || return 1
+    if [ -z "$(misfit "$1")" ]; then
+        starts "$1" "$2" && return
+        QT_QPA_PLATFORM=offscreen "$1/bin/$2" --self-test >/dev/null 2>&1 && return
+    fi
+    showing "$1"
+}
+
+# How to install what building needs, in the words of the package manager that is here. The names
+# are in capabilities.toml, by family; without a package manager it knows, what is needed is named
+# with each project's address.
+package_lines() {
+    family=
+    prefix=
+    after=
+    if have nixos-rebuild; then
+        family=nix
+        command="add to environment.systemPackages in your NixOS configuration, then run nixos-rebuild switch:"
+    elif [ -e "${PLASMA_ASSIST_ROOT:-}/run/ostree-booted" ]; then
+        family=rpm-fedora
+        if have rpm-ostree; then
+            command="as root: rpm-ostree install"
+            after="then restart the computer"
+        else
+            command="add these packages to your image definition, rebuild the image and switch to it:"
+        fi
+    elif have transactional-update; then
+        family=rpm-suse
+        command="as root: transactional-update pkg install"
+        after="then restart the computer"
+    elif have zypper; then family=rpm-suse command="as root: zypper install"
+    elif have dnf; then family=rpm-fedora command="as root: dnf install"
+    elif have apk; then family=apk command="as root: apk add"
+    elif have apt || have apt-get; then family=deb command="as root: apt install"
+    elif have pacman; then family=pacman command="as root: pacman -S --needed"
+    elif have xbps-install; then family=xbps command="as root: xbps-install -S"
+    elif have emerge; then family=portage command="as root: emerge --ask"
+    elif have nix; then family=nix prefix="nixpkgs#" command="nix profile install"
+    fi
+    if [ -z "$family" ]; then
+        echo "  install these with your system's package manager, or build them from source:"
+        sed -n -e 's/^title = "\(.*\)"$/    \1:/p' -e 's/^source = "\(.*\)"$/      \1/p' "$here/capabilities.toml"
+        return
+    fi
+    names=$(sed -n "s/^$family = \"\(.*\)\"\$/$prefix\1/p" "$here/capabilities.toml" | tr '\n' ' ')
+    echo "  $command ${names% }"
+    [ -z "$after" ] || echo "  $after"
+}
+
+# The nightly update runs this, not a person: the updater says so, and for one from before that, systemd
+# names the process it started.
+nightly() {
+    [ -z "${PLASMA_ASSIST_NIGHTLY:-}" ] || return 0
+    case "${SYSTEMD_EXEC_PID:-}" in ''|*[!0-9]*) return 1 ;; esac
+    case "$(tr '\0' ' ' 2>/dev/null <"${PLASMA_ASSIST_ROOT:-}/proc/$SYSTEMD_EXEC_PID/cmdline")" in
+        *"/plasma-assist update "*) return 0 ;;
+    esac
+    return 1
+}
+# A release whose programs could not be built here, and why, for the updates of what is installed.
+failed_build=$data/state/build-failed
+build_failed() {
+    [ -n "$current" ] || return 0
+    mkdir -p "$data/state"
+    printf '%s\n%s\n' "$version" "$1" >"$failed_build"
+}
+again="They are built again only for Update now, an installation by hand or a newer release."
+
+# Everything about the programs happens in $work, beside the releases, where programs may be run.
+work=
+clean_up() {
+    [ -z "$work" ] || rm -rf "$work"
+    rm -rf "$release.new"
+}
+# Where working programs of this release are (a folder with bin/, or `build`: nowhere yet, they have to
+# be built), why they are not the release's own, and why there cannot be any.
+programs=
+reason=
+lacking=
+find_programs() {
+    if [ "$current" = "$release" ] && works "$release" plasma-assist-overlay; then
+        programs=$release
+        return
+    fi
+    if [ -n "$overlay" ]; then
+        mkdir "$work/prebuilt"
+        tar -xzf "$overlay" -C "$work/prebuilt" || { echo "$overlay cannot be unpacked." >&2; exit 1; }
+        reason=$(unsuitable "$work/prebuilt")
+        if [ -z "$reason" ]; then
+            if starts "$work/prebuilt" plasma-assist-overlay; then
+                programs=$work/prebuilt
+                return
+            fi
+            reason="the release's overlay does not start here"
+        else
+            reason="the release's programs cannot be used: $reason"
+        fi
+    else
+        reason="no overlay in this install"
+    fi
+    if [ "$current" = "$release" ] && proven "$release" plasma-assist-overlay; then
+        programs=$release
+    elif [ "$stage_only" -eq 1 ] && [ "$(head -n 1 "$failed_build" 2>/dev/null)" = "$version" ] && nightly; then
+        lacking="building them failed here before. $again"
+    elif ! have awk || ! have od; then
+        lacking="awk and od are needed to check any before it is started"
+    elif ! have cmake || ! { have c++ || have g++; }; then
+        lacking="cmake and a C++ compiler are needed to build them here"
+    elif [ -z "${CMAKE_GENERATOR:-}" ] && ! have make && ! have ninja; then
+        lacking="make or ninja is needed to build them here"
+    else
+        programs=build
+    fi
+}
+# Runs the first step of the build, which finds what it needs; $programs stays `build` when it did.
+# Without a tool or a development package this is where it ends, which is no failed build: with them it
+# is made.
+configure_programs() {
+    generator=
+    [ -n "${CMAKE_GENERATOR:-}" ] || have make || generator="-G Ninja"
+    deadline=$(($(date +%s) + ${PLASMA_ASSIST_BUILD_SECONDS:-7200}))
+    ended=0
+    # shellcheck disable=SC2086 # the option and its argument
+    gently cmake $generator -S "$source_dir/overlay" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTING=OFF -DASSIST_NEEDS_SHADER=ON -DASSIST_VERSION="$version" >"$work/log" 2>&1 || ended=$?
+    [ "$ended" -ne 0 ] || return 0
+    tail -n 20 "$work/log" >&2
+    programs=
+    if [ "$ended" -eq 124 ] && [ "$stage_only" -eq 1 ]; then
+        lacking=$slow
+        build_failed "$lacking. $again"
+        return
+    fi
+    lacking="the build could not be configured (are the development packages of Qt, its shader tools and LayerShellQt installed?)"
+}
+slow="the build took too long"
+# Builds the programs into $work/built, or sets `lacking`.
+build_programs() {
+    programs=
+    jobs=$(nproc 2>/dev/null || echo 2)
+    if [ "$stage_only" -eq 1 ]; then
+        # An update, and somebody may be watching: half of the processors, four at most.
+        jobs=$((jobs / 2))
+        [ "$jobs" -ge 1 ] || jobs=1
+        [ "$jobs" -le 4 ] || jobs=4
+    fi
+    echo "Building the overlay of Plasma Assist $version from source (this takes a few minutes)"
+    # Already now: a computer can run out of memory. Ended in good order (it is switched off) it did
+    # not fail.
+    build_failed "building them here did not finish. $again"
+    trap 'rm -f "$failed_build"; exit 1' HUP INT TERM
+    wrong_build=
+    if ! gently cmake --build "$work/build" -j "$jobs" >>"$work/log" 2>&1; then
+        wrong_build="the build failed"
+    elif ! gently cmake --install "$work/build" --prefix "$work/built" >>"$work/log" 2>&1; then
+        wrong_build="the build could not be installed"
+    elif misfits=$(misfit "$work/built") && [ -n "$misfits" ]; then
+        # The service would not start it either.
+        wrong_build="of the programs it built, $misfits"
+    elif ! starts "$work/built" plasma-assist-overlay; then
+        wrong_build="the overlay it built does not start"
+    fi
+    trap 'exit 1' HUP INT TERM
+    if [ -n "$wrong_build" ]; then
+        [ "$stage_only" -eq 0 ] || [ "$(date +%s)" -lt "$deadline" ] || wrong_build=$slow
+        tail -n 20 "$work/log" >&2
+        deadline=
+        lacking=$wrong_build
+        build_failed "$lacking. $again"
+        return
+    fi
+    deadline=
+    rm -f "$failed_build"
+    programs=$work/built
+}
+# Whether program $1 works in the release that runs, which installing another one would take away.
+loses() { [ -n "$current" ] && [ "$current" != "$release" ] && proven "$current" "$1"; }
+# Without the program $1: ends here when that would take a working one away.
+without() {
+    ! loses "$1" || {
+        running=$(basename -- "$current")
+        {
+            echo "Plasma Assist $version cannot be installed: $reason, and $lacking."
+            echo "The installed $running has a $1 that works, so $running stays; nothing was switched."
+            echo "To build the programs here, install the tools once:"
+            package_lines
+        } >&2
+        if [ -n "${PLASMA_ASSIST_REPORT:-}" ]; then
+            lines=$(package_lines | tr -s ' \n' ' ')
+            lines=${lines# }
+            echo "$reason, and $lacking. To build them here, install the tools once: ${lines% }" >"$PLASMA_ASSIST_REPORT"
+        fi
+        exit 4
+    }
+}
+say_without() {
+    echo "The overlay could not be installed ($reason, and $lacking)."
+    echo "The assistant works by voice without visuals. To have them, install the tools once:"
+    package_lines
+    echo "Then run this installer again."
+}
+# Puts the programs, or the reason why there are none, into the release folder $1.
+place_programs() {
+    about=$1/share/plasma-assist
+    mkdir -p "$about"
+    if [ -z "$programs" ]; then
+        echo "$reason, and $lacking" >"$about/NO_OVERLAY"
+        return
+    fi
+    if [ "$programs" != "$1" ]; then
+        rm -rf "$1/bin.new"
+        cp -R "$programs/bin" "$1/bin.new"
+        # The settings window needs more of Qt than the overlay.
+        # (What is kept because it runs at this moment, whatever fits.awk reads, is not tried.)
+        if [ -x "$1/bin.new/plasma-assist-settings" ] && [ -z "$(misfit "$programs")" ] &&
+            ! starts "$programs" plasma-assist-settings; then
+            rm -f "$1/bin.new/plasma-assist-settings"
+            echo "The settings window does not run here; use plasma-assist setup and the settings file."
+        fi
+        rm -rf "${1:?}/bin"
+        mv "$1/bin.new" "$1/bin"
+        rm -rf "$1/bin.unfit"
+        [ ! -f "$programs/BUILD-INFO" ] || cp "$programs/BUILD-INFO" "$1/BUILD-INFO"
+    fi
+    rm -f "$about/NO_OVERLAY" "$about/BUILT_HERE"
+    if [ "$programs" = "$work/built" ]; then
+        echo "$reason" >"$about/BUILT_HERE"
+        echo "Built the overlay for this computer ($reason)."
+    elif [ "$programs" != "$1" ] && [ -f "$programs/share/plasma-assist/BUILT_HERE" ]; then
+        cp "$programs/share/plasma-assist/BUILT_HERE" "$about/BUILT_HERE"
+    fi
+}
+
+mkdir -p "$releases"
+trap clean_up EXIT
+trap 'exit 1' HUP INT TERM
+work=$(mktemp -d "$data/install.XXXXXX")
+find_programs
+# Before anything is fetched: what building needs may be missing.
+[ "$programs" != build ] || configure_programs
+
 wrong=
 [ "$current" != "$release" ] || [ ! -d "$release" ] || wrong=$(problem "$release")
 if [ "$current" = "$release" ] && [ -d "$release" ] && [ -z "$wrong" ]; then
     echo "Plasma Assist $version is already installed."
+    # A part that is missing or does not run here any more is installed again, as far as that is possible.
+    if [ "$programs" != "$release" ]; then
+        echo "Its overlay is missing or does not run here; installing that again."
+        [ "$programs" != build ] || build_programs
+        if [ -n "$programs" ]; then place_programs "$release"; else say_without; fi
+    fi
 else
+    # Before anything is fetched: a release without a part that works now is not installed.
+    [ -n "$programs" ] || without plasma-assist-overlay
     [ -z "$wrong" ] || echo "The installed $version $wrong; installing it again."
     echo "Installing Plasma Assist $version into $release"
     staging=$release.new
@@ -199,36 +535,18 @@ It needs a 64-bit Intel or AMD, ARM or RISC-V system and Python 3.12 to 3.15. No
     done
     rm -f "$said"
 
-    # The overlay: the release's build when it runs here, else a build from the source, else none.
-    self_test() { QT_QPA_PLATFORM=offscreen "$staging/bin/plasma-assist-overlay" --self-test >/dev/null 2>&1; }
-    reason=
-    if [ -n "$overlay" ]; then
-        tar -xzf "$overlay" -C "$staging"
-        self_test || reason="the release's overlay does not run with this computer's Qt"
-    else
-        reason="no overlay in this install"
+    # The overlay and the settings window: the release's when they run here, else a build from the source,
+    # else none.
+    if [ "$programs" = build ]; then
+        build_programs
+        [ -n "$programs" ] || without plasma-assist-overlay
     fi
-    if [ -n "$reason" ]; then
-        build=$(mktemp -d "${TMPDIR:-/tmp}/plasma-assist-build.XXXXXX")
-        if command -v cmake >/dev/null 2>&1 &&
-            cmake -S "$source_dir/overlay" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-                -DASSIST_VERSION="$version" >"$build.log" 2>&1 &&
-            cmake --build "$build" >>"$build.log" 2>&1 &&
-            cmake --install "$build" --prefix "$staging" >>"$build.log" 2>&1 &&
-            self_test; then
-            echo "Built the overlay for this computer ($reason)."
-            reason=
-        fi
-        rm -rf "$build" "$build.log"
-    fi
-    if [ -n "$reason" ]; then
-        rm -rf "$staging/bin"
-        echo "The overlay could not be installed ($reason, and it cannot be built here)."
-        echo "The assistant works by voice without visuals."
-    elif [ -x "$staging/bin/plasma-assist-settings" ] &&
-        ! QT_QPA_PLATFORM=offscreen "$staging/bin/plasma-assist-settings" --self-test >/dev/null 2>&1; then
-        rm -f "$staging/bin/plasma-assist-settings"
-        echo "The settings window does not run here; use plasma-assist setup and the settings file."
+    place_programs "$staging"
+    [ -n "$programs" ] || say_without
+    if [ -n "$programs" ] && [ ! -x "$staging/bin/plasma-assist-settings" ]; then
+        reason="its settings window does not start here"
+        lacking="building it here would not change that"
+        without plasma-assist-settings
     fi
 
     # pip and uv write the venv's own Python into its scripts' first lines: the staging folder's,
@@ -253,10 +571,26 @@ if [ "$stage_only" -eq 1 ]; then
     echo "Staged $release; nothing was switched."
     exit 0
 fi
+# Whether the nightly update that is here was switched off: in Assist Settings, with systemctl or with
+# --no-auto-update. Only an installation from nothing turns it on. After --no-start the timer is off
+# too, but so is the service.
+switched_off() {
+    [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/plasma-assist-update.timer" ] || return 1
+    case "$(systemctl --user is-enabled plasma-assist-update.timer 2>/dev/null)" in
+        disabled|masked*) ;;
+        *) return 1 ;;
+    esac
+    [ "$(systemctl --user is-enabled plasma-assist.service 2>/dev/null)" = enabled ]
+}
+stays_off=0
+if [ "$start" -eq 1 ] && [ "$auto_update" -eq 1 ] && switched_off; then stays_off=1; fi
 sh "$release/share/plasma-assist/packaging/activate.sh" "$release"
 
 if [ "$start" -eq 1 ]; then
-    if [ "$auto_update" -eq 1 ]; then
+    if [ "$stays_off" -eq 1 ]; then
+        echo "Its nightly update is switched off and stays off. To turn it on, use Assist Settings or:"
+        echo "    systemctl --user enable --now plasma-assist-update.timer"
+    elif [ "$auto_update" -eq 1 ]; then
         systemctl --user enable --now plasma-assist-update.timer
         echo "Plasma Assist installs new versions by itself, at night, when it is idle. Turn that off with:"
         echo "    systemctl --user disable --now plasma-assist-update.timer"

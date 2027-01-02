@@ -242,7 +242,7 @@ class Local:
 
         async def work() -> dict[str, Any]:
             try:
-                await self.service.updates.start()
+                await self.service.updates.start(asked=True)
             except OSError as failure:
                 raise Refusal("unavailable", f"the update could not be started ({failure})") from None
             log.info("an update was asked for in the settings window")

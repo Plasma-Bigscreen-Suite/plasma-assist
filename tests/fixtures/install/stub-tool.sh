@@ -3,7 +3,7 @@
 # acts just enough for the scripts to go on. Copied under each tool's name.
 #
 #   python3 -I -c ...         exits STUB_PYTHON_EXIT (the version check)
-#   python3 -I - ...          the real Python, STUB_REAL_PYTHON (the checksums)
+#   python3 -I - ...          the real Python, STUB_REAL_PYTHON (the checksums); so for limited.py
 #   python3 -m venv DIR       makes DIR/bin with pip, python and plasma-assist stand-ins; each
 #                             names DIR/bin/python on its second line, as pip's scripts name the
 #                             venv's Python in their first
@@ -15,8 +15,10 @@
 #   venv/bin/python -I -m plasma_assist.loads   exits STUB_LOADS_EXIT; says so of the part STUB_NOT_LOADING
 #   plasma-assist-overlay     --self-test exits STUB_SELF_TEST_EXIT
 #   plasma-assist-settings    --self-test exits STUB_SETTINGS_SELF_TEST_EXIT
-#   cmake                     configure exits STUB_CMAKE_EXIT; --install --prefix P puts a
-#                             working overlay into P/bin
+#   cmake                     configure exits STUB_CMAKE_EXIT after STUB_CONFIGURE_SECONDS, --build STUB_BUILD_EXIT after
+#                             STUB_BUILD_SECONDS; --install --prefix P puts a working overlay into P/bin
+#   systemctl                 is-enabled says what STUB_TIMER is for the timer, and enabled for the service
+#   uname                     -m says STUB_MACHINE, x86_64 by default
 #   curl                      serves STUB_SERVED/<last part of the URL>; releases/latest
 #                             redirects to tag STUB_LATEST
 #   anything else             exits 0
@@ -50,7 +52,8 @@ pip_install() {
 case "$tool" in
     python3)
         case "${1:-}" in
-            -I) [ "$2" != - ] || exec "$STUB_REAL_PYTHON" "$@"; exit "${STUB_PYTHON_EXIT:-0}" ;;
+            -I) case "$2" in -|*/limited.py) exec "$STUB_REAL_PYTHON" "$@" ;; esac
+                exit "${STUB_PYTHON_EXIT:-0}" ;;
             -m) [ "$2" = venv ] && make_venv "$3"; exit 0 ;;
         esac ;;
     python)
@@ -69,14 +72,25 @@ case "$tool" in
         [ "${1:-}" = --self-test ] && exit "${STUB_SETTINGS_SELF_TEST_EXIT:-0}" ;;
     cmake)
         case "${1:-}" in
-            --build) exit 0 ;;
+            --build)
+                [ -z "${STUB_BUILD_SECONDS:-}" ] || sleep "$STUB_BUILD_SECONDS"
+                exit "${STUB_BUILD_EXIT:-0}" ;;
             --install)
                 mkdir -p "$4/bin"
                 printf '#!/bin/sh\necho "built-overlay $*" >> "$STUB_LOG"\nexit 0\n' > "$4/bin/plasma-assist-overlay"
                 chmod +x "$4/bin/plasma-assist-overlay"
                 exit 0 ;;
-            *) exit "${STUB_CMAKE_EXIT:-0}" ;;
+            *)
+                [ -z "${STUB_CONFIGURE_SECONDS:-}" ] || sleep "$STUB_CONFIGURE_SECONDS"
+                exit "${STUB_CMAKE_EXIT:-0}" ;;
         esac ;;
+    systemctl)
+        case "$*" in
+            *"is-enabled plasma-assist-update.timer") echo "${STUB_TIMER:-enabled}" ;;
+            *"is-enabled plasma-assist.service") echo enabled ;;
+        esac ;;
+    uname) echo "${STUB_MACHINE:-x86_64}" ;;
+    nproc) echo "${STUB_PROCESSORS:-8}" ;;
     curl)
         out=
         previous=

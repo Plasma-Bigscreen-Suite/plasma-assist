@@ -5,6 +5,7 @@ project(plasma-assist-overlay VERSION ${ASSIST_VERSION} LANGUAGES CXX)
 
 option(COVERAGE "Build with coverage instrumentation" OFF)
 option(ASSIST_WERROR "Treat warnings in own code as errors" ON)
+option(ASSIST_NEEDS_SHADER "Fail without the tools for the edge glow's shader, instead of drawing it simpler" OFF)
 option(BUILD_TESTING "Build the tests" ON)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -84,6 +85,8 @@ elseif(ASSIST_QSB)
     set_source_files_properties(${ASSIST_QSB_OUTPUT} PROPERTIES QT_RESOURCE_ALIAS shaders/edgeglow.frag.qsb)
     qt_add_resources(assistservice "shaders" PREFIX "/plasma-assist" BASE ${CMAKE_CURRENT_BINARY_DIR}
         FILES ${ASSIST_QSB_OUTPUT})
+elseif(ASSIST_NEEDS_SHADER)
+    message(FATAL_ERROR "Qt's shader tools (the CMake package Qt6ShaderTools, or the program qsb) were not found")
 else()
     message(STATUS "edge glow shader: none (the gradient fallback is used)")
     target_compile_definitions(assistservice PUBLIC ASSIST_NO_SHADER)

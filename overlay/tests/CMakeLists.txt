@@ -24,7 +24,7 @@ target_compile_definitions(tst_process PRIVATE ASSIST_OVERLAY_BINARY="$<TARGET_F
                                                ASSIST_VERSION="${PROJECT_VERSION}")
 add_dependencies(tst_process plasma-assist-overlay)
 
-assist_test(tst_with_service integration assistservice)
+assist_test(tst_with_service integration assistsettings)
 target_compile_definitions(tst_with_service PRIVATE ASSIST_SOURCE_DIR="${PROJECT_SOURCE_DIR}/.."
                                                     ASSIST_SETTINGS_BINARY="$<TARGET_FILE:plasma-assist-settings>")
 add_dependencies(tst_with_service plasma-assist-settings)

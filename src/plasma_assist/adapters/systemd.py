@@ -35,7 +35,9 @@ class UpdateUnit:
         except DBusError as error:
             raise OSError(f"systemd: {error.type}") from None
 
-    async def start(self) -> None:
+    async def start(self, *, asked: bool = False) -> None:
+        if asked:
+            update.forget_failed_build(self._data)
         await self._call("start_unit", SERVICE, "replace")
 
     async def automatic(self) -> bool:

@@ -961,6 +961,22 @@ private Q_SLOTS:
         QCOMPARE(h.value(), u"1.2.3"_s);
     }
 
+    void whyThereIsNoOverlayIsSaidWithTheVersion()
+    {
+        QJsonObject now = state();
+        now[u"unavailable"_s] = QJsonObject{{u"captions"_s, u"not_installed"_s}};
+        {
+            Harness h(snapshot({}, now));
+            h.go(5, 0);
+            QCOMPARE(h.row().value(u"hint"_s).toString(), u"Plasma Assist on this TV"_s);
+        }
+        now[u"unavailable"_s] = QJsonObject{{u"overlay"_s, u"libQt6Core.so.6 is not installed"_s}};
+        Harness h(snapshot({}, now));
+        h.go(5, 0);
+        QCOMPARE(h.value(), u"1.2.3"_s);
+        QCOMPARE(h.row().value(u"hint"_s).toString(), u"The overlay is not running: libQt6Core.so.6 is not installed"_s);
+    }
+
     void updatesNotKnownYet_data()
     {
         QTest::addColumn<QJsonObject>("updates");
